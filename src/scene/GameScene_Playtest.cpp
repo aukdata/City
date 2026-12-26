@@ -225,6 +225,8 @@ void GameScene::recordPlaytestFrame()
 		state[U"income"]=m_economy.monthlyGrant(); state[U"maintenance"]=m_economy.roadMaintenanceCost(m_network);
 		state[U"gameHour"]=m_clock.hour; state[U"timeSpeed"]=static_cast<int>(m_clock.speed);
 		state[U"traffic"][U"cars"]=m_vehicleManager.vehicleCount();
+		state[U"traffic"][U"commercialBuildings"]=m_citySnapshot.commercialBuildings; state[U"traffic"][U"industrialBuildings"]=m_citySnapshot.industrialBuildings;
+		state[U"traffic"][U"averageCongestion"]=m_citySnapshot.traffic.averageCongestion; state[U"traffic"][U"congestedEdges"]=m_citySnapshot.traffic.congestedEdgeCount;
 		state[U"traffic"][U"accessPoints"]=m_vehicleManager.buildingAccess().size();
 		state[U"traffic"][U"spawned"]=m_vehicleManager.populationStats().spawned;
 		state[U"traffic"][U"completed"]=m_vehicleManager.populationStats().completed;
