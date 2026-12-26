@@ -679,6 +679,8 @@ void registerCityGenerationTests(TestRunner& runner)
 				auto* edited = world.getChunk(Point{32,32});
 				for (auto& heightValue : edited->heightMap) { heightValue += 0.7f; }
 				edited->markMeshDirty();
+				// ゲームの整地と同じく、境界の頂点を共有する隣のチャンクも作り直す。
+				for (const Point neighbor : { Point{31,31}, Point{32,31}, Point{31,32} }) { world.getChunk(neighbor)->markMeshDirty(); }
 				int frames = 0;
 				do
 				{
