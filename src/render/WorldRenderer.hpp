@@ -141,8 +141,9 @@ private:
 		uint8  modelVariant;   ///< 種別内バリアント（住宅: 0..9, 商業: 固定 0）
 		Float3 pos;       ///< 設置位置（Y は地表高さ）
 		float  angle;     ///< Y 軸回転 [rad]
-		float  scale;     ///< TOML 指定スケール
+		Float3 scale;     ///< モデル座標の間口・高さ・奥行の倍率
 		uint8 frontageVariant = 0;
+		bool  narrow = false; ///< 間口の狭い2棟の片方
 		Sphere distanceBounds{}; ///< モデルの実外接箱から作った保守的な距離境界。
 	};
 
@@ -155,6 +156,7 @@ private:
 		float scale = 1.0f;
 		Optional<float> frontWall; ///< 庇・バルコニーを除いた接道側の壁面 Z [モデル m]
 		std::array<Array<BuildingBatch>,6> frontages; ///< ロード時に生成・材質別に結合する入口設備
+		std::array<Array<BuildingBatch>,6> narrowFrontages; ///< 間口の狭い棟の入口設備（店・事務所だけ）
 	};
 
 	struct TerrainSubtractionQuad

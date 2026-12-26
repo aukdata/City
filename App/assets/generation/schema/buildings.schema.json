@@ -17,6 +17,10 @@
     "footprint_RoadsideFuelStation",
     "footprint_RuralHouse",
     "footprint_default",
+    "pairedRatio_Shop",
+    "pairedRatio_Office",
+    "pairedGap",
+    "pairedHeightRatio",
     "capacity_RuralHouse",
     "capacity_Detached",
     "capacity_LowApartment",
@@ -108,6 +112,26 @@
       "type": "number",
       "minimum": 1.0,
       "maximum": 100.0
+    },
+    "pairedRatio_Shop": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "pairedRatio_Office": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "pairedGap": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 2.0
+    },
+    "pairedHeightRatio": {
+      "type": "number",
+      "minimum": 0.3,
+      "maximum": 2.0
     },
     "capacity_RuralHouse": {
       "type": "integer",

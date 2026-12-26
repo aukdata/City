@@ -122,6 +122,7 @@
     <ClCompile Include="TransportPlanningTests.cpp" />
     <ClCompile Include="RefactoringTests.cpp" />
     <ClCompile Include="ApproachMarkingTests.cpp" />
+    <ClCompile Include="BuildingShapeTests.cpp" />
     <ClCompile Include="IntegrationRefactoringTests.cpp" />
     <ClCompile Include="CityHudTests.cpp" />
     <ClCompile Include="SharedTransportTests.cpp" />

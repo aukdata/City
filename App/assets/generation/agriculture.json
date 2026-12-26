@@ -28,6 +28,8 @@
   "minimumDensity": 0.08,
   "rootSpacingRatio": 0.65,
   "minimumReachRatio": 0.65,
+  "dispersedHomeSpacing": 90,
+  "dispersedHomeRegionRatio": 0.4,
   "homeSetback": 4,
   "homeFootprintMargin": 2,
   "connectionRadius": 80,

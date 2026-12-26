@@ -155,16 +155,24 @@ namespace AgriculturalLayout
 				return false;
 			}
 		};
+		/// @brief 砺波平野のように、農家が寄り合わず1軒ずつ田の中に散らばる地域か。
+		bool dispersedHomesteads(uint64 seed,Vec2 point)
+		{
+			constexpr double kRegionSize=2500;
+			constexpr uint64 kRegionSalt=0xD15BE25EULL;
+			const Vec2 region{Floor(point.x/kRegionSize),Floor(point.y/kRegionSize)};
+			return (hash(seed^kRegionSalt,region*kRegionSize)%10000)/10000.0<GenerationSettings::get().agriculture_dispersedHomeRegionRatio;
+		}
 		int prepareHomes(World& world,const RoadNetwork& roads,uint64 seed,const TrainNetwork* railway,const Array<Frame>& frames)
 		{
 			const auto& config=GenerationSettings::get();ParcelRoadIndex occupied{roads,true};if (railway) { occupied.addRailway(*railway); }
 			Sites sites{world};int placed=0;
 			const double half=buildingFootprintXZ(BuildingType::RuralHouse)*.5;
 			/// 道路の指定位置の左右どちらかへ、道に面した農家を1軒置く。
-			const auto place=[&](const RoadEdge& edge,const CubicBezier& curve,float arc,bool farmRoad)
+			const auto place=[&](const RoadEdge& edge,const CubicBezier& curve,float arc,bool farmRoad,int firstSide=-1)
 			{
 				const Vec3 road=curve.positionAt(arc),right3=tangentToRight(curve.tangentAt(arc));
-				for (const int side:{-1,1})
+				for (const int side:{firstSide,-firstSide})
 				{
 					const Vec2 outward=horizontal(right3)*side,point=horizontal(road)+outward*(edge.totalWidth()*.5+half+config.agriculture_homeSetback);
 					if (!agricultural(world,point) || (!farmRoad && !farmingZone(world,point))) { continue; }
@@ -199,11 +207,22 @@ namespace AgriculturalLayout
 				const bool farmRoad=edge.farmAccess;
 				if (!farmRoad && (edge.roadType!=RoadType::LocalRoad || !edge.hasRoadLanes() || !edge.isRoadbedBuilt())) { continue; }
 				const auto curve=roads.getBezier(edge.id);if (!curve) { continue; }
-				for (float arc=curve->totalLength*.5f;arc<curve->totalLength;arc+=static_cast<float>(config.agriculture_homeSpacing))
+				const bool dispersed=dispersedHomesteads(seed,horizontal(curve->positionAt(curve->totalLength*.5f)));
+				const float spacing=static_cast<float>(dispersed ? config.agriculture_dispersedHomeSpacing : config.agriculture_homeSpacing);
+				for (float arc=dispersed ? std::fmod(curve->totalLength*.5f,spacing) : curve->totalLength*.5f;arc<curve->totalLength;arc+=spacing)
 				{
 					const Vec2 road=horizontal(curve->positionAt(arc));
 					if (settlementDistance(road,frames)>config.agriculture_maximumRadius) { continue; }
-					if (sites.served({road},config.agriculture_homeSpacing)) { continue; }
+					if (sites.served({road},spacing)) { continue; }
+					if (dispersed)
+					{
+						// 道の左右を入れ替え、間隔も少しずらして、一列に揃うのを避ける。
+						constexpr double kSpacingJitter=.4;
+						const uint32 variation=hash(seed,road);
+						const double shifted=arc+((variation>>1)%1000/1000.0-.5)*kSpacingJitter*spacing;
+						place(edge,*curve,static_cast<float>(Clamp(shifted,Min(half,curve->totalLength*.5),Max(curve->totalLength-half,curve->totalLength*.5))),farmRoad,(variation&1u) ? 1 : -1);
+						continue;
+					}
 					if (!place(edge,*curve,arc,farmRoad)) { continue; }
 					const int neighbors=static_cast<int>(hash(seed,road)%(kMaximumNeighbors+1));
 					for (int index=1;index<=neighbors;++index)

@@ -11,6 +11,11 @@
     "downtownBackMargin",
     "downtownSideMargin",
     "downtownSetback",
+    "localSetbackMinimum",
+    "localSetbackLowerQuartile",
+    "localSetbackMedian",
+    "localSetbackUpperQuartile",
+    "localSetbackMaximum",
     "downtownCornerSetback",
     "downtownFrontagePitch",
     "structuredCityFrontagePitch",
@@ -78,6 +83,31 @@
       "type": "number",
       "minimum": 1.05,
       "maximum": 4.0
+    },
+    "localSetbackMinimum": {
+      "type": "number",
+      "minimum": 1.05,
+      "maximum": 10.0
+    },
+    "localSetbackLowerQuartile": {
+      "type": "number",
+      "minimum": 1.05,
+      "maximum": 10.0
+    },
+    "localSetbackMedian": {
+      "type": "number",
+      "minimum": 1.05,
+      "maximum": 10.0
+    },
+    "localSetbackUpperQuartile": {
+      "type": "number",
+      "minimum": 1.05,
+      "maximum": 10.0
+    },
+    "localSetbackMaximum": {
+      "type": "number",
+      "minimum": 1.05,
+      "maximum": 10.0
     },
     "downtownCornerSetback": {
       "type": "number",
@@ -211,7 +241,7 @@
     },
     "newTownSpacingCross": {
       "type": "number",
-      "minimum": 70.0,
+      "minimum": 36.0,
       "maximum": 180.0
     },
     "newTownDetachedPercent": {

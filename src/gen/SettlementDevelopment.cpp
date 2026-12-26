@@ -5,6 +5,7 @@
 #include "StreetBlocks.hpp"
 #include "UrbanPocketGreen.hpp"
 #include "ParcelGeometry.hpp"
+#include "FrontSetback.hpp"
 #include "UrbanParcel.hpp"
 #include "ParcelRoadIndex.hpp"
 #include "../road/RoadGeometry.hpp"
@@ -642,6 +643,15 @@ namespace
 		Vec2 roadPosition{ 0, 0 };
 		double urbanIntensity=0; ///< 敷地の後退距離に適用する中心街の密度。
 	};
+	/// @brief 建物の前面から道路までの距離。中心街は揃え、外へ行くほど実際の街と同じ幅でばらつかせる。
+	double roadsideSetback(BuildingType type, int gx, int gz, double urbanIntensity)
+	{
+		const double modelSetback = Max(1.2f, setbackFromRoadByModel(type, gx, gz));
+		if (isCompleteSiteBuilding(type)) { return modelSetback; }
+		const double local = FrontSetback::sample(settlementCellHash(0x5E7BAC4ULL, 0, gx, gz));
+		return Math::Lerp(local, GenerationSettings::get().urbanFabric_downtownSetback, urbanIntensity);
+	}
+
 	Vec2 roadsideBuildingOffset(const EdgeFacingSlot& slot, BuildingType type, int gx, int gz)
 	{
 		constexpr float kCellSize = static_cast<float>(CHUNK_SIZE) / ZONE_CELLS;
@@ -649,8 +659,7 @@ namespace
 			slot.chunkCoord.x * CHUNK_SIZE + (slot.col + 0.5f) * kCellSize,
 			slot.chunkCoord.y * CHUNK_SIZE + (slot.row + 0.5f) * kCellSize };
 		const float targetDistance = slot.halfWidth + buildingFootprintXZ(type) * 0.5f
-			+ static_cast<float>(Math::Lerp(static_cast<double>(Max(1.2f, setbackFromRoadByModel(type, gx, gz))),
-				GenerationSettings::get().urbanFabric_downtownSetback,isCompleteSiteBuilding(type) ? 0.0 : slot.urbanIntensity));
+			+ static_cast<float>(roadsideSetback(type, gx, gz, slot.urbanIntensity));
 		return slot.roadPosition + slot.roadToCellDir * targetDistance - cellCenter;
 	}
 

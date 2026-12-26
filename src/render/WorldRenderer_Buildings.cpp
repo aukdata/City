@@ -34,9 +34,11 @@ void WorldRenderer::preloadBuildingModels()
 		if (!isObjBuildingType(type)) { continue; }
 		for (int sample = 0; sample < 256; ++sample)
 		{
-			const uint8 variant = buildingModelVariant(type,sample,0);
-			const uint32 key = (static_cast<uint32>(type)<<8)|variant;
-			if (loaded.insert(key).second) { getBuildingModelAsset(type,variant); }
+			for (const auto& item : buildingModelLayout(type,sample,0))
+			{
+				const uint32 key = (static_cast<uint32>(type)<<8)|item.variant;
+				if (loaded.insert(key).second) { getBuildingModelAsset(type,item.variant); }
+			}
 		}
 	}
 	auto cpuAssets = std::make_shared<HashTable<uint32, BuildingCpuAsset>>();
@@ -757,6 +759,22 @@ namespace
 		}
 		return scale;
 	}
+
+	/// @brief モデル座標の間口・高さ・奥行の倍率。狭い棟は間口を敷地の半分に縮め、奥行は敷地いっぱいまで伸ばす。
+	Float3 buildingInstanceScale(BuildingType type, const Box& localBounds, float assetScale, bool narrow)
+	{
+		const float scale = normalizedObjScale(type, localBounds, assetScale);
+		if (!narrow || localBounds.size.x <= 0.001 || localBounds.size.z <= 0.001) { return Float3::All(scale); }
+		return Float3{ pairedBuildingFrontage(type) / static_cast<float>(localBounds.size.x),
+			scale * GenerationSettings::get().buildings_pairedHeightRatio,
+			buildingFootprintXZ(type) / static_cast<float>(localBounds.size.z) };
+	}
+
+	/// @brief 敷地の中心から、道路に沿ってずらした棟の中心。
+	Float3 placedModelPosition(const BuildingModelPlacement& item, float cx, float y, float cz, float angle)
+	{
+		return Float3{ cx + item.lateral * Math::Cos(angle), y, cz + item.lateral * Math::Sin(angle) };
+	}
 	float boxBuildingFootprintScale(BuildingType type, int gx, int gz)
 	{
 		const uint32 hash = static_cast<uint32>(gx) * 73856093u ^ static_cast<uint32>(gz) * 19349663u;
@@ -1075,7 +1093,9 @@ namespace
 		{
 			const Vec2 facade=center-inward*(half-.05);
 			Optional<ParcelAccessGeometry::Connection> connection;
-			const double width=isResidentialBuildingType(building.type) || building.type==BuildingType::UrbanHousePair ? 1.4 : 2.2;
+			const bool pairedShops=buildingModelLayout(building.type,chunk.coord.x*ZONE_CELLS+col,chunk.coord.y*ZONE_CELLS+row).paired();
+			// 2棟が並ぶ敷地は、両方の入口が道路へ届くよう前面をすべて舗装する。
+			const double width=isResidentialBuildingType(building.type) || building.type==BuildingType::UrbanHousePair ? 1.4 : (pairedShops ? half*2-.3 : 2.2);
 			for (const auto* road : adjacentRoads)
 			{
 				if (road->facility || Abs(road->roadHeight-world.sampleHeight(static_cast<float>(facade.x),static_cast<float>(facade.y)))>4) { continue; }
@@ -1703,19 +1723,25 @@ WorldRenderer::BuildingModelAsset& WorldRenderer::getBuildingModelAsset(Building
 		if (type != BuildingType::Parking && type != BuildingType::Factory && !isCompleteSiteBuilding(type))
 		{
 			const auto& bounds = asset.model.boundingBox();
-			const float modelScale = normalizedObjScale(type,bounds,asset.scale);
-			const double width = bounds.size.x * modelScale;
-			const double front = asset.frontWall.value_or(static_cast<float>(bounds.center.z-bounds.size.z*.5)) * modelScale;
-			for (uint32 variation=0;variation<asset.frontages.size();++variation)
+			const bool commercial = type==BuildingType::Shop || type==BuildingType::Office;
+			for (const bool narrow : {false,true})
 			{
-				HashTable<int,MeshData> materials;
-				for (const auto& part : FrontageGeometry::build(width,front,type==BuildingType::Shop || type==BuildingType::Office,variation))
+				if (narrow && !commercial) { continue; }
+				const Float3 modelScale = buildingInstanceScale(type,bounds,asset.scale,narrow);
+				const double width = bounds.size.x * modelScale.x;
+				const double front = asset.frontWall.value_or(static_cast<float>(bounds.center.z-bounds.size.z*.5)) * modelScale.z;
+				auto& frontages = narrow ? asset.narrowFrontages : asset.frontages;
+				for (uint32 variation=0;variation<frontages.size();++variation)
 				{
-					appendMeshData(materials[part.material],part.mesh);
-				}
-				for (const auto& [material,mesh] : materials)
-				{
-					asset.frontages[variation] << BuildingBatch{material,detailColorForKey(material),Mesh{mesh}};
+					HashTable<int,MeshData> materials;
+					for (const auto& part : FrontageGeometry::build(width,front,commercial,variation))
+					{
+						appendMeshData(materials[part.material],part.mesh);
+					}
+					for (const auto& [material,mesh] : materials)
+					{
+						frontages[variation] << BuildingBatch{material,detailColorForKey(material),Mesh{mesh}};
+					}
 				}
 			}
 		}
@@ -1747,10 +1773,23 @@ Optional<OrientedBox> WorldRenderer::buildingHitBox(const Chunk& chunk, const Wo
 		const float gy = buildingBaseHeight(world,b,cx,cz);
 		const int gx = chunk.coord.x * ZONE_CELLS + col;
 		const int gz = chunk.coord.y * ZONE_CELLS + row;
-		const uint8 variant = buildingModelVariant(b.type, gx, gz);
-		BuildingModelAsset& asset = getBuildingModelAsset(b.type, variant);
-		if (asset.model.isEmpty()) return none;
+		const auto layout = buildingModelLayout(b.type, gx, gz);
 		const float yaw = -b.angle;
+		if (layout.paired())
+		{
+			// 2棟をまとめて1つの建物として選択できるよう、敷地幅と高い方の棟で囲む。
+			double height = 0;
+			for (const auto& item : layout)
+			{
+				const BuildingModelAsset& asset = getBuildingModelAsset(b.type, item.variant);
+				const Box& lb = asset.model.boundingBox();
+				height = Max(height, lb.size.y * buildingInstanceScale(b.type, lb, asset.scale, item.narrow).y);
+			}
+			if (height <= 0.0) return none;
+			return OrientedBox{ Vec3{ cx, gy + height * 0.5, cz }, Vec3{ footprint, height, footprint }, Quaternion::RotateY(yaw) };
+		}
+		BuildingModelAsset& asset = getBuildingModelAsset(b.type, layout.items[0].variant);
+		if (asset.model.isEmpty()) return none;
 
 		const Box& lb = asset.model.boundingBox();
 		const float modelScale = normalizedObjScale(b.type, lb, asset.scale);
@@ -1796,15 +1835,15 @@ void WorldRenderer::drawBuildingSilhouette(const Chunk& chunk, const World& worl
 		const float gy = buildingBaseHeight(world,b,cx,cz);
 		const int gx = chunk.coord.x * ZONE_CELLS + col;
 		const int gz = chunk.coord.y * ZONE_CELLS + row;
-		const uint8 variant = buildingModelVariant(b.type, gx, gz);
-		BuildingModelAsset& asset = getBuildingModelAsset(b.type, variant);
-		if (asset.model.isEmpty()) return;
-		const float yaw = -b.angle;
-
-		drawModelSilhouette(asset.model,
-		                    (Mat4x4::Scale(normalizedObjScale(b.type, asset.model.boundingBox(), asset.scale))
-		                   * Mat4x4::RotateY(yaw)).translated(cx, gy, cz),
-		                    color);
+		for (const auto& item : buildingModelLayout(b.type, gx, gz))
+		{
+			BuildingModelAsset& asset = getBuildingModelAsset(b.type, item.variant);
+			if (asset.model.isEmpty()) { continue; }
+			drawModelSilhouette(asset.model,
+			                    (Mat4x4::Scale(buildingInstanceScale(b.type, asset.model.boundingBox(), asset.scale, item.narrow))
+			                   * Mat4x4::RotateY(-b.angle)).translated(placedModelPosition(item, cx, gy, cz, b.angle)),
+			                    color);
+		}
 		return;
 	}
 
@@ -2000,7 +2039,8 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 				}
 				const int gx = chunk.coord.x * ZONE_CELLS + col;
 				const int gz = chunk.coord.y * ZONE_CELLS + row;
-				const uint8 variant = buildingModelVariant(b.type, gx, gz);
+				const auto layout = buildingModelLayout(b.type, gx, gz);
+				const uint8 variant = layout.items[0].variant;
 				const auto& asset = models.at((static_cast<uint32>(b.type) << 8) | variant);
 				const float modelScale = normalizedObjScale(b.type, asset.bounds, asset.scale);
 				if ((b.type==BuildingType::Detached || b.type==BuildingType::LowApartment || b.type==BuildingType::VillageHouse) && asset.frontWall && accessIndex)
@@ -2010,14 +2050,21 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 					const Vec2 entrance=Vec2{cx,cz}+along*local.x+inward*local.y;
 					(void)appendResidentialAccess(groups,world,input.accessRoads,chunk,col,row,b,{cx,cz},{{entrance,gy+FrontageGeometry::kStepHeight}},*accessIndex,result.accessRecords);
 				}
-				modelInstances.push_back({
-					b.type,
-					variant,
-					Float3{ cx, gy, cz },
-					b.angle,
-					modelScale,
-					static_cast<uint8>(cellVisualHash(chunk.coord,col,row,7231)%6)
-				});
+				const uint32 frontageHash = cellVisualHash(chunk.coord,col,row,7231);
+				for (const auto& item : layout)
+				{
+					const auto& itemAsset = models.at((static_cast<uint32>(b.type) << 8) | item.variant);
+					const uint32 side = item.lateral > 0.0f ? 1u : 0u;
+					modelInstances.push_back({
+						b.type,
+						item.variant,
+						placedModelPosition(item, cx, gy, cz, b.angle),
+						b.angle,
+						buildingInstanceScale(b.type, itemAsset.bounds, itemAsset.scale, item.narrow),
+						static_cast<uint8>((frontageHash + side * (1u + (frontageHash >> 8) % 5u)) % 6u),
+						item.narrow
+					});
+				}
 				continue;
 			}
 
@@ -2079,9 +2126,9 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 	{
 		const auto& asset = models.at((static_cast<uint32>(instance.type) << 8) | instance.modelVariant);
 		instance.distanceBounds = RenderDistance::buildingSphere(RenderDistance::transformBox(
-			asset.bounds, instance.scale, -instance.angle, Vec3{instance.pos}));
-		highest = Max(highest, instance.pos.y + static_cast<float>(asset.bounds.size.y * instance.scale));
-		largestDimension = Max(largestDimension, Max({asset.bounds.size.x,asset.bounds.size.y,asset.bounds.size.z}) * instance.scale);
+			asset.bounds, Vec3{instance.scale}, -instance.angle, Vec3{instance.pos}));
+		highest = Max(highest, instance.pos.y + static_cast<float>(asset.bounds.size.y * instance.scale.y));
+		largestDimension = Max(largestDimension, Max({asset.bounds.size.x * instance.scale.x,asset.bounds.size.y * instance.scale.y,asset.bounds.size.z * instance.scale.z}));
 		const uint32 assetId = (static_cast<uint32>(instance.type) << 8) | instance.modelVariant;
 		for (size_t part = 0; part < asset.farGeometry.size(); ++part)
 		{
@@ -2186,7 +2233,7 @@ void WorldRenderer::drawCachedBuildings(Key key)
 			++m_buildingsConsidered;
 			if (!RenderDistance::contains(m_buildingEye,inst.distanceBounds,m_renderDistance)) { continue; }
 			BuildingModelAsset& asset = getBuildingModelAsset(inst.type, inst.modelVariant);
-			const double modelHeight = asset.model.boundingBox().size.y * inst.scale;
+			const double modelHeight = asset.model.boundingBox().size.y * inst.scale.y;
 			const Vec3 center = Vec3{ inst.pos } + Vec3{ 0, modelHeight * 0.5, 0 };
 			const double radius = Max(12.0, modelHeight * 0.55);
 			const Sphere frustumBounds = m_renderDistance == RenderDistance::kDefault ? Sphere{center,radius} : inst.distanceBounds;
@@ -2201,7 +2248,7 @@ void WorldRenderer::drawCachedBuildings(Key key)
 			                       * Mat4x4::RotateY(-inst.angle))
 				.translated(inst.pos.x, inst.pos.y, inst.pos.z);
 			const auto& bounds = asset.model.boundingBox();
-			const double dimension = Max({bounds.size.x,bounds.size.y,bounds.size.z}) * inst.scale;
+			const double dimension = Max({bounds.size.x * inst.scale.x,bounds.size.y * inst.scale.y,bounds.size.z * inst.scale.z});
 			const double detailDistance = BuildingLod::detailDistance(dimension);
 			const bool distantModel = m_buildingEye.distanceFromSq(center) > detailDistance * detailDistance && !asset.distantModel.isEmpty();
 			const Model& model = distantModel ? asset.distantModel : asset.model;
@@ -2388,7 +2435,7 @@ void WorldRenderer::drawFrontage(const BuildingModelAsset& asset, const Building
 	if (m_buildingEye.distanceFromSq(Vec3{instance.pos}) > Square(kFrontageDistance)) { return; }
 	const Mat4x4 transform=Mat4x4::RotateY(-instance.angle).translated(instance.pos.x,instance.pos.y,instance.pos.z);
 	const Transformer3D worldTransform{transform};
-	for (const auto& part : asset.frontages[instance.frontageVariant])
+	for (const auto& part : (instance.narrow ? asset.narrowFrontages : asset.frontages)[instance.frontageVariant])
 	{
 		if (shadowPass) { part.mesh.draw(ColorF{1}); }
 		else if (part.materialKey==134)
@@ -2570,8 +2617,8 @@ void WorldRenderer::rebuildBuildingProxy(Key key, const Chunk& chunk, const Worl
 		const float ground = buildingBaseHeight(world,b,x,z);
 		if (isObjBuildingType(b.type))
 		{
-			const uint8 variant = buildingModelVariant(b.type,chunk.coord.x * ZONE_CELLS + col,chunk.coord.y * ZONE_CELLS + row);
-			const uint32 assetId = (static_cast<uint32>(b.type) << 8) | variant;
+			const auto layout = buildingModelLayout(b.type,chunk.coord.x * ZONE_CELLS + col,chunk.coord.y * ZONE_CELLS + row);
+			const uint32 assetId = (static_cast<uint32>(b.type) << 8) | layout.items[0].variant;
 			const auto& asset = m_cpuBuildingAssets->at(assetId);
 			const float scale = normalizedObjScale(b.type,asset.bounds,asset.scale);
 			// Sparse large landmarks keep their actual roofs, wings and baked facade materials.
@@ -2589,13 +2636,19 @@ void WorldRenderer::rebuildBuildingProxy(Key key, const Chunk& chunk, const Worl
 				}
 				continue;
 			}
-			for (int part = 0; part < 2; ++part)
+			for (const auto& item : layout)
 			{
-				const int materialId = 10000 + static_cast<int>(assetId) * 2 + part;
-				auto geometry = part == 0 ? asset.proxy.wall : asset.proxy.roof;
-				geometry.scale(scale).rotate(Quaternion::RotateY(-b.angle)).translate(Float3{x,ground,z});
-				appendMeshData(groups[materialId],geometry);
-				colors[materialId] = part == 0 ? asset.proxy.wallColor : asset.proxy.roofColor;
+				const uint32 itemId = (static_cast<uint32>(b.type) << 8) | item.variant;
+				const auto& itemAsset = m_cpuBuildingAssets->at(itemId);
+				const Float3 itemScale = buildingInstanceScale(b.type,itemAsset.bounds,itemAsset.scale,item.narrow);
+				for (int part = 0; part < 2; ++part)
+				{
+					const int materialId = 10000 + static_cast<int>(itemId) * 2 + part;
+					auto geometry = part == 0 ? itemAsset.proxy.wall : itemAsset.proxy.roof;
+					geometry.scale(itemScale).rotate(Quaternion::RotateY(-b.angle)).translate(placedModelPosition(item,x,ground,z,b.angle));
+					appendMeshData(groups[materialId],geometry);
+					colors[materialId] = part == 0 ? itemAsset.proxy.wallColor : itemAsset.proxy.roofColor;
+				}
 			}
 			continue;
 		}

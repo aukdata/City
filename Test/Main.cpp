@@ -45,6 +45,7 @@ void Main()
 	registerCoreRefactoringTests(runner);
 	registerRefactoringTests(runner);
 	registerApproachMarkingTests(runner);
+	registerBuildingShapeTests(runner);
 	registerIntegrationRefactoringTests(runner);
 	registerCityHudTests(runner);
 	registerSharedTransportTests(runner);

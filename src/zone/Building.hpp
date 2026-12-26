@@ -160,6 +160,58 @@ inline uint8 buildingModelVariant(BuildingType t, int gx, int gz)
 	return 0;
 }
 
+/// @brief 敷地の中に置くモデル1棟。
+struct BuildingModelPlacement
+{
+	uint8 variant = 0;
+	float lateral = 0.0f;  ///< 道路に沿う方向の、敷地中心からのずれ [m]
+	bool  narrow = false;  ///< 間口が狭く奥に長い棟として描く
+};
+
+/// @brief 敷地の中に置くモデルの並び。
+struct BuildingModelLayout
+{
+	std::array<BuildingModelPlacement, 2> items{};
+	size_t count = 1;
+	const BuildingModelPlacement* begin() const { return items.data(); }
+	const BuildingModelPlacement* end() const { return items.data() + count; }
+	bool paired() const { return count == 2; }
+};
+
+/// @brief 間口の狭い2棟を1敷地に並べるときの、1棟の間口 [m]
+inline float pairedBuildingFrontage(BuildingType type)
+{
+	return (buildingFootprintXZ(type) - GenerationSettings::get().buildings_pairedGap) * 0.5f;
+}
+
+/// @brief 店と事務所の一部を、実際の中心街に多い間口6m前後・奥行12m前後の2棟に分ける。
+/// 位置だけで決まるため保存する値は増えない。敷地の大きさと収容人数も変わらない。
+inline BuildingModelLayout buildingModelLayout(BuildingType type, int gx, int gz)
+{
+	BuildingModelLayout layout;
+	layout.items[0].variant = buildingModelVariant(type, gx, gz);
+	const auto& settings = GenerationSettings::get();
+	const float ratio = type == BuildingType::Shop ? settings.buildings_pairedRatio_Shop
+		: type == BuildingType::Office ? settings.buildings_pairedRatio_Office : 0.0f;
+	uint32 hash = static_cast<uint32>(gx) * 2654435761u ^ static_cast<uint32>(gz) * 2246822519u;
+	hash = (hash ^ (hash >> 15)) * 3266489917u;
+	hash ^= hash >> 13;
+	if ((hash % 1000u) >= static_cast<uint32>(ratio * 1000.0f)) { return layout; }
+	const float lateral = (pairedBuildingFrontage(type) + settings.buildings_pairedGap) * 0.5f;
+	layout.count = 2;
+	for (int side = 0; side < 2; ++side)
+	{
+		// 隣り合う2棟が同じ外観にならないよう、2棟目は離れた位置のモデルを引く。
+		uint8 variant = layout.items[0].variant;
+		for (int attempt = 1; side == 1 && attempt <= 8 && variant == layout.items[0].variant; ++attempt)
+		{
+			variant = buildingModelVariant(type, gx + static_cast<int>(hash >> 24) + attempt, gz);
+		}
+		layout.items[side] = { variant, side == 0 ? -lateral : lateral, true };
+	}
+	return layout;
+}
+
 /// @brief OBJ で描画する建物種別かどうか
 inline bool isObjBuildingType(BuildingType t)
 {

@@ -44,7 +44,7 @@
 
 `roads.json` の `tunnelLengthScale` / `tunnelLengthPenalty` は連続トンネル長の指数罰則、`viaductHeightScale` / `viaductHeightPenalty` は高架高さの指数罰則です。尺度はm、罰則0で追加費用を無効にできます。
 
-`agriculture.json` は農道の分岐間隔・延伸・曲がりと地形変化の費用、不整形区画の大きさ、集落からの密度減衰、田舎の家の間隔を管理します。`homeMaximumDistance` は500mを超えられません。農道断面の幅・側溝は `streetProfiles.json` を参照します。
+`agriculture.json` は農道の分岐間隔・延伸・曲がりと地形変化の費用、不整形区画の大きさ、集落からの密度減衰、田舎の家の間隔を管理します。`dispersedHomeRegionRatio` は、農家が `dispersedHomeSpacing` ごとに1軒ずつ散らばる地域（散居）の割合です。砺波平野の実測は約65m間隔です。`homeMaximumDistance` は500mを超えられません。農道断面の幅・側溝は `streetProfiles.json` を参照します。
 
 ## 現代都市の構造設定
 
@@ -56,6 +56,8 @@
 - `centers` のx/zは半幅を1とする地区座標、`radius` は短い方の半幅に対する影響半径。`role` は0業務、1商業、2水際交流。`rail` がtrueなら駅候補。実際に線形制約を満たした候補だけ建設されます。
 - `greenAreas` は同じ地区座標で表す公園の矩形。x/zが左上、w/hが幅と奥行き。通過道路は保持し、建物を除外します。
 - `backgroundIntensity` は核の外に残る市街地密度。`outerOccupancy` は外縁の建物候補採用率。`coreFrontage` / `outerFrontage` は候補間隔[m]です。
+- `urbanFabric.json` の `localSetback*` は、中心街の外で建物の前面を道路から離す距離の四分位です。地方の市街地の実測（中央値1.3〜1.6m、上位4分の1は2〜5m）を基にしています。
+- `buildings.json` の `pairedRatio_*` は、店・事務所の敷地に間口の狭い2棟を並べる割合です。敷地の大きさと収容人数は変わりません。
 - `urbanFabric.json` の中心街設定は、沿道候補間隔・戸建てと低層集合住宅の比率・建物の周囲に残す敷地余白を調整します。
 - `coreHighShare` / `coreOfficeShare` / `coreMidShare` は中心部の高層住宅・業務・中層住宅の配分で、残りは店舗。核から遠ざかるほど高層・業務を減らします。`shoppingOfficeRatio` は商業核の業務配分倍率。
 - `innerDetachedShare` / `outerDetachedShare` は核周辺と外縁の戸建て率。残りの住宅に対する中層割合が `housingMidShare` です。

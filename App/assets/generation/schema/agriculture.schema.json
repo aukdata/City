@@ -33,6 +33,8 @@
     "minimumDensity",
     "rootSpacingRatio",
     "minimumReachRatio",
+    "dispersedHomeSpacing",
+    "dispersedHomeRegionRatio",
     "homeSetback",
     "homeFootprintMargin",
     "connectionRadius",
@@ -191,6 +193,16 @@
     "minimumReachRatio": {
       "type": "number",
       "minimum": 0.2,
+      "maximum": 1.0
+    },
+    "dispersedHomeSpacing": {
+      "type": "number",
+      "minimum": 30.0,
+      "maximum": 1000.0
+    },
+    "dispersedHomeRegionRatio": {
+      "type": "number",
+      "minimum": 0.0,
       "maximum": 1.0
     },
     "homeSetback": {

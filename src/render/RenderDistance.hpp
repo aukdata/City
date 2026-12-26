@@ -55,12 +55,16 @@ namespace RenderDistance
 	}
 
 	/// @brief Siv3D の scale → RotateY → translate と同じモデル境界変換。
-	[[nodiscard]] inline OrientedBox transformBox(const Box& bounds, double scale, double yaw, Vec3 position)
+	[[nodiscard]] inline OrientedBox transformBox(const Box& bounds, Vec3 scale, double yaw, Vec3 position)
 	{
 		const Vec3 center = bounds.center * scale;
 		const double cosine = Cos(yaw), sine = Sin(yaw);
 		return OrientedBox{position + Vec3{center.x * cosine + center.z * sine, center.y,
 			-center.x * sine + center.z * cosine}, bounds.size * scale, Quaternion::RotateY(yaw)};
+	}
+	[[nodiscard]] inline OrientedBox transformBox(const Box& bounds, double scale, double yaw, Vec3 position)
+	{
+		return transformBox(bounds, Vec3::All(scale), yaw, position);
 	}
 
 	/// @brief 複数の実ジオメトリを囲む AABB。チャンク原点による早すぎる消失を避ける。

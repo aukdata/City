@@ -1198,6 +1198,9 @@
     <ClCompile Include="ApproachMarkingTests.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="BuildingShapeTests.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="IntegrationRefactoringTests.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
