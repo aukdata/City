@@ -1847,6 +1847,25 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 	unfilledBlocks=std::move(remainingBlocks);
 	DebugLog::print(U"[placeInitialBuildings] {} 棟配置, インフィル{}棟, 農地{}セル ({:.0f}ms)"_fmt(placed, infillPlaced, fieldCells, sw.msF()));
 	DebugLog::print(U"[placeInitialBuildings] placed={} infill={} fields={} rejectedRoad={} rejectedSlope={} elapsedMs={:.1f}"_fmt(placed, infillPlaced, fieldCells, rejectedRoad, rejectedSlope, sw.msF()));
+	{
+		// 農道と畦道は建物の後に敷く。経路の探索は粗い標本で建物を避けるため、まれに敷地の角を通る。その建物は取り除く。
+		ParcelRoadIndex builtRoads{m_network,true};
+		builtRoads.addRailway(m_trainNetwork);
+		int removed=0;
+		for (int z=0;z<WORLD_CHUNKS;++z) { for (int x=0;x<WORLD_CHUNKS;++x)
+		{
+			auto* chunk=m_world.getChunk({x,z}); if (!chunk) { continue; }
+			for (int row=0;row<ZONE_CELLS;++row) { for (int col=0;col<ZONE_CELLS;++col)
+			{
+				auto& building=chunk->buildingGrid[{col,row}];
+				if (building.type==BuildingType::None || building.type==BuildingType::Farmland) { continue; }
+				const Vec2 center=cellCenterXZ({x,z},col,row)+Vec2{building.offsetX,building.offsetZ};
+				if (!builtRoads.overlaps(ParcelGeometry::footprint(center,buildingFootprintXZ(building.type)*.5,building.angle))) { continue; }
+				building=Building{}; chunk->markMeshDirty(); ++removed;
+			} }
+		} }
+		if (removed>0) { DBG_LOG(U"[BuildingsOnFarmRoads] removed={}"_fmt(removed)); }
+	}
 	Validation result = validateGeneratedCityConstraints();
 	result.unfilledBlocks=std::move(unfilledBlocks); result.landscapedPockets=std::move(landscapedPockets);
 	result.passed = result.passed && emptyAfter == 0;
@@ -2508,7 +2527,7 @@ SettlementDevelopment::Validation SettlementDevelopment::validateGeneratedCityCo
 						&& (projection.distance > maximumFrontageDistance + maximumBuildingFootprint()
 							|| !hasFrontLotOnSameEdge(m_world, center, building, chunkCoord, col, row)))
 					{
-						++frontageDistanceCount;
+						++frontageDistanceCount; DBG_LOG(U"[BuildingFarFromRoad] type={} center=({:.0f}, {:.0f}) distance={:.1f} maximum={:.1f} farmRoad={}"_fmt(static_cast<int>(building.type),center.x,center.y,projection.distance,maximumFrontageDistance,edge->farmAccess));
 					}
 				}
 			}

@@ -12,6 +12,9 @@ namespace RoadTerrainFit
 	{
 		struct Target { double height=0,distance=1e30; };
 		HashTable<int64,Target> targets;
+		// 畦道のように短い道路が密集すると、同じ格子点の地面と水面を何度も調べる。高さを変えるのは最後なので使い回す。
+		struct Ground { double height=0; bool dry=false; };
+		HashTable<int64,Ground> grounds;
 		HashSet<int> converted;
 		constexpr double spacing=static_cast<double>(CHUNK_SIZE)/HEIGHT_CELLS;
 		for (const auto& edge : roads.edges())
@@ -49,13 +52,21 @@ namespace RoadTerrainFit
 					{
 						const Vec2 sample{x*spacing,z*spacing}; const double distance=sample.distanceFrom({point.x,point.z});
 						if (distance>=radius) { continue; }
-						const double terrain=world.sampleHeight(static_cast<float>(sample.x),static_cast<float>(sample.y));
-						if (terrain<=world.waterPlanningHeight(sample.x,sample.y)+GenerationSettings::get().crossings_earthworkWaterMargin) { continue; }
+						const int64 key=static_cast<int64>(z)*65536+x;
+						const auto nearer=targets.find(key);
+						if (nearer!=targets.end() && distance>=nearer->second.distance) { continue; }
+						auto ground=grounds.find(key);
+						if (ground==grounds.end())
+						{
+							const double height=world.sampleHeight(static_cast<float>(sample.x),static_cast<float>(sample.y));
+							ground=grounds.emplace(key,Ground{height,height>world.waterPlanningHeight(sample.x,sample.y)+GenerationSettings::get().crossings_earthworkWaterMargin}).first;
+						}
+						if (!ground->second.dry) { continue; }
+						const double terrain=ground->second.height;
 						// One grid margin keeps interpolation flat across a narrow road; outside it the slope is bounded.
 						const double relief=Max(0.0,distance-half-spacing)*GenerationSettings::get().crossings_earthworkSlope;
 						const double desired=Clamp(terrain,point.y-relief,point.y+relief);
-						auto& target=targets[static_cast<int64>(z)*65536+x];
-						if (distance<target.distance) { target={desired,distance}; }
+						targets[key]={desired,distance};
 					}
 			}
 		}

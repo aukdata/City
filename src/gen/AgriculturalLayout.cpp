@@ -50,6 +50,10 @@ namespace AgriculturalLayout
 			}
 			return false;
 		}
+		bool urbanBuilding(BuildingType type)
+		{
+			return type!=BuildingType::None && type!=BuildingType::Farmland && type!=BuildingType::RuralHouse && type!=BuildingType::VillageHouse;
+		}
 		/// @brief 町割の内側か。市街地の空き地には道路沿いの小さな田だけを残す。
 		bool insideTown(Vec2 point,const Array<Frame>& frames)
 		{
@@ -62,12 +66,29 @@ namespace AgriculturalLayout
 			}
 			return false;
 		}
+		/// @brief チャンクごとの市街地の建物数。周りに建物のない原野では、升目を1つずつ数えずに済ませる。
+		Grid<int> urbanBuildings(const World& world)
+		{
+			Grid<int> counts(WORLD_CHUNKS,WORLD_CHUNKS,0);
+			for (int z=0;z<WORLD_CHUNKS;++z) { for (int x=0;x<WORLD_CHUNKS;++x)
+			{
+				const auto* chunk=world.getChunk({x,z});if (!chunk) { continue; }
+				for (const auto& building:chunk->buildingGrid) { counts[z][x]+=urbanBuilding(building.type); }
+			} }
+			return counts;
+		}
 		/// @brief 建物が建て込んだ市街地か。駅前や中心街の空き地には田畑を作らない。
-		bool builtUp(const World& world,Vec2 point)
+		bool builtUp(const World& world,const Grid<int>& urban,Vec2 point)
 		{
 			constexpr int kRadius=4;
 			constexpr int kBuiltLimit=30;
 			const Point center{static_cast<int>(point.x/kCellSize),static_cast<int>(point.y/kCellSize)};
+			int nearby=0;
+			for (int z=Max(0,center.y-kRadius)/ZONE_CELLS;z<=Min(WORLD_CHUNKS-1,(center.y+kRadius)/ZONE_CELLS);++z)
+			{
+				for (int x=Max(0,center.x-kRadius)/ZONE_CELLS;x<=Min(WORLD_CHUNKS-1,(center.x+kRadius)/ZONE_CELLS);++x) { nearby+=urban[z][x]; }
+			}
+			if (nearby<=kBuiltLimit) { return false; }
 			int built=0;
 			for (int dz=-kRadius;dz<=kRadius;++dz) { for (int dx=-kRadius;dx<=kRadius;++dx)
 			{
@@ -75,7 +96,7 @@ namespace AgriculturalLayout
 				if (cell.x<0 || cell.y<0) { continue; }
 				const auto* chunk=world.getChunk({cell.x/ZONE_CELLS,cell.y/ZONE_CELLS});if (!chunk) { continue; }
 				const auto type=chunk->buildingGrid[{cell.x%ZONE_CELLS,cell.y%ZONE_CELLS}].type;
-				built+=type!=BuildingType::None && type!=BuildingType::Farmland && type!=BuildingType::RuralHouse && type!=BuildingType::VillageHouse;
+				built+=urbanBuilding(type);
 			} }
 			return built>kBuiltLimit;
 		}
@@ -1480,6 +1501,7 @@ namespace AgriculturalLayout
 		const auto& config=GenerationSettings::get();const auto frames=localFrames(roads,inputFrames);
 		ParcelRoadIndex occupied{roads,true};if (railway) { occupied.addRailway(*railway); }Sites sites{world};
 		// 田畑は道路に平行な長方形の短冊。1列目から順に置き、重なる区画は奥行きを縮めるか見送る。
+		const auto urban=urbanBuildings(world);
 		int sparse=0,unsuitable=0,crowded=0,blocked=0,uneven=0;
 		constexpr double kFullCultivationDensity=1.25;
 		struct Candidate { Vec2 center; Vec2 left, right, normalLeft, normalRight; double depth; int tier; uint32 salt; };
@@ -1512,7 +1534,7 @@ namespace AgriculturalLayout
 				// 集落に近い平野はほぼ全面が耕作地になり、遠い縁辺部だけ地区単位で耕作放棄地や原野が混じる。
 				if (districtRoll*.72+plotRoll*.28>Min(1.0,density(center,frames)*kFullCultivationDensity)) { ++sparse;continue; }
 				constexpr int kTownFieldTiers=2;
-				if (!agricultural(world,center) || builtUp(world,center) || insidePlannedTown(center,frames) || (tier>=kTownFieldTiers && insideTown(center,frames)))
+				if (!agricultural(world,center) || builtUp(world,urban,center) || insidePlannedTown(center,frames) || (tier>=kTownFieldTiers && insideTown(center,frames)))
 				{
 					++unsuitable;
 					continue;
@@ -1606,6 +1628,7 @@ namespace AgriculturalLayout
 				{
 					const auto sample=terrainSample(center.lerp(vertex,static_cast<double>(i)/samples));low=Min(low,sample.height);high=Max(high,sample.height);
 					valid &= sample.cultivable;
+					if (high-low>config.agriculture_maximumFieldRelief) { return Placement::Uneven; }
 				}
 			}
 			if (!valid) { return Placement::Blocked; }
@@ -1651,6 +1674,9 @@ namespace AgriculturalLayout
 			constexpr double kInfillSearch=400;
 			constexpr double kRoadTile=72;
 			HashTable<Point,RoadPlanSnapIndex::Hit> nearestRoad;
+			// 1つの区画を複数の走査点が指す。占有は増える一方なので、一度置けなかった区画は調べ直さない。
+			HashSet<uint64> rejectedGrid,rejectedRoadside;
+			const auto packed=[](int64 value,int bits) { return static_cast<uint64>(value+(int64{1}<<(bits-1)))&((uint64{1}<<bits)-1); };
 			const double plotLength=config.agriculture_plotLength*.8,plotWidth=config.agriculture_plotWidth*.6;
 			// 全集落の範囲を1回だけ格子で走査する。集落ごとに重なる範囲を数え直さない。
 			const double radius=config.agriculture_maximumRadius;
@@ -1677,7 +1703,7 @@ namespace AgriculturalLayout
 							for (const auto& field:found->second) { if (field.bounds.contains(point) && inside(field.outline,point)) { covered=true;break; } }
 						}
 					} }
-					if (covered || !agricultural(world,point) || builtUp(world,point) || insidePlannedTown(point,frames)) { continue; }
+					if (covered || !agricultural(world,point) || builtUp(world,urban,point) || insidePlannedTown(point,frames)) { continue; }
 					// 最寄り道路の探索は重いので、72m四方の区画ごとに1回だけ行い、区画内の田の向きをそろえる。
 					const Point tile{static_cast<int>(Floor(x/kRoadTile)),static_cast<int>(Floor(z/kRoadTile))};
 					auto cached=nearestRoad.find(tile);
@@ -1712,13 +1738,15 @@ namespace AgriculturalLayout
 						const double block=Floor(c/period),offset=c-block*period;
 						if (offset<kWideBund) { continue; }
 						const int row=offset<kWideBund+plotWidth ? 0 : 1;
+						const uint64 plotKey=(packed(nearest-frames.data(),16)<<40)|(packed(static_cast<int64>(superBlock),16)<<24)|(packed(static_cast<int64>(block),20)<<4)|(static_cast<uint64>(column)<<1)|static_cast<uint64>(row);
+						if (rejectedGrid.contains(plotKey)) { continue; }
 						const Vec2 origin=anchor+along*(superBlock*superPeriod+kRoadGap+column*plotLength)+across*(block*period+kWideBund+row*plotWidth);
 						const Array<Vec2> outline{origin,origin+along*plotLength,origin+along*plotLength+across*plotWidth,origin+across*plotWidth};
 						// 整備された大区画は通い耕作もあるため、家からの距離は道路沿いの田畑の2.4倍まで許す。
 						constexpr double kGridHomeDistanceRatio=2.4;
 						const auto result=placeField(outline,salt,config.agriculture_homeMaximumDistance*kGridHomeDistanceRatio);
 						++infillGrid[static_cast<int>(result)];
-						if (result!=Placement::Placed) { continue; }
+						if (result!=Placement::Placed) { rejectedGrid.insert(plotKey);continue; }
 						++infill;
 						{
 							const int64 key=(static_cast<int64>(nearest-frames.data())<<40)^(static_cast<int64>(superBlock)&0xFFFFFFFFFFLL);
@@ -1748,9 +1776,12 @@ namespace AgriculturalLayout
 					along.normalize();const Vec2 across{-along.y,along.x};
 					const Vec2 anchor=horizontal(roads.getNode(edge->nodeA)->position);
 					const double u=Floor((point-anchor).dot(along)/plotLength)*plotLength,v=Floor((point-anchor).dot(across)/plotWidth)*plotWidth;
+					const uint64 plotKey=(static_cast<uint64>(*hit.edgeId)<<32)|(packed(static_cast<int64>(Math::Round(u/plotLength)),16)<<16)|packed(static_cast<int64>(Math::Round(v/plotWidth)),16);
 					// 家や道に挟まれた土地では、町なかの小さな田のように短辺・長辺とも縮めて収める。
 					for (const Vec2 scale:{Vec2{1.0,1.0},Vec2{.6,1.0},Vec2{.35,1.0},Vec2{.35,.6}})
 					{
+						const bool fullSize=scale.x==1.0 && scale.y==1.0;
+						if (fullSize && rejectedRoadside.contains(plotKey)) { continue; }
 						const double length=plotLength*scale.x,width=plotWidth*scale.y;
 						const Vec2 cellCenter=anchor+along*(u+plotLength*.5)+across*(v+plotWidth*.5);
 						const Vec2 toward=point-cellCenter;
@@ -1759,6 +1790,7 @@ namespace AgriculturalLayout
 						const Array<Vec2> outline{origin,origin+along*length,origin+along*length+across*width,origin+across*width};
 						const auto result=placeField(outline,salt,config.agriculture_homeMaximumDistance);
 						if (result==Placement::Placed) { ++infill;break; }
+						if (fullSize) { rejectedRoadside.insert(plotKey); }
 						// 起伏で収まらない区画も、小さくすれば斜面の段々畑として収まる。
 						if (result!=Placement::Crowded && result!=Placement::Blocked && result!=Placement::Uneven) { break; }
 					}

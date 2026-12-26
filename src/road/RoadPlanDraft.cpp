@@ -221,12 +221,38 @@ RoadPlanSnapIndex::Hit RoadPlanSnapIndex::find(const RoadNetwork& network, Vec3 
 	if (result.connected) { return result; }
 	nearbyEdges.sort();
 	nearbyEdges.erase(std::unique(nearbyEdges.begin(), nearbyEdges.end()), nearbyEdges.end());
+	const auto distanceTo = [&](Vec3 p) { return Vec2{p.x-cursor.x,p.z-cursor.z}.lengthSq(); };
+	// 高さの制限がなければ、どれかの道路の端点より遠い道路は最寄りにならない。先に端点だけを比べて候補を絞る。
+	double reachable = Math::Inf;
+	if (heightTolerance == Math::Inf)
+	{
+		for (const int id : nearbyEdges)
+		{
+			const auto* edge = network.getEdge(id);
+			if (!edge || (accept && !accept(*edge))) { continue; }
+			for (const int end : {edge->nodeA,edge->nodeB})
+			{
+				if (const auto* node = network.getNode(end)) { reachable = Min(reachable,distanceTo(node->position)); }
+			}
+		}
+		reachable = reachable*1.001+1;
+	}
 	for (const int id : nearbyEdges)
 	{
 		const auto* edge = network.getEdge(id);
 		if (!edge || (accept && !accept(*edge)))
 		{
 			continue;
+		}
+		{
+			// 曲線は制御点を囲む矩形の中に収まる。矩形が遠ければ曲線を標本化しない。
+			const auto* a = network.getNode(edge->nodeA);
+			const auto* b = network.getNode(edge->nodeB);
+			if (!a || !b) { continue; }
+			const auto [minX,maxX] = std::minmax({a->position.x,b->position.x,edge->ctrlA.x,edge->ctrlB.x});
+			const auto [minZ,maxZ] = std::minmax({a->position.z,b->position.z,edge->ctrlA.z,edge->ctrlB.z});
+			const double bound = Vec2{Max({minX-cursor.x,cursor.x-maxX,0.0}),Max({minZ-cursor.z,cursor.z-maxZ,0.0})}.lengthSq();
+			if (bound > bestDistance || bound > reachable) { continue; }
 		}
 		const auto curve = network.getBezier(id);
 		if (!curve) { continue; }

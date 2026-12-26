@@ -14,7 +14,7 @@
   "accessSpacing": 320,
   "trackStep": 72,
   "trackReach": 576,
-  "densityRadius": 1500,
+  "densityRadius": 2000,
   "maximumRadius": 4000,
   "homeSpacing": 260,
   "homeMaximumDistance": 500,
