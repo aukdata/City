@@ -170,6 +170,9 @@ namespace
 		return c.expressway_viaductCostScale * Max(1, c.expressway_lanesPerDirection) / 2.0;
 	}
 
+	/// @brief これより深い海は、ほかに経路がないときだけ橋で渡る [m]。
+	constexpr double kOrdinaryBridgeDepth = 30;
+
 	/// @brief 鉄道と同じ地形回廊探索。地区・既存道路の近接費用を掛ける。
 	Array<Vec2> searchCorridor(const World& world, const AvoidanceGrid& avoid, Vec2 from, Vec2 to)
 	{
@@ -185,7 +188,10 @@ namespace
 		finder.setConstructionCost([&](Vec2 point, double ground)
 		{
 			const double t = Clamp((point - from).dot(delta) / Max(1.0, delta.lengthSq()), 0.0, 1.0);
-			return (1 + RailCostProfile::unitCost(Math::Lerp(fromHeight, toHeight, t) - ground, tunnelCostScale(), viaductCostScale()) * settings().expressway_terrainCostWeight) * avoid.at(point);
+			// 深い海は、どうしても避けられないときだけ通る。
+			constexpr double kDeepSeaPenalty = 50;
+			const double sea = -ground > kOrdinaryBridgeDepth ? kDeepSeaPenalty : 1;
+			return sea * (1 + RailCostProfile::unitCost(Math::Lerp(fromHeight, toHeight, t) - ground, tunnelCostScale(), viaductCostScale()) * settings().expressway_terrainCostWeight) * avoid.at(point);
 		});
 		finder.setup(world, lower, Max(2, static_cast<int>((upper.x - lower.x) / cell)), Max(2, static_cast<int>((upper.y - lower.y) / cell)), cell);
 		const auto path = finder.findPath(finder.worldToGrid(static_cast<float>(from.x), static_cast<float>(from.y)),
@@ -450,10 +456,9 @@ namespace
 			const Vec2 position = line.points[i];
 			const double ground = groundAt(world, position), station = line.stations[i];
 			double minimum = Max(c.railway_minimumAltitude, ground - c.expressway_maximumTunnelDepth * line.structureScale), maximum = ground + c.expressway_maximumViaductHeight * line.viaductScale;
-			// 入り江の橋は海底ではなく水面からの高さで制限する。橋脚を立てられない深さは対象にしない。
-			constexpr double kMaximumPierDepth = 60;
+			// 海や川の橋は、水底ではなく水面からの高さで制限する。
 			const double surface = world.waterPlanningHeight(position.x, position.y);
-			if (surface > ground && surface - ground < kMaximumPierDepth) { maximum = Max(maximum, surface + c.expressway_maximumViaductHeight * line.viaductScale); }
+			if (surface > ground) { maximum = Max(maximum, surface + c.expressway_maximumViaductHeight * line.viaductScale); }
 			double roadClearance = -1e9, underpass = 1e9;
 			const Vec2 side = rightOf(line.tangent(station));
 			for (const double lateral : { -margin, 0.0, margin })

@@ -190,6 +190,8 @@ void registerSourceWaterTests(TestRunner& runner)
 			const auto middle=reach.start.lerp(reach.end,.5);const auto normal=Vec2{flow.y,-flow.x}.normalized();
 			const auto p=middle.xz()+normal*((reach.halfWidth+reach.endHalfWidth)*.5+30);
 			const auto nearest=world.rivers().nearest(p);
+			// 堤防のない支流の合流口では、本流の堤防も切れている。
+			if (!RiverNetwork::leveed(world.rivers().reaches[nearest.reach])) { continue; }
 			if (nearest.distance-nearest.halfWidth<27 || nearest.distance-nearest.halfWidth>33) { continue; }
 			context.expect(world.computeHeight(static_cast<float>(p.x),static_cast<float>(p.y))>=nearest.surface+1.6,U"Levee crests are solid walkable terrain above the river");
 			++banks;if (banks>=20) { break; }
