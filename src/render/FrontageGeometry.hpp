@@ -1,12 +1,13 @@
 ﻿#pragma once
 #include <Siv3D.hpp>
 #include "TreeGeometry.hpp"
+#include "../zone/Building.hpp"
 
 /// @brief 接道面の玄関・店先設備。メートル単位で作り、チャンクの材質別バッチへ結合する。
 namespace FrontageGeometry
 {
 	inline constexpr double kDoorFrontOffset=.34, kStepCenterOffset=.19, kStepDepth=.40, kStepHeight=.14;
-	inline constexpr float kPairedGap=.42f, kPairedApronDepth=1.6f, kPairedApronTop=.05f, kPairedApronThickness=.04f;
+	inline constexpr float kPairedGap=.42f, kPairedApronDepth=kUrbanHouseApronDepth, kPairedApronTop=.05f, kPairedApronThickness=.04f;
 	/// @brief Ground connection is the front edge of the exact existing entrance step.
 	inline Vec2 groundEntry(double front) { return {0,front-kDoorFrontOffset-kStepCenterOffset-kStepDepth*.5}; }
 	/// @brief Both narrow houses connect through their existing concrete entrance apron.
@@ -16,7 +17,31 @@ namespace FrontageGeometry
 		return {{-(width+kPairedGap)*.5+width*.26,-footprint*.5+.02},{(width+kPairedGap)*.5-width*.26,-footprint*.5+.02}};
 	}
 	struct Part { int material; MeshData mesh; };
-	inline Array<Part> build(double width, double front, bool commercial, uint32 seed)
+	/// @brief 模型の無地の看板に、地色の板と店名を重ねる。店名は板の高さに合わせ、字の縦横比を保つ。
+	inline Array<Part> signboard(const Float3& centre, float width, float height, uint32 seed)
+	{
+		constexpr float kLift = .03f, kNameAspect = 3.05f;
+		const int tile = 16 + seed % 6;
+		const float u = static_cast<float>(tile % 8) / 8, v = static_cast<float>(tile / 8) / 4;
+		const auto quad = [&](float w, float h, float lift, const RectF& uv)
+		{
+			MeshData mesh;
+			const Float3 normal{0,0,-1};
+			const float left = centre.x - w * .5f, right = centre.x + w * .5f, low = centre.y - h * .5f, high = centre.y + h * .5f, z = centre.z - lift;
+			const Float2 from{uv.tl()}, to{uv.br()};
+			mesh.vertices = {
+				Vertex3D{{left,low,z},normal,{from.x,to.y}}, Vertex3D{{left,high,z},normal,{from.x,from.y}},
+				Vertex3D{{right,high,z},normal,{to.x,from.y}}, Vertex3D{{right,low,z},normal,{to.x,to.y}}
+			};
+			mesh.indices = {TriangleIndex32{0,1,2},TriangleIndex32{0,2,3}};
+			return Part{134,std::move(mesh)};
+		};
+		const float nameHeight = Min(height * .9f, width * .9f / kNameAspect);
+		return {quad(width, height, kLift, RectF{u+.010f,v+.020f,.105f,.030f}),
+			quad(nameHeight * kNameAspect, nameHeight, kLift * 1.6f, RectF{u+.0065f,v+.074f,.112f,.074f})};
+	}
+	/// @param entrance 汎用の扉・店名板を付ける。模型に玄関がある建物では付けず、鉢植えや看板柱だけを置く。
+	inline Array<Part> build(double width, double front, bool commercial, uint32 seed, bool entrance = true)
 	{
 		Array<Part> parts;
 		constexpr int kConcrete = 117, kMetal = 108, kDark = 115, kTimber = 105;
@@ -43,45 +68,51 @@ namespace FrontageGeometry
 		};
 		const double signWidth=Min(4.5,width*.62);
 		const double entryFront = front - kDoorFrontOffset;
-		for (const double side : {-1.0,1.0})
+		if (entrance)
 		{
-			box(kConcrete,{side*.60,1.13,front-.20},{.16,2.26,.46});
+			for (const double side : {-1.0,1.0})
+			{
+				box(kConcrete,{side*.60,1.13,front-.20},{.16,2.26,.46});
+			}
+			box(kConcrete,{0,2.22,front-.20},{1.36,.16,.46});
+			// A shallow entrance surround joins the structural facade across projecting sills.
+			box(kDark,{0,1.03,entryFront-.025},{1.06,2.06,.075});
+			box(commercial ? kMetal : kTimber,{0,1.04,entryFront-.070},{.90,1.98,.065});
+			box(kConcrete,{0,.07,entryFront-kStepCenterOffset},{1.25,kStepHeight,kStepDepth});
+			for (const double side : {-1.0,1.0})
+			{
+				box(kMetal,{side*.515,1.07,entryFront-.09},{.045,2.12,.085});
+			}
+			box(kMetal,{0,2.09,entryFront-.08},{1.08,.055,.10});
+			box(135,{0,1.34,entryFront-.108},{.77,1.20,.019});
+			box(kMetal,{0,.72,entryFront-.123},{.83,.045,.030});
+			box(kDark,{.32,1.05,entryFront-.135},{.025,.27,.04});
+			box(kMetal,{-width*.38,1.24,front-.10},{.21,.31,.10});
+			box(kDark,{-width*.38,1.25,front-.16},{.12,.15,.025});
 		}
-		box(kConcrete,{0,2.22,front-.20},{1.36,.16,.46});
-		// A shallow entrance surround joins the structural facade across projecting sills.
-		box(kDark,{0,1.03,entryFront-.025},{1.06,2.06,.075});
-		box(commercial ? kMetal : kTimber,{0,1.04,entryFront-.070},{.90,1.98,.065});
-		box(kConcrete,{0,.07,entryFront-kStepCenterOffset},{1.25,kStepHeight,kStepDepth});
-		for (const double side : {-1.0,1.0})
-		{
-			box(kMetal,{side*.515,1.07,entryFront-.09},{.045,2.12,.085});
-		}
-		box(kMetal,{0,2.09,entryFront-.08},{1.08,.055,.10});
-		box(135,{0,1.34,entryFront-.108},{.77,1.20,.019});
-		box(kMetal,{0,.72,entryFront-.123},{.83,.045,.030});
-		box(kDark,{.32,1.05,entryFront-.135},{.025,.27,.04});
-		box(kMetal,{-width*.38,1.24,front-.10},{.21,.31,.10});
-		box(kDark,{-width*.38,1.25,front-.16},{.12,.15,.025});
 		plant(width*.36);
 		if (commercial)
 		{
 			const int paint=seed%2 ? 132 : 133;
-			box(paint,{0,2.39,front-.23},{signWidth+.18,.12,.48});
-			box(paint,{0,2.67,front-.07},{signWidth,.44,.14});
-			MeshData sign;
-			const float left=static_cast<float>(-signWidth*.48),right=-left;
-			const float z=static_cast<float>(front-.146);
-			const int tile=16+seed%6;
-			const float u=static_cast<float>(tile%8)/8,v=static_cast<float>(tile/8)/4;
-			const Float3 normal{0,0,-1};
-			sign.vertices = {
-				Vertex3D{{left,2.49f,z},normal,{u+.006f,v+.235f}},
-				Vertex3D{{left,2.85f,z},normal,{u+.006f,v+.012f}},
-				Vertex3D{{right,2.85f,z},normal,{u+.119f,v+.012f}},
-				Vertex3D{{right,2.49f,z},normal,{u+.119f,v+.235f}}
-			};
-			sign.indices = {TriangleIndex32{0,1,2},TriangleIndex32{0,2,3}};
-			parts << Part{134,std::move(sign)};
+			if (entrance)
+			{
+				box(paint,{0,2.39,front-.23},{signWidth+.18,.12,.48});
+				box(paint,{0,2.67,front-.07},{signWidth,.44,.14});
+				MeshData sign;
+				const float left=static_cast<float>(-signWidth*.48),right=-left;
+				const float z=static_cast<float>(front-.146);
+				const int tile=16+seed%6;
+				const float u=static_cast<float>(tile%8)/8,v=static_cast<float>(tile/8)/4;
+				const Float3 normal{0,0,-1};
+				sign.vertices = {
+					Vertex3D{{left,2.49f,z},normal,{u+.006f,v+.235f}},
+					Vertex3D{{left,2.85f,z},normal,{u+.006f,v+.012f}},
+					Vertex3D{{right,2.85f,z},normal,{u+.119f,v+.012f}},
+					Vertex3D{{right,2.49f,z},normal,{u+.119f,v+.235f}}
+				};
+				sign.indices = {TriangleIndex32{0,1,2},TriangleIndex32{0,2,3}};
+				parts << Part{134,std::move(sign)};
+			}
 			box(kDark,{-width*.31,.56,front-.24},{.48,.84,.10});
 			box(kConcrete,{-width*.31,.57,front-.30},{.41,.72,.02});
 			for(int line=0;line<5;++line)

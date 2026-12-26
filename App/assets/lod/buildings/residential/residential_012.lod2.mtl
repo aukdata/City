@@ -1,7 +1,7 @@
-# Blender 4.5.0 MTL File: 'None'
+# Blender 4.5.5 LTS MTL File: 'None'
 # www.blender.org
 
-newmtl residential_012_baked.001
+newmtl residential_012_baked
 Ns 12.000001
 Ka 1.000000 1.000000 1.000000
 Ks 0.040000 0.040000 0.040000

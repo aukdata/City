@@ -112,6 +112,22 @@
     ]
   },
   {
+    "source": "buildings/commercial/factory_hall_001.obj",
+    "sourceTriangles": 16000,
+    "levels": [
+      {
+        "level": 1,
+        "path": "lod/buildings/commercial/factory_hall_001.lod1.obj",
+        "triangles": 2858
+      },
+      {
+        "level": 2,
+        "path": "lod/buildings/commercial/factory_hall_001.lod2.obj",
+        "triangles": 773
+      }
+    ]
+  },
+  {
     "source": "buildings/commercial/fuel_roadside_001.obj",
     "sourceTriangles": 8534,
     "levels": [
@@ -161,97 +177,97 @@
   },
   {
     "source": "buildings/commercial/office_001.obj",
-    "sourceTriangles": 23910,
+    "sourceTriangles": 16000,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/commercial/office_001.lod1.obj",
-        "triangles": 4303
+        "triangles": 3045
       },
       {
         "level": 2,
         "path": "lod/buildings/commercial/office_001.lod2.obj",
-        "triangles": 1217
+        "triangles": 3045
       }
     ]
   },
   {
     "source": "buildings/commercial/office_002.obj",
-    "sourceTriangles": 23910,
+    "sourceTriangles": 13319,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/commercial/office_002.lod1.obj",
-        "triangles": 4303
+        "triangles": 2869
       },
       {
         "level": 2,
         "path": "lod/buildings/commercial/office_002.lod2.obj",
-        "triangles": 1164
+        "triangles": 2869
       }
     ]
   },
   {
     "source": "buildings/commercial/office_003.obj",
-    "sourceTriangles": 23910,
+    "sourceTriangles": 20153,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/commercial/office_003.lod1.obj",
-        "triangles": 4304
+        "triangles": 3451
       },
       {
         "level": 2,
         "path": "lod/buildings/commercial/office_003.lod2.obj",
-        "triangles": 1216
+        "triangles": 3341
       }
     ]
   },
   {
     "source": "buildings/commercial/office_004.obj",
-    "sourceTriangles": 23910,
+    "sourceTriangles": 20392,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/commercial/office_004.lod1.obj",
-        "triangles": 4303
+        "triangles": 3427
       },
       {
         "level": 2,
         "path": "lod/buildings/commercial/office_004.lod2.obj",
-        "triangles": 1178
+        "triangles": 1863
       }
     ]
   },
   {
     "source": "buildings/commercial/office_005.obj",
-    "sourceTriangles": 27674,
+    "sourceTriangles": 15968,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/commercial/office_005.lod1.obj",
-        "triangles": 4980
+        "triangles": 2715
       },
       {
         "level": 2,
         "path": "lod/buildings/commercial/office_005.lod2.obj",
-        "triangles": 1334
+        "triangles": 1510
       }
     ]
   },
   {
     "source": "buildings/commercial/office_006.obj",
-    "sourceTriangles": 12042,
+    "sourceTriangles": 24040,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/commercial/office_006.lod1.obj",
-        "triangles": 2147
+        "triangles": 4028
       },
       {
         "level": 2,
         "path": "lod/buildings/commercial/office_006.lod2.obj",
-        "triangles": 1973
+        "triangles": 2226
       }
     ]
   },
@@ -465,161 +481,97 @@
   },
   {
     "source": "buildings/commercial/shop_001.obj",
-    "sourceTriangles": 3812,
+    "sourceTriangles": 10284,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/commercial/shop_001.lod1.obj",
-        "triangles": 686
+        "triangles": 1793
       },
       {
         "level": 2,
         "path": "lod/buildings/commercial/shop_001.lod2.obj",
-        "triangles": 295
+        "triangles": 703
       }
     ]
   },
   {
     "source": "buildings/commercial/shop_002.obj",
-    "sourceTriangles": 5477,
+    "sourceTriangles": 13096,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/commercial/shop_002.lod1.obj",
-        "triangles": 986
+        "triangles": 2289
       },
       {
         "level": 2,
         "path": "lod/buildings/commercial/shop_002.lod2.obj",
-        "triangles": 272
+        "triangles": 971
       }
     ]
   },
   {
     "source": "buildings/commercial/shop_003.obj",
-    "sourceTriangles": 2846,
+    "sourceTriangles": 16000,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/commercial/shop_003.lod1.obj",
-        "triangles": 512
+        "triangles": 2790
       },
       {
         "level": 2,
         "path": "lod/buildings/commercial/shop_003.lod2.obj",
-        "triangles": 524
+        "triangles": 1250
       }
     ]
   },
   {
     "source": "buildings/commercial/shop_004.obj",
-    "sourceTriangles": 3405,
+    "sourceTriangles": 15998,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/commercial/shop_004.lod1.obj",
-        "triangles": 613
+        "triangles": 2831
       },
       {
         "level": 2,
         "path": "lod/buildings/commercial/shop_004.lod2.obj",
-        "triangles": 302
+        "triangles": 2002
       }
     ]
   },
   {
     "source": "buildings/commercial/shop_005.obj",
-    "sourceTriangles": 3637,
+    "sourceTriangles": 10284,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/commercial/shop_005.lod1.obj",
-        "triangles": 655
+        "triangles": 1715
       },
       {
         "level": 2,
         "path": "lod/buildings/commercial/shop_005.lod2.obj",
-        "triangles": 305
+        "triangles": 911
       }
     ]
   },
   {
     "source": "buildings/commercial/shop_006.obj",
-    "sourceTriangles": 3399,
+    "sourceTriangles": 13096,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/commercial/shop_006.lod1.obj",
-        "triangles": 611
+        "triangles": 2217
       },
       {
         "level": 2,
         "path": "lod/buildings/commercial/shop_006.lod2.obj",
-        "triangles": 298
-      }
-    ]
-  },
-  {
-    "source": "buildings/commercial/shop_007.obj",
-    "sourceTriangles": 21250,
-    "levels": [
-      {
-        "level": 1,
-        "path": "lod/buildings/commercial/shop_007.lod1.obj",
-        "triangles": 3824
-      },
-      {
-        "level": 2,
-        "path": "lod/buildings/commercial/shop_007.lod2.obj",
-        "triangles": 1051
-      }
-    ]
-  },
-  {
-    "source": "buildings/commercial/shop_008.obj",
-    "sourceTriangles": 27674,
-    "levels": [
-      {
-        "level": 1,
-        "path": "lod/buildings/commercial/shop_008.lod1.obj",
-        "triangles": 4980
-      },
-      {
-        "level": 2,
-        "path": "lod/buildings/commercial/shop_008.lod2.obj",
-        "triangles": 1333
-      }
-    ]
-  },
-  {
-    "source": "buildings/commercial/shop_009.obj",
-    "sourceTriangles": 8042,
-    "levels": [
-      {
-        "level": 1,
-        "path": "lod/buildings/commercial/shop_009.lod1.obj",
-        "triangles": 1448
-      },
-      {
-        "level": 2,
-        "path": "lod/buildings/commercial/shop_009.lod2.obj",
-        "triangles": 351
-      }
-    ]
-  },
-  {
-    "source": "buildings/commercial/shop_010.obj",
-    "sourceTriangles": 8042,
-    "levels": [
-      {
-        "level": 1,
-        "path": "lod/buildings/commercial/shop_010.lod1.obj",
-        "triangles": 1448
-      },
-      {
-        "level": 2,
-        "path": "lod/buildings/commercial/shop_010.lod2.obj",
-        "triangles": 351
+        "triangles": 1201
       }
     ]
   },
@@ -640,290 +592,242 @@
     ]
   },
   {
+    "source": "buildings/commercial/warehouse_001.obj",
+    "sourceTriangles": 14988,
+    "levels": [
+      {
+        "level": 1,
+        "path": "lod/buildings/commercial/warehouse_001.lod1.obj",
+        "triangles": 2687
+      },
+      {
+        "level": 2,
+        "path": "lod/buildings/commercial/warehouse_001.lod2.obj",
+        "triangles": 1357
+      }
+    ]
+  },
+  {
     "source": "buildings/residential/residential_001.obj",
-    "sourceTriangles": 18483,
+    "sourceTriangles": 14488,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/residential/residential_001.lod1.obj",
-        "triangles": 3327
+        "triangles": 2271
       },
       {
         "level": 2,
         "path": "lod/buildings/residential/residential_001.lod2.obj",
-        "triangles": 462
+        "triangles": 1308
       }
     ]
   },
   {
     "source": "buildings/residential/residential_002.obj",
-    "sourceTriangles": 11971,
+    "sourceTriangles": 13596,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/residential/residential_002.lod1.obj",
-        "triangles": 2153
+        "triangles": 2284
       },
       {
         "level": 2,
         "path": "lod/buildings/residential/residential_002.lod2.obj",
-        "triangles": 755
+        "triangles": 602
       }
     ]
   },
   {
     "source": "buildings/residential/residential_003.obj",
-    "sourceTriangles": 16293,
+    "sourceTriangles": 15996,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/residential/residential_003.lod1.obj",
-        "triangles": 2932
+        "triangles": 2717
       },
       {
         "level": 2,
         "path": "lod/buildings/residential/residential_003.lod2.obj",
-        "triangles": 407
+        "triangles": 1355
       }
     ]
   },
   {
     "source": "buildings/residential/residential_004.obj",
-    "sourceTriangles": 11057,
+    "sourceTriangles": 15996,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/residential/residential_004.lod1.obj",
-        "triangles": 1989
+        "triangles": 2711
       },
       {
         "level": 2,
         "path": "lod/buildings/residential/residential_004.lod2.obj",
-        "triangles": 683
+        "triangles": 2067
       }
     ]
   },
   {
     "source": "buildings/residential/residential_005.obj",
-    "sourceTriangles": 15934,
+    "sourceTriangles": 15990,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/residential/residential_005.lod1.obj",
-        "triangles": 2867
+        "triangles": 2670
       },
       {
         "level": 2,
         "path": "lod/buildings/residential/residential_005.lod2.obj",
-        "triangles": 1390
+        "triangles": 2305
       }
     ]
   },
   {
     "source": "buildings/residential/residential_006.obj",
-    "sourceTriangles": 23920,
+    "sourceTriangles": 15990,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/residential/residential_006.lod1.obj",
-        "triangles": 4304
+        "triangles": 2670
       },
       {
         "level": 2,
         "path": "lod/buildings/residential/residential_006.lod2.obj",
-        "triangles": 2104
+        "triangles": 2305
       }
     ]
   },
   {
     "source": "buildings/residential/residential_007.obj",
-    "sourceTriangles": 15356,
+    "sourceTriangles": 12180,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/residential/residential_007.lod1.obj",
-        "triangles": 2745
+        "triangles": 2279
       },
       {
         "level": 2,
         "path": "lod/buildings/residential/residential_007.lod2.obj",
-        "triangles": 2500
+        "triangles": 2279
       }
     ]
   },
   {
     "source": "buildings/residential/residential_008.obj",
-    "sourceTriangles": 15356,
+    "sourceTriangles": 15423,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/residential/residential_008.lod1.obj",
-        "triangles": 2748
+        "triangles": 2632
       },
       {
         "level": 2,
         "path": "lod/buildings/residential/residential_008.lod2.obj",
-        "triangles": 2508
+        "triangles": 2568
       }
     ]
   },
   {
     "source": "buildings/residential/residential_009.obj",
-    "sourceTriangles": 30476,
+    "sourceTriangles": 25330,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/residential/residential_009.lod1.obj",
-        "triangles": 5449
+        "triangles": 4336
       },
       {
         "level": 2,
         "path": "lod/buildings/residential/residential_009.lod2.obj",
-        "triangles": 4948
+        "triangles": 3561
       }
     ]
   },
   {
     "source": "buildings/residential/residential_010.obj",
-    "sourceTriangles": 30476,
+    "sourceTriangles": 29961,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/residential/residential_010.lod1.obj",
-        "triangles": 5454
+        "triangles": 5111
       },
       {
         "level": 2,
         "path": "lod/buildings/residential/residential_010.lod2.obj",
-        "triangles": 4949
+        "triangles": 4459
       }
     ]
   },
   {
     "source": "buildings/residential/residential_011.obj",
-    "sourceTriangles": 18483,
+    "sourceTriangles": 15980,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/residential/residential_011.lod1.obj",
-        "triangles": 3327
+        "triangles": 2572
       },
       {
         "level": 2,
         "path": "lod/buildings/residential/residential_011.lod2.obj",
-        "triangles": 459
+        "triangles": 1330
       }
     ]
   },
   {
     "source": "buildings/residential/residential_012.obj",
-    "sourceTriangles": 11971,
+    "sourceTriangles": 13596,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/residential/residential_012.lod1.obj",
-        "triangles": 2153
+        "triangles": 2284
       },
       {
         "level": 2,
         "path": "lod/buildings/residential/residential_012.lod2.obj",
-        "triangles": 735
+        "triangles": 602
       }
     ]
   },
   {
     "source": "buildings/residential/residential_013.obj",
-    "sourceTriangles": 16293,
+    "sourceTriangles": 15552,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/residential/residential_013.lod1.obj",
-        "triangles": 2933
+        "triangles": 2396
       },
       {
         "level": 2,
         "path": "lod/buildings/residential/residential_013.lod2.obj",
-        "triangles": 407
+        "triangles": 2239
       }
     ]
   },
   {
     "source": "buildings/residential/residential_014.obj",
-    "sourceTriangles": 11057,
+    "sourceTriangles": 15996,
     "levels": [
       {
         "level": 1,
         "path": "lod/buildings/residential/residential_014.lod1.obj",
-        "triangles": 1989
+        "triangles": 2798
       },
       {
         "level": 2,
         "path": "lod/buildings/residential/residential_014.lod2.obj",
-        "triangles": 694
-      }
-    ]
-  },
-  {
-    "source": "buildings/residential/residential_015.obj",
-    "sourceTriangles": 15934,
-    "levels": [
-      {
-        "level": 1,
-        "path": "lod/buildings/residential/residential_015.lod1.obj",
-        "triangles": 2866
-      },
-      {
-        "level": 2,
-        "path": "lod/buildings/residential/residential_015.lod2.obj",
-        "triangles": 1391
-      }
-    ]
-  },
-  {
-    "source": "buildings/residential/residential_016.obj",
-    "sourceTriangles": 23920,
-    "levels": [
-      {
-        "level": 1,
-        "path": "lod/buildings/residential/residential_016.lod1.obj",
-        "triangles": 4305
-      },
-      {
-        "level": 2,
-        "path": "lod/buildings/residential/residential_016.lod2.obj",
-        "triangles": 2087
-      }
-    ]
-  },
-  {
-    "source": "buildings/residential/residential_017.obj",
-    "sourceTriangles": 15356,
-    "levels": [
-      {
-        "level": 1,
-        "path": "lod/buildings/residential/residential_017.lod1.obj",
-        "triangles": 2749
-      },
-      {
-        "level": 2,
-        "path": "lod/buildings/residential/residential_017.lod2.obj",
-        "triangles": 2500
-      }
-    ]
-  },
-  {
-    "source": "buildings/residential/residential_018.obj",
-    "sourceTriangles": 30476,
-    "levels": [
-      {
-        "level": 1,
-        "path": "lod/buildings/residential/residential_018.lod1.obj",
-        "triangles": 5462
-      },
-      {
-        "level": 2,
-        "path": "lod/buildings/residential/residential_018.lod2.obj",
-        "triangles": 4953
+        "triangles": 474
       }
     ]
   },
@@ -972,6 +876,70 @@
         "level": 2,
         "path": "lod/buildings/residential/rural_house_003.lod2.obj",
         "triangles": 323
+      }
+    ]
+  },
+  {
+    "source": "buildings/residential/urban_house_001.obj",
+    "sourceTriangles": 13310,
+    "levels": [
+      {
+        "level": 1,
+        "path": "lod/buildings/residential/urban_house_001.lod1.obj",
+        "triangles": 2069
+      },
+      {
+        "level": 2,
+        "path": "lod/buildings/residential/urban_house_001.lod2.obj",
+        "triangles": 2278
+      }
+    ]
+  },
+  {
+    "source": "buildings/residential/urban_house_002.obj",
+    "sourceTriangles": 12573,
+    "levels": [
+      {
+        "level": 1,
+        "path": "lod/buildings/residential/urban_house_002.lod1.obj",
+        "triangles": 2219
+      },
+      {
+        "level": 2,
+        "path": "lod/buildings/residential/urban_house_002.lod2.obj",
+        "triangles": 639
+      }
+    ]
+  },
+  {
+    "source": "buildings/residential/urban_house_003.obj",
+    "sourceTriangles": 13596,
+    "levels": [
+      {
+        "level": 1,
+        "path": "lod/buildings/residential/urban_house_003.lod1.obj",
+        "triangles": 2277
+      },
+      {
+        "level": 2,
+        "path": "lod/buildings/residential/urban_house_003.lod2.obj",
+        "triangles": 552
+      }
+    ]
+  },
+  {
+    "source": "buildings/residential/urban_house_004.obj",
+    "sourceTriangles": 13310,
+    "levels": [
+      {
+        "level": 1,
+        "path": "lod/buildings/residential/urban_house_004.lod1.obj",
+        "triangles": 2069
+      },
+      {
+        "level": 2,
+        "path": "lod/buildings/residential/urban_house_004.lod2.obj",
+        "triangles": 2278
       }
     ]
   },

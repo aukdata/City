@@ -112,12 +112,10 @@ inline uint8 residentialModelIndex(BuildingType t, int gx, int gz)
 {
 	const uint32 h = (static_cast<uint32>(gx) * 73856093u)
 	               ^ (static_cast<uint32>(gz) * 19349663u);
-	// 日本の戸建ては大半が2階建ての勾配屋根。勾配屋根の 0,2,10,12 を陸屋根の 1,3,11,13 の3倍出す。
-	static constexpr uint8 kDetachedVariants[] = { 0, 2, 10, 12, 0, 2, 10, 12, 0, 2, 10, 12, 1, 3, 11, 13 };
-	// 低層集合住宅は2階建ての 4,14 を主に、3階建ての箱 5,15 を3割程度にする。
-	static constexpr uint8 kLowApartmentVariants[] = { 4, 14, 4, 14, 5, 15, 4, 14, 5, 15 };
-	static constexpr uint8 kMidApartmentVariants[] = { 6, 7, 16 };
-	static constexpr uint8 kHighApartmentVariants[] = { 8, 9, 17 };
+	static constexpr uint8 kDetachedVariants[] = { 0, 1, 2, 3, 10, 11, 12, 13 };
+	static constexpr uint8 kLowApartmentVariants[] = { 4, 5 };
+	static constexpr uint8 kMidApartmentVariants[] = { 6, 7 };
+	static constexpr uint8 kHighApartmentVariants[] = { 8, 9 };
 	switch (t)
 	{
 	case BuildingType::Detached:      return kDetachedVariants[h % std::size(kDetachedVariants)];
@@ -128,6 +126,24 @@ inline uint8 residentialModelIndex(BuildingType t, int gx, int gz)
 	}
 }
 
+/// @brief 棟の分け方と組み合わせを位置から決めるハッシュ。
+inline uint32 buildingLayoutHash(int gx, int gz)
+{
+	uint32 hash = static_cast<uint32>(gx) * 2654435761u ^ static_cast<uint32>(gz) * 2246822519u;
+	hash = (hash ^ (hash >> 15)) * 3266489917u;
+	return hash ^ (hash >> 13);
+}
+/// @brief 店と事務所の一部を、実際の中心街に多い間口6m前後・奥行12m前後の2棟に分けるか。狭小住宅は常に2戸。
+/// 位置だけで決まるため保存する値は増えない。敷地の大きさと収容人数も変わらない。
+inline bool isPairedBuilding(BuildingType type, int gx, int gz)
+{
+	const auto& settings = GenerationSettings::get();
+	const float ratio = type == BuildingType::UrbanHousePair ? 1.0f
+		: type == BuildingType::Shop ? settings.buildings_pairedRatio_Shop
+		: type == BuildingType::Office ? settings.buildings_pairedRatio_Office : 0.0f;
+	return (buildingLayoutHash(gx, gz) % 1000u) < static_cast<uint32>(ratio * 1000.0f);
+}
+
 /// @brief 建物タイプ + グローバルセル座標から OBJ バリエーション番号を返す
 inline uint8 buildingModelVariant(BuildingType t, int gx, int gz)
 {
@@ -135,14 +151,15 @@ inline uint8 buildingModelVariant(BuildingType t, int gx, int gz)
 	               ^ (static_cast<uint32>(gz) * 19349663u);
 	if (t == BuildingType::OfficeTower) { return static_cast<uint8>(h % GenerationSettings::get().landmarks_towerVariants); }
 	if (t == BuildingType::RuralHouse || t == BuildingType::VillageHouse) { return static_cast<uint8>(h % GenerationSettings::get().buildings_ruralHouseVariants); }
+	if (t == BuildingType::UrbanHousePair) { return static_cast<uint8>(h % GenerationSettings::get().buildings_urbanHouseVariants); }
 	if (isResidentialBuildingType(t)) { return residentialModelIndex(t, gx, gz); }
-	const uint32 kShopVariantCount = GenerationSettings::get().buildings_shopVariants;
 	const uint32 kFacilityVariantCount = GenerationSettings::get().buildings_factoryVariants;
-	if (t == BuildingType::Shop)
+	if (t == BuildingType::Shop || t == BuildingType::Office)
 	{
-		// These two assets are six-storey blocks; retail lots use the low-rise set.
-		const uint32 variant=h%kShopVariantCount;
-		return static_cast<uint8>((variant==6u || variant==7u) ? variant-6u : variant);
+		// 001〜 は敷地幅いっぱいのビル、その後ろの同数は間口6mほどの細いビル。
+		const auto& settings = GenerationSettings::get();
+		const uint32 count = t == BuildingType::Shop ? settings.buildings_shopVariants : settings.buildings_officeVariants;
+		return static_cast<uint8>(h % count + (isPairedBuilding(t, gx, gz) ? count : 0u));
 	}
 	if (t == BuildingType::PublicFacility)
 	{
@@ -154,7 +171,6 @@ inline uint8 buildingModelVariant(BuildingType t, int gx, int gz)
 		const uint32 kParkingVariantCount = GenerationSettings::get().buildings_parkingVariants;
 		return static_cast<uint8>(h % kParkingVariantCount);
 	}
-	if (t == BuildingType::Office) { return static_cast<uint8>(h % GenerationSettings::get().buildings_officeVariants); }
 	if (t == BuildingType::Factory)
 	{
 		return static_cast<uint8>(h % kFacilityVariantCount);
@@ -167,6 +183,7 @@ struct BuildingModelPlacement
 {
 	uint8 variant = 0;
 	float lateral = 0.0f;  ///< 道路に沿う方向の、敷地中心からのずれ [m]
+	float inward = 0.0f;   ///< 道路から奥へ向かう方向の、敷地中心からのずれ [m]
 	bool  narrow = false;  ///< 間口が狭く奥に長い棟として描く
 };
 
@@ -186,30 +203,31 @@ inline float pairedBuildingFrontage(BuildingType type)
 	return (buildingFootprintXZ(type) - GenerationSettings::get().buildings_pairedGap) * 0.5f;
 }
 
-/// @brief 店と事務所の一部を、実際の中心街に多い間口6m前後・奥行12m前後の2棟に分ける。
-/// 位置だけで決まるため保存する値は増えない。敷地の大きさと収容人数も変わらない。
+/// @brief 狭小住宅の前面に残す駐車・玄関アプローチの奥行 [m]
+inline constexpr float kUrbanHouseApronDepth = 1.6f;
+
+/// @brief 敷地に置くモデルを決める。2棟に分ける敷地では、隣り合う2棟を違う外観にする。
 inline BuildingModelLayout buildingModelLayout(BuildingType type, int gx, int gz)
 {
 	BuildingModelLayout layout;
 	layout.items[0].variant = buildingModelVariant(type, gx, gz);
+	if (!isPairedBuilding(type, gx, gz)) { return layout; }
 	const auto& settings = GenerationSettings::get();
-	const float ratio = type == BuildingType::Shop ? settings.buildings_pairedRatio_Shop
-		: type == BuildingType::Office ? settings.buildings_pairedRatio_Office : 0.0f;
-	uint32 hash = static_cast<uint32>(gx) * 2654435761u ^ static_cast<uint32>(gz) * 2246822519u;
-	hash = (hash ^ (hash >> 15)) * 3266489917u;
-	hash ^= hash >> 13;
-	if ((hash % 1000u) >= static_cast<uint32>(ratio * 1000.0f)) { return layout; }
 	const float lateral = (pairedBuildingFrontage(type) + settings.buildings_pairedGap) * 0.5f;
 	layout.count = 2;
 	for (int side = 0; side < 2; ++side)
 	{
-		// 隣り合う2棟が同じ外観にならないよう、2棟目は離れた位置のモデルを引く。
 		uint8 variant = layout.items[0].variant;
-		for (int attempt = 1; side == 1 && attempt <= 8 && variant == layout.items[0].variant; ++attempt)
+		if (side == 1)
 		{
-			variant = buildingModelVariant(type, gx + static_cast<int>(hash >> 24) + attempt, gz);
+			const bool homes = type == BuildingType::UrbanHousePair;
+			const uint32 count = homes ? settings.buildings_urbanHouseVariants
+				: type == BuildingType::Shop ? settings.buildings_shopVariants : settings.buildings_officeVariants;
+			const uint32 first = homes ? 0u : count;
+			const uint32 step = count > 1 ? 1u + (buildingLayoutHash(gx, gz) >> 24) % (count - 1u) : 0u;
+			variant = static_cast<uint8>(first + (variant - first + step) % count);
 		}
-		layout.items[side] = { variant, side == 0 ? -lateral : lateral, true };
+		layout.items[side] = { variant, side == 0 ? -lateral : lateral, type == BuildingType::UrbanHousePair ? kUrbanHouseApronDepth * 0.5f : 0.0f, true };
 	}
 	return layout;
 }
@@ -217,7 +235,9 @@ inline BuildingModelLayout buildingModelLayout(BuildingType type, int gx, int gz
 /// @brief OBJ で描画する建物種別かどうか
 inline bool isObjBuildingType(BuildingType t)
 {
-	return (isResidentialBuildingType(t) && t != BuildingType::UrbanHousePair)
+	return isResidentialBuildingType(t)
+	    || t == BuildingType::IndustrialWarehouse
+	    || t == BuildingType::FactoryHall
 	    || t == BuildingType::Shop
 	    || t == BuildingType::Office
 	    || t == BuildingType::PublicFacility
@@ -230,12 +250,14 @@ inline bool isObjBuildingType(BuildingType t)
 /// @example "residential_001", "shop_001", "office_001"
 inline bool tryGetBuildingModelStemForVariant(BuildingType type, uint8 variant, String& outStem)
 {
-	if (type == BuildingType::UrbanHousePair) { return false; }
 	StringView prefix;
 	switch (type)
 	{
 	case BuildingType::RuralHouse:
 	case BuildingType::VillageHouse: prefix = U"rural_house"; break;
+	case BuildingType::UrbanHousePair: prefix = U"urban_house"; break;
+	case BuildingType::IndustrialWarehouse: prefix = U"warehouse"; break;
+	case BuildingType::FactoryHall: prefix = U"factory_hall"; break;
 	case BuildingType::UrbanConvenience: prefix = U"convenience_urban"; break;
 	case BuildingType::RoadsideConvenience: prefix = U"convenience_roadside"; break;
 	case BuildingType::UrbanFuelStation: prefix = U"fuel_urban"; break;

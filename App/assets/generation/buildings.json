@@ -35,10 +35,11 @@
   "height_RoadsideConvenience": 8.0,
   "height_RoadsideFuelStation": 8.0,
   "height_RuralHouse": 9.0,
-  "shopVariants": 10,
+  "shopVariants": 3,
   "factoryVariants": 4,
   "publicVariants": 8,
   "parkingVariants": 2,
   "ruralHouseVariants": 3,
-  "officeVariants": 6
+  "officeVariants": 3,
+  "urbanHouseVariants": 4
 }

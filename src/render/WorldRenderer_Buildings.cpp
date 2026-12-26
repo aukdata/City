@@ -45,7 +45,7 @@ void WorldRenderer::preloadBuildingModels()
 	HashTable<String,Image> proxyTextures;
 	for (const auto& [key, asset] : m_buildingModels)
 	{
-		cpuAssets->emplace(key, BuildingCpuAsset{asset.model.boundingBox(), asset.scale, asset.farGeometry, BuildingLod::proxy(asset.model.boundingBox(),asset.farGeometry,proxyTextures), asset.model.isEmpty() ? none : asset.frontWall});
+		cpuAssets->emplace(key, BuildingCpuAsset{asset.model.boundingBox(), asset.scale, asset.farGeometry, BuildingLod::proxy(asset.model.boundingBox(),asset.farGeometry,proxyTextures), asset.ownEntrance, asset.model.isEmpty() ? none : asset.frontWall});
 	}
 	m_cpuBuildingAssets = std::move(cpuAssets);
 	DBG_LOG(U"[BuildingPreload] assets={} ms={:.2f}"_fmt(loaded.size(),timer.msF()));
@@ -517,90 +517,14 @@ namespace
 		appendMeshData(dst, md);
 	}
 
-	/// @brief One compact urban lot carries two visibly separate narrow homes.
-	template<class HeightSource>
-	void appendUrbanHousePair(LandscapeGeometry& groups, const HeightSource& world,
-		const Building& building, float cx, float cz, uint32 hash, bool silhouetteOnly = false)
+	/// @brief 狭小住宅の2戸の前に、駐車と玄関アプローチのコンクリート土間を敷く。
+	void appendUrbanHouseApron(LandscapeGeometry& groups, float baseY, const Building& building, float cx, float cz)
 	{
-		const float footprint=buildingFootprintXZ(building.type);
-		const float gap=FrontageGeometry::kPairedGap;
-		const float houseWidth=(footprint-gap)*0.5f;
-		const float baseY=buildingBaseHeight(world,building,cx,cz);
-		const float cosA=Math::Cos(building.angle), sinA=Math::Sin(building.angle);
-		auto worldOffset=[&](float lx, float lz)
-		{
-			return Vec2{ cx+lx*cosA-lz*sinA, cz+lx*sinA+lz*cosA };
-		};
-		// 狭小住宅の外壁はサイディングの色幅を持たせ、隣り合う2戸を同色にしない。
-		constexpr int kSidingKeys[]={ 140, 141, 142, 143, 144, 145 };
-		constexpr int kRoofKeys[]={ 146, 108, 103, 147, 148 };
-		const uint32 firstSiding=hash%6u;
-		// 道路側に駐車・玄関アプローチのコンクリート土間を残す。
-		const float setback=FrontageGeometry::kPairedApronDepth;
-		const Vec2 apron=worldOffset(0.0f,-footprint*0.5f+setback*0.5f);
-		if (!silhouetteOnly) { appendRotatedBox(groups[100],static_cast<float>(apron.x),baseY+FrontageGeometry::kPairedApronTop-FrontageGeometry::kPairedApronThickness*.5f,static_cast<float>(apron.y),
-			footprint-0.2f,FrontageGeometry::kPairedApronThickness,setback,building.angle); }
-		for (int side=0;side<2;++side)
-		{
-			const uint32 local=hash>>(side*7+3);
-			const float lx=(side==0 ? -1.0f : 1.0f)*(houseWidth+gap)*0.5f;
-			const int floors=((local>>2)%3u)==0u ? 2 : 3;
-			const float height=static_cast<float>(floors)*2.75f+0.35f;
-			const float depth=footprint-setback-(side==0 ? 0.3f : 0.0f);
-			const float lz=setback*0.5f-(side==0 ? 0.0f : 0.15f);
-			const Vec2 house=worldOffset(lx,lz);
-			const int wallKey=kSidingKeys[(firstSiding+static_cast<uint32>(side)*(1u+(local&3u)))%6u];
-			const int roofKey=kRoofKeys[(local>>4)%std::size(kRoofKeys)];
-			appendRotatedBox(groups[wallKey],static_cast<float>(house.x),baseY+height*0.5f,static_cast<float>(house.y),
-				houseWidth,height,depth,building.angle);
-			if (((local>>6)&3u)==0u)
-			{
-				// 3階建てに多い陸屋根とパラペット。
-				appendRotatedBox(groups[117],static_cast<float>(house.x),baseY+height+0.25f,static_cast<float>(house.y),
-					houseWidth+0.06f,0.50f,depth+0.06f,building.angle);
-			}
-			else
-			{
-				appendGableRoof(groups[roofKey],static_cast<float>(house.x),baseY+height,static_cast<float>(house.y),
-					houseWidth+0.36f,depth+0.36f,0.95f,building.angle,false);
-			}
-			if (silhouetteOnly) { continue; }
-			const float frontZ=lz-depth*0.5f-0.05f;
-			const float sideX=lx+(side==0 ? -1.0f : 1.0f)*(houseWidth*0.5f+0.05f);
-			const float doorX=lx+(side==0 ? 1.0f : -1.0f)*houseWidth*0.26f;
-			const Vec2 door=worldOffset(doorX,frontZ);
-			appendRotatedBox(groups[105],static_cast<float>(door.x),baseY+1.05f,static_cast<float>(door.y),0.90f,2.10f,0.08f,building.angle);
-			const Vec2 canopy=worldOffset(doorX,frontZ-0.40f);
-			appendRotatedBox(groups[115],static_cast<float>(canopy.x),baseY+2.40f,static_cast<float>(canopy.y),1.40f,0.10f,0.80f,building.angle);
-			for (int floor=0;floor<floors;++floor)
-			{
-				const float y=baseY+1.55f+static_cast<float>(floor)*2.75f;
-				const float windowWidth=floor==0 ? houseWidth*0.34f : houseWidth*0.62f;
-				const float windowX=floor==0 ? lx-(side==0 ? 1.0f : -1.0f)*houseWidth*0.18f : lx;
-				const Vec2 window=worldOffset(windowX,frontZ);
-				appendRotatedBox(groups[116],static_cast<float>(window.x),y,static_cast<float>(window.y),
-					windowWidth,floor==0 ? 1.10f : 1.30f,0.08f,building.angle);
-				// 妻側の小窓で長い側壁を分節する。
-				for (int k=0;k<2;++k)
-				{
-					const Vec2 sideWindow=worldOffset(sideX,lz+(k==0 ? -1.0f : 1.0f)*depth*0.22f);
-					appendRotatedBox(groups[116],static_cast<float>(sideWindow.x),y+0.15f,static_cast<float>(sideWindow.y),
-						0.08f,0.85f,0.60f,building.angle);
-				}
-				if (floor==1)
-				{
-					const Vec2 balcony=worldOffset(lx,frontZ-0.45f);
-					appendRotatedBox(groups[117],static_cast<float>(balcony.x),y-0.85f,static_cast<float>(balcony.y),
-						houseWidth*0.86f,0.14f,0.90f,building.angle);
-					const Vec2 rail=worldOffset(lx,frontZ-0.88f);
-					appendRotatedBox(groups[102],static_cast<float>(rail.x),y-0.35f,static_cast<float>(rail.y),
-						houseWidth*0.86f,0.90f,0.06f,building.angle);
-				}
-			}
-			const Vec2 unit=worldOffset(sideX+(side==0 ? -0.22f : 0.22f),lz+depth*0.30f);
-			appendRotatedBox(groups[117],static_cast<float>(unit.x),baseY+0.35f,static_cast<float>(unit.y),
-				0.34f,0.60f,0.80f,building.angle);
-		}
+		const float footprint = buildingFootprintXZ(building.type);
+		const float lz = (FrontageGeometry::kPairedApronDepth - footprint) * 0.5f;
+		appendRotatedBox(groups[100], cx - lz * Math::Sin(building.angle),
+			baseY + FrontageGeometry::kPairedApronTop - FrontageGeometry::kPairedApronThickness * .5f, cz + lz * Math::Cos(building.angle),
+			footprint - 0.2f, FrontageGeometry::kPairedApronThickness, FrontageGeometry::kPairedApronDepth, building.angle);
 	}
 
 	/// @brief 戸建ての側方にカーポートか物置を置き、隣家との間の空地を生活の設備で埋める。
@@ -671,68 +595,16 @@ namespace
 		}
 	}
 
-	/// @brief 工業団地の区画を埋める低層の大型倉庫。
-	template<class HeightSource>
-	void appendIndustrialWarehouse(LandscapeGeometry& groups, const HeightSource& world,
-		const Building& building, float cx, float cz, bool silhouetteOnly = false)
-	{
-		const float baseY=buildingBaseHeight(world,building,cx,cz);
-		const float angle=building.angle;
-		const float cosA=Math::Cos(angle), sinA=Math::Sin(angle);
-		const auto worldOffset=[&](float x,float z)
-		{
-			return Vec2{cx+x*cosA-z*sinA,cz+x*sinA+z*cosA};
-		};
-		appendRotatedBox(groups[static_cast<int>(BuildingType::IndustrialWarehouse)],
-			cx,baseY+4.25f,cz,27.4f,8.5f,27.4f,angle);
-		appendRotatedBox(groups[107],
-			cx,baseY+8.65f,cz,27.8f,0.3f,27.8f,angle);
-		if (silhouetteOnly) { return; }
-		for (int bay=-1;bay<=1;++bay)
-		{
-			const Vec2 door=worldOffset(bay*8.0f,-13.75f);
-			appendRotatedBox(groups[116],static_cast<float>(door.x),baseY+2.35f,
-				static_cast<float>(door.y),5.2f,4.7f,0.12f,angle);
-		}
-		for (int vent=-1;vent<=1;++vent)
-		{
-			const Vec2 position=worldOffset(vent*7.5f,2.0f);
-			appendRotatedBox(groups[117],static_cast<float>(position.x),baseY+9.05f,
-				static_cast<float>(position.y),3.0f,0.6f,2.4f,angle);
-		}
-	}
-
-	/// @brief 工業団地の工場棟。切妻の金属屋根と大きな搬入口を持ち、壁と屋根の色を棟ごとに変える。
-	template<class HeightSource>
-	void appendFactoryHall(LandscapeGeometry& groups, const HeightSource& world,
-		const Building& building, float cx, float cz, uint32 hash, bool silhouetteOnly = false)
-	{
-		constexpr float kWallHeight = 6.4f, kRoofHeight = 1.9f;
-		const float width = buildingFootprintXZ(building.type) - .6f;
-		const float baseY = buildingBaseHeight(world, building, cx, cz);
-		const float angle = building.angle;
-		const float cosA = Math::Cos(angle), sinA = Math::Sin(angle);
-		const auto worldOffset = [&](float x, float z) { return Vec2{ cx + x * cosA - z * sinA, cz + x * sinA + z * cosA }; };
-		const std::array<int, 4> walls{ static_cast<int>(BuildingType::FactoryHall), 107, 117, static_cast<int>(BuildingType::FactoryHall) };
-		const std::array<int, 3> roofs{ 108, 119, 109 };
-		appendRotatedBox(groups[walls[hash % walls.size()]], cx, baseY + kWallHeight * .5f, cz, width, kWallHeight, width, angle);
-		appendGableRoof(groups[roofs[(hash >> 5) % roofs.size()]], cx, baseY + kWallHeight, cz, width + .8f, width + .8f, kRoofHeight, angle, ((hash >> 9) & 1u) != 0u);
-		if (silhouetteOnly) { return; }
-		const float frontZ = -width * .5f - .05f;
-		const Vec2 door = worldOffset(((hash >> 11) & 1u) ? 4.2f : -4.2f, frontZ);
-		appendRotatedBox(groups[107], static_cast<float>(door.x), baseY + 2.2f, static_cast<float>(door.y), 6.0f, 4.4f, .12f, angle);
-		const Vec2 office = worldOffset(((hash >> 11) & 1u) ? -4.6f : 4.6f, frontZ);
-		appendRotatedBox(groups[116], static_cast<float>(office.x), baseY + 1.7f, static_cast<float>(office.y), 5.0f, 1.2f, .12f, angle);
-		for (const float side : { -1.0f, 1.0f })
-		{
-			const Vec2 windows = worldOffset(side * (width * .5f + .05f), 0);
-			appendRotatedBox(groups[116], static_cast<float>(windows.x), baseY + 4.7f, static_cast<float>(windows.y), .12f, .9f, width * .8f, angle);
-		}
-	}
-
 	float targetBuildingModelFootprint(BuildingType type)
 	{
 		return buildingFootprintXZ(type);
+	}
+
+	/// @brief 模型を敷地の向きへ回す角度。OBJ の読み込みは左手系へ直すため Z を反転するので、
+	/// 正面 -Z の模型は半回転させて道路へ向ける。
+	double buildingModelYaw(double angle)
+	{
+		return Math::Pi - angle;
 	}
 
 	float targetBuildingModelHeight(BuildingType type)
@@ -794,6 +666,12 @@ namespace
 	{
 		const float scale = normalizedObjScale(type, localBounds, assetScale);
 		if (!narrow || localBounds.size.x <= 0.001 || localBounds.size.z <= 0.001) { return Float3::All(scale); }
+		if (type == BuildingType::UrbanHousePair)
+		{
+			// 狭小住宅の模型は実寸で作ってあるので、高さは変えずに間口と奥行だけを敷地へ合わせる。
+			return Float3{ pairedBuildingFrontage(type) / static_cast<float>(localBounds.size.x), assetScale,
+				(buildingFootprintXZ(type) - kUrbanHouseApronDepth) / static_cast<float>(localBounds.size.z) };
+		}
 		return Float3{ pairedBuildingFrontage(type) / static_cast<float>(localBounds.size.x),
 			scale * GenerationSettings::get().buildings_pairedHeightRatio,
 			buildingFootprintXZ(type) / static_cast<float>(localBounds.size.z) };
@@ -802,7 +680,8 @@ namespace
 	/// @brief 敷地の中心から、道路に沿ってずらした棟の中心。
 	Float3 placedModelPosition(const BuildingModelPlacement& item, float cx, float y, float cz, float angle)
 	{
-		return Float3{ cx + item.lateral * Math::Cos(angle), y, cz + item.lateral * Math::Sin(angle) };
+		const float along = Math::Cos(angle), across = Math::Sin(angle);
+		return Float3{ cx + item.lateral * along - item.inward * across, y, cz + item.lateral * across + item.inward * along };
 	}
 	float boxBuildingFootprintScale(BuildingType type, int gx, int gz)
 	{
@@ -1711,6 +1590,17 @@ WorldRenderer::BuildingModelAsset& WorldRenderer::getBuildingModelAsset(Building
 	{
 		asset.scale = parseModelScale(toml);
 		asset.frontWall = toml[U"front_wall_z_m"].getOpt<float>();
+		asset.ownEntrance = toml[U"own_entrance"].getOr<bool>(false);
+		if (toml[U"sign_m"].isArray())
+		{
+			std::array<float, 5> sign{};
+			size_t index = 0;
+			for (const auto& value : toml[U"sign_m"].arrayView())
+			{
+				if (index < sign.size()) { sign[index++] = value.getOr<float>(0.0f); }
+			}
+			if (index == sign.size() && sign[3] > 0 && sign[4] > 0) { asset.sign = sign; }
+		}
 	}
 	else
 	{
@@ -1749,10 +1639,12 @@ WorldRenderer::BuildingModelAsset& WorldRenderer::getBuildingModelAsset(Building
 		{
 			if (!material.diffuseTextureName.isEmpty()) { (void)TextureAsset{material.diffuseTextureName}.size(); }
 		}
-		if (type != BuildingType::Parking && type != BuildingType::Factory && !isCompleteSiteBuilding(type))
+		const bool industrial = type == BuildingType::Factory || type == BuildingType::IndustrialWarehouse || type == BuildingType::FactoryHall;
+		const bool commercialFront = type == BuildingType::Shop || type == BuildingType::Office;
+		if (type != BuildingType::Parking && !industrial && !isCompleteSiteBuilding(type) && (commercialFront || !asset.ownEntrance))
 		{
 			const auto& bounds = asset.model.boundingBox();
-			const bool commercial = type==BuildingType::Shop || type==BuildingType::Office;
+			const bool commercial = commercialFront;
 			for (const bool narrow : {false,true})
 			{
 				if (narrow && !commercial) { continue; }
@@ -1763,9 +1655,19 @@ WorldRenderer::BuildingModelAsset& WorldRenderer::getBuildingModelAsset(Building
 				for (uint32 variation=0;variation<frontages.size();++variation)
 				{
 					HashTable<int,MeshData> materials;
-					for (const auto& part : FrontageGeometry::build(width,front,commercial,variation))
+					for (const auto& part : FrontageGeometry::build(width,front,commercial,variation,!asset.ownEntrance))
 					{
 						appendMeshData(materials[part.material],part.mesh);
+					}
+					if (asset.sign)
+					{
+						const auto& sign = *asset.sign;
+						// 描画時の半回転（buildingModelYaw）で、模型の左右は OBJ と逆になる。
+						const Float3 centre = Float3{ -sign[0], sign[1], sign[2] } * modelScale;
+						for (const auto& part : FrontageGeometry::signboard(centre, sign[3] * modelScale.x, sign[4] * modelScale.y, variation))
+						{
+							appendMeshData(materials[part.material], part.mesh);
+						}
 					}
 					for (const auto& [material,mesh] : materials)
 					{
@@ -1822,7 +1724,7 @@ Optional<OrientedBox> WorldRenderer::buildingHitBox(const Chunk& chunk, const Wo
 
 		const Box& lb = asset.model.boundingBox();
 		const float modelScale = normalizedObjScale(b.type, lb, asset.scale);
-		return RenderDistance::transformBox(lb, modelScale, yaw, Vec3{cx,gy,cz});
+		return RenderDistance::transformBox(lb, modelScale, buildingModelYaw(b.angle), Vec3{cx,gy,cz});
 	}
 
 	if (b.type == BuildingType::Parking || b.type == BuildingType::ParkBuilding)
@@ -1834,8 +1736,7 @@ Optional<OrientedBox> WorldRenderer::buildingHitBox(const Chunk& chunk, const Wo
 	if (height <= 0.0f) return none;
 	const int gx = chunk.coord.x * ZONE_CELLS + col;
 	const int gz = chunk.coord.y * ZONE_CELLS + row;
-	const float visualFootprint = (b.type==BuildingType::UrbanHousePair || b.type==BuildingType::IndustrialWarehouse || b.type==BuildingType::FactoryHall)
-		? footprint : footprint * boxBuildingFootprintScale(b.type, gx, gz);
+	const float visualFootprint = footprint * boxBuildingFootprintScale(b.type, gx, gz);
 	const float cy = world.sampleHeight(cx, cz) + height * 0.5f;
 	return OrientedBox{ Vec3{ cx, cy, cz }, Vec3{ visualFootprint, height, visualFootprint },
 	                   Quaternion::RotateY(-b.angle) };
@@ -1870,7 +1771,7 @@ void WorldRenderer::drawBuildingSilhouette(const Chunk& chunk, const World& worl
 			if (asset.model.isEmpty()) { continue; }
 			drawModelSilhouette(asset.model,
 			                    (Mat4x4::Scale(buildingInstanceScale(b.type, asset.model.boundingBox(), asset.scale, item.narrow))
-			                   * Mat4x4::RotateY(-b.angle)).translated(placedModelPosition(item, cx, gy, cz, b.angle)),
+			                   * Mat4x4::RotateY(buildingModelYaw(b.angle))).translated(placedModelPosition(item, cx, gy, cz, b.angle)),
 			                    color);
 		}
 		return;
@@ -1885,8 +1786,7 @@ void WorldRenderer::drawBuildingSilhouette(const Chunk& chunk, const World& worl
 	if (height <= 0.0f) return;
 	const int gx = chunk.coord.x * ZONE_CELLS + col;
 	const int gz = chunk.coord.y * ZONE_CELLS + row;
-	const float visualFootprint = (b.type==BuildingType::UrbanHousePair || b.type==BuildingType::IndustrialWarehouse || b.type==BuildingType::FactoryHall)
-		? footprint : footprint * boxBuildingFootprintScale(b.type, gx, gz);
+	const float visualFootprint = footprint * boxBuildingFootprintScale(b.type, gx, gz);
 	const float cy = world.sampleHeight(cx, cz) + height * 0.5f;
 
 	// rebuildBuildingMeshes と同じパイプライン（MeshData::Box + 頂点手動回転）で描画する
@@ -2040,21 +1940,10 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 
 			if (b.type==BuildingType::UrbanHousePair)
 			{
-				appendUrbanHousePair(groups,world,b,cx,cz,cellVisualHash(chunk.coord,col,row,8841));
+				appendUrbanHouseApron(groups,buildingBaseHeight(world,b,cx,cz),b,cx,cz);
 				Array<ResidentialParcelAccess::Entry> entries; const Vec2 along{Cos(b.angle),Sin(b.angle)},inward{-along.y,along.x};
 				for (const auto local : FrontageGeometry::pairedGroundEntries(buildingFootprintXZ(b.type))) { entries << ResidentialParcelAccess::Entry{Vec2{cx,cz}+along*local.x+inward*local.y,buildingBaseHeight(world,b,cx,cz)+FrontageGeometry::kPairedApronTop}; }
 				if (accessIndex) { (void)appendResidentialAccess(groups,world,input.accessRoads,chunk,col,row,b,{cx,cz},entries,*accessIndex,result.accessRecords); }
-				continue;
-			}
-			if (b.type==BuildingType::IndustrialWarehouse)
-			{
-				appendIndustrialWarehouse(groups,world,b,cx,cz);
-				continue;
-			}
-			if (b.type==BuildingType::FactoryHall)
-			{
-				appendFactoryHall(groups,world,b,cx,cz,cellVisualHash(chunk.coord,col,row,8843));
-				continue;
 			}
 
 			// 住宅系は OBJ で描画する（地表位置に Y 軸回転のみ適用）
@@ -2079,10 +1968,10 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 				const float modelScale = normalizedObjScale(b.type, asset.bounds, asset.scale);
 				if ((b.type==BuildingType::Detached || b.type==BuildingType::LowApartment || b.type==BuildingType::VillageHouse) && asset.frontWall && accessIndex)
 				{
-					const Vec2 local=FrontageGeometry::groundEntry(*asset.frontWall*modelScale);
+					const Vec2 local=asset.ownEntrance ? Vec2{0,*asset.frontWall*modelScale} : FrontageGeometry::groundEntry(*asset.frontWall*modelScale);
 					const Vec2 along{Cos(b.angle),Sin(b.angle)},inward{-along.y,along.x};
 					const Vec2 entrance=Vec2{cx,cz}+along*local.x+inward*local.y;
-					(void)appendResidentialAccess(groups,world,input.accessRoads,chunk,col,row,b,{cx,cz},{{entrance,gy+FrontageGeometry::kStepHeight}},*accessIndex,result.accessRecords);
+					(void)appendResidentialAccess(groups,world,input.accessRoads,chunk,col,row,b,{cx,cz},{{entrance,gy+(asset.ownEntrance ? .03f : static_cast<float>(FrontageGeometry::kStepHeight))}},*accessIndex,result.accessRecords);
 				}
 				const uint32 frontageHash = cellVisualHash(chunk.coord,col,row,7231);
 				for (const auto& item : layout)
@@ -2160,7 +2049,7 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 	{
 		const auto& asset = models.at((static_cast<uint32>(instance.type) << 8) | instance.modelVariant);
 		instance.distanceBounds = RenderDistance::buildingSphere(RenderDistance::transformBox(
-			asset.bounds, Vec3{instance.scale}, -instance.angle, Vec3{instance.pos}));
+			asset.bounds, Vec3{instance.scale}, buildingModelYaw(instance.angle), Vec3{instance.pos}));
 		highest = Max(highest, instance.pos.y + static_cast<float>(asset.bounds.size.y * instance.scale.y));
 		largestDimension = Max(largestDimension, Max({asset.bounds.size.x * instance.scale.x,asset.bounds.size.y * instance.scale.y,asset.bounds.size.z * instance.scale.z}));
 		const uint32 assetId = (static_cast<uint32>(instance.type) << 8) | instance.modelVariant;
@@ -2169,7 +2058,7 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 			const uint64 materialId = (static_cast<uint64>(assetId) << 32) | part;
 			const auto& source = asset.farGeometry[part];
 			auto geometry = source.geometry;
-			geometry.scale(instance.scale).rotate(Quaternion::RotateY(-instance.angle)).translate(instance.pos);
+			geometry.scale(instance.scale).rotate(Quaternion::RotateY(buildingModelYaw(instance.angle))).translate(instance.pos);
 			// 統合後も個体の塗り分けが残るよう、UV（0〜1）の整数部に番号を載せる。
 			const float tint = static_cast<float>(buildingTintVariant(instance.pos));
 			for (auto& vertex : geometry.vertices) { vertex.tex.x += tint; }
@@ -2279,7 +2168,7 @@ void WorldRenderer::drawCachedBuildings(Key key)
 			if (asset.model.isEmpty()) continue;
 
 			const Mat4x4 worldMat = (Mat4x4::Scale(inst.scale)
-			                       * Mat4x4::RotateY(-inst.angle))
+			                       * Mat4x4::RotateY(buildingModelYaw(inst.angle)))
 				.translated(inst.pos.x, inst.pos.y, inst.pos.z);
 			const auto& bounds = asset.model.boundingBox();
 			const double dimension = Max({bounds.size.x * inst.scale.x,bounds.size.y * inst.scale.y,bounds.size.z * inst.scale.z});
@@ -2418,7 +2307,7 @@ void WorldRenderer::renderShadowCasters(Vec3 focus, double radius) const
 			{
 				continue;
 			}
-			const Mat4x4 transform = (Mat4x4::Scale(instance.scale) * Mat4x4::RotateY(-instance.angle))
+			const Mat4x4 transform = (Mat4x4::Scale(instance.scale) * Mat4x4::RotateY(buildingModelYaw(instance.angle)))
 				.translated(instance.pos.x, instance.pos.y, instance.pos.z);
 			{
 				const Transformer3D worldTransform{ transform };
@@ -2638,21 +2527,6 @@ void WorldRenderer::rebuildBuildingProxy(Key key, const Chunk& chunk, const Worl
 		++proxy.count;
 		const float x = static_cast<float>(origin.x + (col + .5) * CHUNK_SIZE / ZONE_CELLS) + b.offsetX;
 		const float z = static_cast<float>(origin.z + (row + .5) * CHUNK_SIZE / ZONE_CELLS) + b.offsetZ;
-		if (b.type == BuildingType::UrbanHousePair)
-		{
-			appendUrbanHousePair(groups,world,b,x,z,cellVisualHash(chunk.coord,col,row,8841),true);
-			continue;
-		}
-		if (b.type == BuildingType::IndustrialWarehouse)
-		{
-			appendIndustrialWarehouse(groups,world,b,x,z,true);
-			continue;
-		}
-		if (b.type == BuildingType::FactoryHall)
-		{
-			appendFactoryHall(groups,world,b,x,z,cellVisualHash(chunk.coord,col,row,8843),true);
-			continue;
-		}
 		const float ground = buildingBaseHeight(world,b,x,z);
 		if (isObjBuildingType(b.type))
 		{
@@ -2669,7 +2543,7 @@ void WorldRenderer::rebuildBuildingProxy(Key key, const Chunk& chunk, const Worl
 				{
 					const uint64 materialId = (static_cast<uint64>(assetId) << 32) | part;
 					auto geometry = asset.farGeometry[part].geometry;
-					geometry.scale(scale).rotate(Quaternion::RotateY(-b.angle)).translate(Float3{x,ground,z});
+					geometry.scale(scale).rotate(Quaternion::RotateY(buildingModelYaw(b.angle))).translate(Float3{x,ground,z});
 					appendMeshData(landmarkGeometry[materialId],geometry);
 					landmarkMaterials[materialId] = asset.farGeometry[part].material;
 				}
@@ -2684,7 +2558,7 @@ void WorldRenderer::rebuildBuildingProxy(Key key, const Chunk& chunk, const Worl
 				{
 					const int materialId = 10000 + static_cast<int>(itemId) * 2 + part;
 					auto geometry = part == 0 ? itemAsset.proxy.wall : itemAsset.proxy.roof;
-					geometry.scale(itemScale).rotate(Quaternion::RotateY(-b.angle)).translate(placedModelPosition(item,x,ground,z,b.angle));
+					geometry.scale(itemScale).rotate(Quaternion::RotateY(buildingModelYaw(b.angle))).translate(placedModelPosition(item,x,ground,z,b.angle));
 					appendMeshData(groups[materialId],geometry);
 					colors[materialId] = part == 0 ? itemAsset.proxy.wallColor : itemAsset.proxy.roofColor;
 				}

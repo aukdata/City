@@ -154,6 +154,8 @@ private:
 		ModelTextureCache modelTextures, distantTextures;
 		Array<ModelMeshSource> farGeometry;
 		float scale = 1.0f;
+		Optional<std::array<float, 5>> sign; ///< 模型の無地の看板 [中心 x, y, z, 幅, 高さ。モデル m]
+		bool ownEntrance = false; ///< 玄関・店先まで模型にあり、汎用の扉を重ねない
 		Optional<float> frontWall; ///< 庇・バルコニーを除いた接道側の壁面 Z [モデル m]
 		std::array<Array<BuildingBatch>,6> frontages; ///< ロード時に生成・材質別に結合する入口設備
 		std::array<Array<BuildingBatch>,6> narrowFrontages; ///< 間口の狭い棟の入口設備（店・事務所だけ）
@@ -325,6 +327,7 @@ private:
 		float scale = 1;
 		Array<ModelMeshSource> farGeometry;
 		BuildingLod::Proxy proxy;
+		bool ownEntrance = false; ///< The mesh has its own doorway, so no generic step is drawn.
 		Optional<float> frontWall; ///< Loaded model's street-facing wall; none when the model is absent.
 	};
 	struct FarBuildingMeshData { MeshData geometry; Material material; };
