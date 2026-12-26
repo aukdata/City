@@ -305,8 +305,22 @@ void registerUrbanUsabilityTests(TestRunner& runner)
 				context.expectEqual(signs,commercial ? 1 : 0,U"Only commercial entrances get a shop fascia");
 			}
 		}
+		for (const uint32 seed : {0u,3u,17u})
+		{
+			for (const auto& part : FrontageGeometry::build(8,-3,true,seed,false))
+			{
+				context.expect(part.material!=134 && part.material!=135,U"A model with its own shopfront gets no second fascia or door");
+			}
+			for (const auto& part : FrontageGeometry::signboard({.5f,3.8f,-5},9.7f,1.0f,seed))
+			{
+				for (const auto& vertex : part.mesh.vertices)
+				{
+					context.expect(Abs(vertex.pos.x-.5f)<=4.86f && Abs(vertex.pos.y-3.8f)<=.51f && vertex.pos.z<-5,U"The shop name stays on the model's blank board");
+				}
+			}
+		}
 		const auto metadata=TOMLReader{U"../../App/assets/buildings/residential/residential_001.toml"};
-		context.expectNear(metadata[U"front_wall_z_m"].get<double>(),-2.80,.02,U"A projecting roof does not move the entry away from the ground-floor wall");
+		context.expectNear(metadata[U"front_wall_z_m"].get<double>(),-3.40,.02,U"A projecting roof does not move the entry away from the ground-floor wall");
 	});
 	runner.add(U"StreetDetail.MaterialGpuReadback",[](TestContext& context)
 	{

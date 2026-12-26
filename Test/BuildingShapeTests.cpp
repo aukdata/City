@@ -33,9 +33,16 @@ namespace
 			const float frontage = pairedBuildingFrontage(type);
 			context.expect(InRange(frontage, 5.0f, 8.0f) && buildingFootprintXZ(type) / frontage > 1.6f, U"実測した中心街と同じく、間口より奥行が長い");
 		}
+		for (int gx = 0; gx < 200; ++gx)
+		{
+			const auto homes = buildingModelLayout(BuildingType::UrbanHousePair, gx, 7);
+			context.expect(homes.paired() && homes.items[0].variant != homes.items[1].variant, U"狭小住宅は違う外観の2戸を並べる");
+			const float back = homes.items[0].inward + (buildingFootprintXZ(BuildingType::UrbanHousePair) - kUrbanHouseApronDepth) * 0.5f;
+			context.expect(Abs(back - buildingFootprintXZ(BuildingType::UrbanHousePair) * 0.5f) < 0.001f, U"狭小住宅は前に土間を残し、敷地の奥までに収まる");
+		}
 		for (const auto type : { BuildingType::Detached, BuildingType::MidApartment, BuildingType::PublicFacility, BuildingType::RoadsideConvenience })
 		{
-			for (int gx = 0; gx < 200; ++gx) { context.expect(!buildingModelLayout(type, gx, 7).paired(), U"店と事務所のほかは1棟のまま"); }
+			for (int gx = 0; gx < 200; ++gx) { context.expect(!buildingModelLayout(type, gx, 7).paired(), U"店・事務所・狭小住宅のほかは1棟のまま"); }
 		}
 	}
 

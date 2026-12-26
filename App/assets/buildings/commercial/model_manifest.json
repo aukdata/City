@@ -1,53 +1,5 @@
 [
   {
-    "stem": "shop_001",
-    "title": "Neighborhood convenience store",
-    "triangles": 1090,
-    "materials": 1,
-    "bounds_min": [
-      -3.9,
-      0.0,
-      -3.4
-    ],
-    "bounds_max": [
-      3.9,
-      3.9,
-      3.4
-    ]
-  },
-  {
-    "stem": "shop_002",
-    "title": "Traditional rice shop",
-    "triangles": 1592,
-    "materials": 1,
-    "bounds_min": [
-      -3.45,
-      0.0,
-      -3.75
-    ],
-    "bounds_max": [
-      3.45,
-      3.8999999999999995,
-      3.75
-    ]
-  },
-  {
-    "stem": "shop_003",
-    "title": "Corner kissaten cafe",
-    "triangles": 882,
-    "materials": 1,
-    "bounds_min": [
-      -3.75,
-      0.0,
-      -3.4
-    ],
-    "bounds_max": [
-      3.75,
-      3.77,
-      3.4
-    ]
-  },
-  {
     "stem": "factory_001",
     "title": "Small metalworking factory",
     "triangles": 768,

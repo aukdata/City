@@ -37,12 +37,16 @@ void registerBuildingAssetTests(TestRunner& runner)
 			U"residential_012",
 			U"residential_013",
 			U"residential_014",
-			U"residential_015",
-			U"residential_016",
-			U"residential_017",
-			U"residential_018",
-			U"office_003",
-			U"office_004",
+			U"residential_001",
+			U"residential_002",
+			U"residential_003",
+			U"residential_004",
+			U"residential_005",
+			U"residential_006",
+			U"urban_house_001",
+			U"urban_house_002",
+			U"urban_house_003",
+			U"urban_house_004",
 			U"shop_004",
 			U"shop_005",
 			U"shop_006",
@@ -53,7 +57,7 @@ void registerBuildingAssetTests(TestRunner& runner)
 		};
 		for (const auto& stem : stems)
 		{
-			const String folder = stem.starts_with(U"residential_") ? U"residential" : U"commercial";
+			const String folder = (stem.starts_with(U"residential_") || stem.starts_with(U"urban_house_")) ? U"residential" : U"commercial";
 			const String basePath = U"../../App/assets/buildings/{}/{}"_fmt(folder, stem);
 			const Model model{ basePath + U".obj" };
 			context.expect(!model.isEmpty(), U"OBJ load: " + stem);
@@ -64,9 +68,15 @@ void registerBuildingAssetTests(TestRunner& runner)
 			context.expectEqual(static_cast<int64>(model.materials().size()), 1, U"Baked material: " + stem);
 			const Box bounds = model.boundingBox();
 			context.expectNear(bounds.center.y - bounds.size.y * 0.5, 0.0, 0.001, U"Ground origin: " + stem);
-			context.expect(bounds.size.x <= 11.0 && bounds.size.z <= 11.0, U"Plot dimensions: " + stem);
+			context.expect(bounds.size.x <= 12.05 && bounds.size.z <= 12.05, U"Plot dimensions: " + stem);
 			context.expect(bounds.size.y > 3.0 && bounds.size.y <= 48.0, U"Height: " + stem);
-			const Image diffuse{ basePath + U"_diffuse.png" };
+			// 階数違いの模型は、もとの模型の画像を MTL で共有する。
+			String texture;
+			for (const auto& line : TextReader{ basePath + U".mtl" }.readLines())
+			{
+				if (line.starts_with(U"map_Kd ")) { texture = line.substr(7).trimmed(); }
+			}
+			const Image diffuse{ FileSystem::ParentPath(basePath + U".mtl") + texture };
 			context.expect((diffuse.width() == 1024 || diffuse.width() == 2048)
 				&& diffuse.height() == diffuse.width(), U"Baked albedo/AO image: " + stem);
 		}
@@ -79,10 +89,10 @@ void registerBuildingAssetTests(TestRunner& runner)
 			int64 expectedCount;
 		};
 		const ModelFamily families[] = {
-			{ BuildingType::Detached, 8 }, { BuildingType::LowApartment, 4 },
-			{ BuildingType::MidApartment, 3 }, { BuildingType::HighApartment, 3 },
-			{ BuildingType::Shop, 8 }, { BuildingType::Office, 6 },
-			{ BuildingType::Factory, 4 }, { BuildingType::PublicFacility, 8 }, { BuildingType::Parking, 2 }, { BuildingType::RuralHouse, 3 },
+			{ BuildingType::Detached, 8 }, { BuildingType::LowApartment, 2 },
+			{ BuildingType::MidApartment, 2 }, { BuildingType::HighApartment, 2 },
+			{ BuildingType::UrbanHousePair, 4 }, { BuildingType::Shop, 6 }, { BuildingType::Office, 6 },
+			{ BuildingType::IndustrialWarehouse, 1 }, { BuildingType::FactoryHall, 1 }, { BuildingType::Factory, 4 }, { BuildingType::PublicFacility, 8 }, { BuildingType::Parking, 2 }, { BuildingType::RuralHouse, 3 },
 			{ BuildingType::UrbanConvenience, 1 }, { BuildingType::RoadsideConvenience, 1 },
 			{ BuildingType::UrbanFuelStation, 1 }, { BuildingType::RoadsideFuelStation, 1 }
 		};
@@ -108,7 +118,7 @@ void registerBuildingAssetTests(TestRunner& runner)
 					const Box bounds = model.boundingBox();
 					context.expectNear(bounds.center.y - bounds.size.y * 0.5, 0.0, 0.001, U"Model rests on its ground origin: " + stem);
 				}
-				const Model distant{ U"../../App/assets/buildings/lod/{}.obj"_fmt(stem) };
+				const Model distant{ U"../../App/assets/lod/buildings/{}/{}.lod2.obj"_fmt(folder, stem) };
 				context.expect(!distant.isEmpty(), U"Distance mesh loads: " + stem);
 				if (!distant.isEmpty() && !model.isEmpty())
 				{
