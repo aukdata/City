@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pavecity generation: roadMarkings",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "crosswalkSetback",
+    "crosswalkDepth",
+    "wideCrosswalkDepth",
+    "wideRoadLanesPerSide",
+    "compactCrosswalkDepth",
+    "compactApproachLength",
+    "crosswalkEdgeMargin",
+    "stopLineGap",
+    "compactStopLineGap",
+    "stopLineWithoutCrosswalk",
+    "stopLineThickness",
+    "vehicleStopMargin",
+    "arrowGap",
+    "arrowSpacing",
+    "arrowRows",
+    "crosswalkMinimumWidth",
+    "signalCrosswalkMinimumWidth"
+  ],
+  "properties": {
+    "crosswalkSetback": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 10.0
+    },
+    "crosswalkDepth": {
+      "type": "number",
+      "minimum": 2.0,
+      "maximum": 10.0
+    },
+    "wideCrosswalkDepth": {
+      "type": "number",
+      "minimum": 2.0,
+      "maximum": 12.0
+    },
+    "wideRoadLanesPerSide": {
+      "type": "integer",
+      "minimum": 2.0,
+      "maximum": 8.0
+    },
+    "compactCrosswalkDepth": {
+      "type": "number",
+      "minimum": 2.0,
+      "maximum": 10.0
+    },
+    "compactApproachLength": {
+      "type": "number",
+      "minimum": 10.0,
+      "maximum": 100.0
+    },
+    "crosswalkEdgeMargin": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 3.0
+    },
+    "stopLineGap": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 10.0
+    },
+    "compactStopLineGap": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 10.0
+    },
+    "stopLineWithoutCrosswalk": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 10.0
+    },
+    "stopLineThickness": {
+      "type": "number",
+      "minimum": 0.2,
+      "maximum": 1.0
+    },
+    "vehicleStopMargin": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 3.0
+    },
+    "arrowGap": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 30.0
+    },
+    "arrowSpacing": {
+      "type": "number",
+      "minimum": 6.0,
+      "maximum": 100.0
+    },
+    "arrowRows": {
+      "type": "integer",
+      "minimum": 0.0,
+      "maximum": 4.0
+    },
+    "crosswalkMinimumWidth": {
+      "type": "number",
+      "minimum": 3.0,
+      "maximum": 30.0
+    },
+    "signalCrosswalkMinimumWidth": {
+      "type": "number",
+      "minimum": 3.0,
+      "maximum": 30.0
+    }
+  }
+}

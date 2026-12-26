@@ -27,7 +27,7 @@ namespace TrafficConfig
 	constexpr float kActivationSpeedFactor = 0.8f;  ///< Dormant→Active 時
 
 	// ── 交通制御 ──
-	constexpr float kStopLineOffset       = 2.0f;   ///< 停止線オフセット [m]
+	constexpr float kStopLineOffset       = 2.0f;   ///< 停止線のない端の停止位置（切り口からの距離）[m]
 	constexpr float kStopArrivalThreshold = 0.3f;   ///< 停止判定速度 [m/s]
 	constexpr int   kMinEdgesForSignal    = 2;       ///< 信号設置最小エッジ数
 

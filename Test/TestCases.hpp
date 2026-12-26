@@ -4,6 +4,7 @@ class TestRunner;
 void registerCoreRefactoringTests(TestRunner& runner);
 void registerTransportPlanningTests(TestRunner& runner);
 void registerRefactoringTests(TestRunner& runner);
+void registerApproachMarkingTests(TestRunner& runner);
 void registerIntegrationRefactoringTests(TestRunner& runner);
 void registerCityHudTests(TestRunner& runner);
 void registerSharedTransportTests(TestRunner& runner);

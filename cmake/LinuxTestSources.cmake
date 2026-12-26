@@ -6,6 +6,7 @@ set(CITY_TEST_SOURCES
 	"Test/RoadPlanUxTests.cpp"
 	"Test/TransportPlanningTests.cpp"
 	"Test/RefactoringTests.cpp"
+	"Test/ApproachMarkingTests.cpp"
 	"Test/IntegrationRefactoringTests.cpp"
 	"Test/CityHudTests.cpp"
 	"Test/SharedTransportTests.cpp"

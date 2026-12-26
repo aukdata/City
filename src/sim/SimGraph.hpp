@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "../road/RoadTypes.hpp"
 #include "../road/RoadNetwork.hpp"
+#include "../road/RoadMarkingGenerator.hpp"
 
 /// @brief シミュレーション用の軽量道路グラフ（位置情報を持たない）
 /// @details RoadNetwork からエッジ長・速度制限・車線構造のみを抽出する。
@@ -24,6 +25,9 @@ struct SimGraph
 		Array<Lane> lanes;             ///< 車線構造（走行可否・方向判定に使用）
 		float    tangentAngleA = 0.0f; ///< nodeA 端のベジェ接線角 [rad] (atan2(tz,tx))
 		float    tangentAngleB = 0.0f; ///< nodeB 端のベジェ接線角 [rad]
+
+		Optional<float> stopLineA; ///< nodeA 側の路盤の切り口から停止線までの距離 [m]（停止線がなければ none）
+		Optional<float> stopLineB; ///< nodeB 側の路盤の切り口から停止線までの距離 [m]
 
 		/// @brief 路盤パーツが建設済みかどうか
 		[[nodiscard]] bool isRoadbedBuilt() const
@@ -176,6 +180,8 @@ private:
 			se.tangentAngleA = static_cast<float>(Math::Atan2(tA.x, tA.z));
 			se.tangentAngleB = static_cast<float>(Math::Atan2(tB.x, tB.z));
 		}
+		se.stopLineA = RoadMarkingGenerator::approachAt(network, edge, edge.nodeA).stopLine;
+		se.stopLineB = RoadMarkingGenerator::approachAt(network, edge, edge.nodeB).stopLine;
 		return se;
 	}
 

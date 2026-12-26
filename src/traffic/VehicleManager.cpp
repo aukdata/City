@@ -489,9 +489,15 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 	const float stopCutoff = reStop
 		? (fwdLane ? reStop->cutoffB : reStop->cutoffA)
 		: 0.0f;
-	const float distToStop = fwdLane
-		? (edge->length - stopCutoff - kStopLineOffset - v.arcPos)
-		: (v.arcPos - stopCutoff - kStopLineOffset);
+	const float distToMouth = fwdLane
+		? (edge->length - stopCutoff - v.arcPos)
+		: (v.arcPos - stopCutoff);
+	// 停止線がある端では車の前端を停止線の手前に合わせる。IDM は s0 手前で止まるので、その分を足して渡す。
+	const auto& stopLine = fwdLane ? edge->stopLineB : edge->stopLineA;
+	const float distToStop = stopLine
+		? distToMouth - *stopLine - GenerationSettings::get().roadMarkings_vehicleStopMargin
+			- static_cast<float>(TrafficSpawn::vehicleLength(v.type)) * .5f + params.s0
+		: distToMouth - kStopLineOffset;
 
 	// 継ぎ目の先で制限が下がる（本線からランプへ等）ときは、継ぎ目までに平均速度へ落としておく。
 	if (distToStop < 200 && v.speed > 1 && v.goalEdgeId != v.currentEdge)
@@ -507,7 +513,7 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 				const auto cruise = jointCruiseSpeed(v.type, *node, connection, simGraph, network, static_cast<float>(m_globalSpeedMultiplier));
 				if (cruise && v.speed > *cruise)
 				{
-					const float distance = Max(1.0f, distToStop + kStopLineOffset);
+					const float distance = Max(1.0f, distToMouth);
 					accel = Min(accel, -(v.speed * v.speed - *cruise * *cruise) / (2 * distance));
 				}
 				break;
@@ -517,7 +523,7 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 	if (m_pedestrianCrossings.contains(exitNId) && distToStop > 0)
 	{
 		// 横断中は停止線に仮想の先行車を置き、車両の通常の制動処理で待つ。
-		accel = Min(accel, idmFollowingAcceleration(v.speed, params, distToStop + params.s0, 0));
+		accel = Min(accel, idmFollowingAcceleration(v.speed, params, stopLine ? distToStop : distToStop + params.s0, 0));
 	}
 	// Keep the intersection clear when the receiving lane is full. Queues therefore
 	// propagate onto upstream roads instead of overlapping cars inside the crossing.

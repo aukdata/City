@@ -1,0 +1,19 @@
+{
+  "crosswalkSetback": 1.4,
+  "crosswalkDepth": 4.5,
+  "wideCrosswalkDepth": 7.0,
+  "wideRoadLanesPerSide": 3,
+  "compactCrosswalkDepth": 3.2,
+  "compactApproachLength": 34,
+  "crosswalkEdgeMargin": 0.6,
+  "stopLineGap": 3.0,
+  "compactStopLineGap": 1.0,
+  "stopLineWithoutCrosswalk": 2.0,
+  "stopLineThickness": 0.45,
+  "vehicleStopMargin": 0.7,
+  "arrowGap": 4.0,
+  "arrowSpacing": 24.0,
+  "arrowRows": 2,
+  "crosswalkMinimumWidth": 6.8,
+  "signalCrosswalkMinimumWidth": 5.5
+}

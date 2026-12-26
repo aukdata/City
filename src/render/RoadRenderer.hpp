@@ -371,19 +371,9 @@ private:
 	/// @brief ノードキャップ上の車線区画線を生成する
 	Array<LaneLineBatch> buildNodeCapLaneLines(const RoadNetwork& network, int nodeId, const World& world) const;
 
-	/// @brief ノード境界の停止線メッシュ配列を生成する（Stop / Signal 制御の Entry 側のみ）
-	Array<LaneLineBatch> buildStopLineBatches(const RoadNetwork& network, int nodeId, const World& world) const;
-
 	/// @brief Joint (Blend) ノードの車線区画線を生成する
 	Array<LaneLineBatch> buildJointBlendLaneLines(const RoadNetwork& network, int nodeId,
 	                                              const RoadNode& node, const World& world) const;
-
-	/// @brief ノードに進入する各車線の路面標示矢印メッシュを生成する
-	/// @details plan/07_road_lane_spec.md §10 参照。
-	///   配置: ノード境界（cutoff）から進行方向と逆向きに kArrowOffset_m
-	///   種別: RoadArrow::InferType による LaneConnection 自動推論
-	Array<LaneLineBatch> buildLaneArrowMeshes(const RoadNetwork& network, int nodeId,
-	                                          const World& world) const;
 
 	/// @brief 1エッジ分の道路標識変換情報を生成する
 	/// @details plan/07_road_lane_spec.md §11 参照。RoadEdge.signs の各エントリに

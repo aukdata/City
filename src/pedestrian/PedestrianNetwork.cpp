@@ -1,4 +1,5 @@
 ﻿#include "PedestrianNetwork.hpp"
+#include "../road/RoadMarkingGenerator.hpp"
 #include "../railway/RailwaySite.hpp"
 #include <queue>
 
@@ -119,6 +120,7 @@ void PedestrianNetwork::rebuild(
 		double angle;
 	};
 	HashTable<int, Array<Port>> junctions;
+	HashSet<int64> crosswalkEnds;
 	for (const auto& edge : roads.edges())
 	{
 		if (edge.id < 0 || !edge.isRoadbedBuilt() ||
@@ -175,6 +177,21 @@ void PedestrianNetwork::rebuild(
 		m_shapes << std::move(shape);
 		const float start = Min(Max(1.5f, edge.cutoffA), edge.length * .2f),
 					end = Max(start + .1f, edge.length - Min(Max(1.5f, edge.cutoffB), edge.length * .2f));
+		// 横断歩道がある端は、両側の歩道をその位置でつなぎ、標示の上を渡らせる。
+		std::array<Optional<float>, 2> crosswalkArcs;
+		std::array<std::array<int, 2>, 2> crosswalkNodes{{{-1, -1}, {-1, -1}}};
+		if (available[0] && available[1])
+		{
+			for (int endIndex = 0; endIndex < 2; ++endIndex)
+			{
+				const auto crosswalk =
+					RoadMarkingGenerator::approachAt(roads, edge, endIndex == 0 ? edge.nodeA : edge.nodeB).crosswalk;
+				if (crosswalk && crosswalk->arcOffset > start && crosswalk->arcOffset < end)
+				{
+					crosswalkArcs[endIndex] = crosswalk->arcOffset;
+				}
+			}
+		}
 		for (int side = 0; side < 2; ++side)
 		{
 			if (!available[side])
@@ -185,8 +202,16 @@ void PedestrianNetwork::rebuild(
 			{
 				float arc;
 				Optional<BuildingAccessPoint> access;
+				int crosswalk = -1;
 			};
 			Array<Stop> stops{{start, none}, {end, none}};
+			for (int endIndex = 0; endIndex < 2; ++endIndex)
+			{
+				if (crosswalkArcs[endIndex])
+				{
+					stops << Stop{*crosswalkArcs[endIndex], none, endIndex};
+				}
+			}
 			// 長い無接道区間も、駅の出入口を近い歩道へ接続できる間隔に区切る。
 			constexpr float kAccessInterval = 60;
 			for (float arc = start + kAccessInterval; arc < end; arc += kAccessInterval)
@@ -244,6 +269,10 @@ void PedestrianNetwork::rebuild(
 							point.buildingKey, siteNode, entrance, point, parkingSite(point.type)};
 					}
 				}
+				if (stop.crosswalk >= 0)
+				{
+					crosswalkNodes[stop.crosswalk][side] = node;
+				}
 				previous = node;
 				previousArc = stop.arc;
 			}
@@ -252,6 +281,15 @@ void PedestrianNetwork::rebuild(
 			{
 				const Vec3 direction = m_nodes[endpoint.second].position - roads.getNode(endpoint.first)->position;
 				junctions[endpoint.first] << Port{endpoint.second, edge.id, Math::Atan2(direction.z, direction.x)};
+			}
+		}
+		for (int endIndex = 0; endIndex < 2; ++endIndex)
+		{
+			if (crosswalkArcs[endIndex])
+			{
+				addLink({crosswalkNodes[endIndex][0], crosswalkNodes[endIndex][1], -1,
+					endIndex == 0 ? edge.nodeA : edge.nodeB, edge.id});
+				crosswalkEnds.insert(static_cast<int64>(edge.id) * 2 + endIndex);
 			}
 		}
 	}
@@ -267,6 +305,10 @@ void PedestrianNetwork::rebuild(
 			const auto& a = ports[i];
 			const auto& b = ports[(i + 1) % ports.size()];
 			const bool crossing = a.edge == b.edge && roads.getEdge(a.edge)->hasRoadLanes();
+			if (crossing && crosswalkEnds.contains(static_cast<int64>(a.edge) * 2 + (roads.getEdge(a.edge)->nodeA == node ? 0 : 1)))
+			{
+				continue;
+			}
 			addLink({a.walkNode, b.walkNode, -1, crossing ? node : -1, crossing ? a.edge : -1});
 		}
 	}

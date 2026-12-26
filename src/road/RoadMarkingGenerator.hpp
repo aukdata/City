@@ -2,6 +2,8 @@
 #include "RoadNetwork.hpp"
 #include "RoadGeometry.hpp"
 #include "NodeMarkings.hpp"
+#include "RoadArrow.hpp"
+#include "../gen/GenerationSettings.hpp"
 
 /// @brief 道路構造と交通制御から canonical な道路標示配置を生成する。
 /// @details Renderer はここで生成した RoadMarkingPlacement をメッシュ化するだけにし、
@@ -13,7 +15,15 @@ public:
 	{
 		bool generateArterialLaneLines = true;
 		bool generateEdgeCrosswalks = true;
-		bool generateNodeMarkings = false;
+		bool generateNodeMarkings = true;
+	};
+
+	/// @brief 道路が交差点へ入る端の、横断歩道と停止線の位置。
+	/// @details 標示の描画・車の停止位置・歩行者の横断位置は、すべてこの配置を参照する。
+	struct Approach
+	{
+		Optional<RoadMarkingPlacement> crosswalk;
+		Optional<float> stopLine;   ///< 路盤の切り口から停止線の中心までの距離 [m]
 	};
 
 	/// @brief Keep nested aggregate defaults portable across C++20 compilers.
@@ -71,14 +81,56 @@ public:
 
 		if (options.generateNodeMarkings && isClose)
 		{
-			appendControlledStopLines(placements, network, nodeId, *node);
+			appendApproachMarkings(placements, network, *node);
 		}
 
 		appendManualMarkings(placements, network.manualMarkings(), RoadMarkingScope::Node, nodeId);
 		return placements;
 	}
 
+	/// @brief 道路の nodeId 側の端について、横断歩道と停止線の位置を決める。
+	static Approach approachAt(const RoadNetwork& network, const RoadEdge& edge, int nodeId)
+	{
+		Approach result;
+		const RoadNode* node = network.getNode(nodeId);
+		const auto bezier = network.getBezier(edge.id);
+		if (!node || !bezier || node->attachments.size() < 3 || !edge.isRoadbedBuilt()
+			|| edge.roadType == RoadType::Expressway) { return result; }
+
+		const auto& settings = GenerationSettings::get();
+		const float usable = bezier->totalLength - edge.cutoffA - edge.cutoffB;
+		const bool compact = usable < settings.roadMarkings_compactApproachLength;
+		const auto attachment = std::find_if(node->attachments.begin(), node->attachments.end(),
+			[&](const EdgeAttachment& value) { return value.edgeId == edge.id; });
+		const bool controlled = attachment != node->attachments.end()
+			&& (attachment->control == TrafficControl::Stop || attachment->control == TrafficControl::Signal);
+		if (edge.roadType == RoadType::Arterial && !isSuppressed(network, RoadMarkingKind::Crosswalk, RoadMarkingScope::Edge, edge.id))
+		{
+			result.crosswalk = safeCrosswalk(network, edge, *bezier, nodeId, compact, controlled);
+		}
+
+		if ((!controlled && !result.crosswalk) || isSuppressed(network, RoadMarkingKind::StopLine, RoadMarkingScope::Node, nodeId)) { return result; }
+		const float stopLine = result.crosswalk
+			? settings.roadMarkings_crosswalkSetback + result.crosswalk->length
+				+ (compact ? settings.roadMarkings_compactStopLineGap : settings.roadMarkings_stopLineGap)
+			: settings.roadMarkings_stopLineWithoutCrosswalk;
+		// 両端の停止線の間に車が 1 台も入らない短い道路では、停止線を引かず従来の停止位置に任せる。
+		if (usable >= stopLine * 2 + kMinimumStorage) { result.stopLine = stopLine; }
+		return result;
+	}
+
 private:
+	static constexpr float kMinimumStorage = 8.0f;   ///< 両端の停止線の間に残す長さ [m]
+
+	static bool isSuppressed(const RoadNetwork& network, RoadMarkingKind kind, RoadMarkingScope scope, int targetId)
+	{
+		return network.manualMarkings().any([&](const RoadMarkingPlacement& marking)
+		{
+			return marking.kind == kind && marking.overrideMode == RoadMarkingOverrideMode::Suppress
+				&& (scope == RoadMarkingScope::Edge ? markingTargetsEdge(marking, targetId) : markingTargetsNode(marking, targetId));
+		});
+	}
+
 	static bool markingTargetsEdge(const RoadMarkingPlacement& marking, int edgeId)
 	{
 		return marking.scope == RoadMarkingScope::Edge && marking.edgeId == edgeId;
@@ -154,8 +206,10 @@ private:
 		const auto bezier = network.getBezier(edge.id);
 		// 高速道路の 1 車線ランプも外側線・中央分離側の線を引く。
 		if (!bezier || (edge.lanes.size() < 2 && edge.roadType != RoadType::Expressway)) { return; }
-		const float begin = Max(0.0f, edge.cutoffA - 0.1f);
-		const float end = Min(bezier->totalLength, bezier->totalLength - edge.cutoffB + 0.1f);
+		// 停止線がある端では、中央線・車線境界線・外側線を停止線で止め、横断歩道の上を通さない。
+		const auto marginAt = [&](int nodeId) { return approachAt(network, edge, nodeId).stopLine.value_or(-0.1f); };
+		const float begin = Max(0.0f, edge.cutoffA + marginAt(edge.nodeA));
+		const float end = Min(bezier->totalLength, bezier->totalLength - edge.cutoffB - marginAt(edge.nodeB));
 		if (end - begin < 0.2f) { return; }
 		HashSet<int> usedOffsets;
 		for (const auto& lane : edge.lanes)
@@ -190,68 +244,126 @@ private:
 
 	static void appendSafeEdgeCrosswalks(Array<RoadMarkingPlacement>& placements, const RoadNetwork& network, const RoadEdge& edge)
 	{
-		const auto bezier = network.getBezier(edge.id);
-		if (!bezier || bezier->totalLength <= 38.0f) return;
-
-		for (const auto& nodeRef : { std::pair<int, bool>{ edge.nodeA, true }, std::pair<int, bool>{ edge.nodeB, false } })
+		for (const int nodeId : { edge.nodeA, edge.nodeB })
 		{
-			const int nodeId = nodeRef.first;
-			const RoadNode* node = network.getNode(nodeId);
-			if (!node || node->attachments.size() < 3) continue;
-
-			const Vec2 approachTangent = edgeTangentAtNode(network, edge, nodeId);
-			if (approachTangent.lengthSq() <= 1e-8f) continue;
-			const bool hasCrossTraffic = hasNearlyOrthogonalCrossTraffic(network, nodeId, edge.id, approachTangent);
-			if (!hasCrossTraffic) continue;
-			bool overlappingApproach = false;
-			for (const auto& attachment : node->attachments)
-			{
-				const auto* other = network.getEdge(attachment.edgeId);
-				if (other && other->id != edge.id && approachTangent.dot(edgeTangentAtNode(network,*other,nodeId)) > 0.80) { overlappingApproach = true; break; }
-			}
-			if (overlappingApproach) { continue; }
-
-			const float cutoff = nodeRef.second ? edge.cutoffA : edge.cutoffB;
-			const float arc = nodeRef.second
-				? Clamp(cutoff + 3.0f, 0.0f, bezier->totalLength)
-				: Clamp(bezier->totalLength - cutoff - 3.0f, 0.0f, bezier->totalLength);
-			if (!isStableCrosswalkArc(*bezier, arc)) continue;
-
-			const RoadGeometry::LateralRange roadbedRange = RoadGeometry::roadbedRangeAt(edge, arc / Max(1.0f, bezier->totalLength));
-			if (!roadbedRange.valid || roadbedRange.width() <= 6.8f) continue;
-
-			RoadMarkingPlacement crosswalk;
-			crosswalk.kind = RoadMarkingKind::Crosswalk;
-			crosswalk.scope = RoadMarkingScope::Edge;
-			crosswalk.edgeId = edge.id;
-			crosswalk.nodeEndId = nodeId;
-			crosswalk.arcOffset = arc;
-			crosswalk.lateralCenter = (roadbedRange.left + roadbedRange.right) * 0.5f;
-			crosswalk.width = Clamp(roadbedRange.width() - 2.10f, 4.2f, 10.5f);
-			crosswalk.length = 3.2f;
-			crosswalk.autoGenerated = true;
-			placements << crosswalk;
+			if (const auto crosswalk = approachAt(network, edge, nodeId).crosswalk) { placements << *crosswalk; }
 		}
 	}
 
-	static void appendControlledStopLines(Array<RoadMarkingPlacement>& placements, const RoadNetwork&, int nodeId, const RoadNode& node)
+	static Optional<RoadMarkingPlacement> safeCrosswalk(const RoadNetwork& network, const RoadEdge& edge, const CubicBezier& bezier, int nodeId, bool compact, bool controlled)
 	{
-		bool hasStopControl = false;
+		if (bezier.totalLength <= 38.0f) { return none; }
+		const RoadNode* node = network.getNode(nodeId);
+		const Vec2 approachTangent = edgeTangentAtNode(network, edge, nodeId);
+		if (approachTangent.lengthSq() <= 1e-8f || !hasNearlyOrthogonalCrossTraffic(network, nodeId, edge.id, approachTangent)) { return none; }
+		for (const auto& attachment : node->attachments)
+		{
+			const auto* other = network.getEdge(attachment.edgeId);
+			if (other && other->id != edge.id && approachTangent.dot(edgeTangentAtNode(network, *other, nodeId)) > 0.80) { return none; }
+		}
+
+		const auto& settings = GenerationSettings::get();
+		int forward = 0, backward = 0;
+		for (const auto& lane : edge.lanes)
+		{
+			if (!lane.allows(TransportMode::Road)) { continue; }
+			++(lane.dir == LaneDir::Forward ? forward : backward);
+		}
+		const float depth = compact ? settings.roadMarkings_compactCrosswalkDepth
+			: Max(forward, backward) >= settings.roadMarkings_wideRoadLanesPerSide ? settings.roadMarkings_wideCrosswalkDepth
+			: settings.roadMarkings_crosswalkDepth;
+		const bool isNodeA = edge.nodeA == nodeId;
+		const float fromNode = (isNodeA ? edge.cutoffA : edge.cutoffB) + settings.roadMarkings_crosswalkSetback + depth * 0.5f;
+		const float arc = Clamp(isNodeA ? fromNode : bezier.totalLength - fromNode, 0.0f, bezier.totalLength);
+		if (!isStableCrosswalkArc(bezier, arc)) { return none; }
+
+		const RoadGeometry::LateralRange roadbedRange = RoadGeometry::roadbedRangeAt(edge, arc / Max(1.0f, bezier.totalLength));
+		// 信号のある交差点では、片側 1 車線の標準的な幅の道路にも横断歩道を引く。
+		const float minimumWidth = controlled ? settings.roadMarkings_signalCrosswalkMinimumWidth : settings.roadMarkings_crosswalkMinimumWidth;
+		if (!roadbedRange.valid || roadbedRange.width() <= minimumWidth) { return none; }
+
+		RoadMarkingPlacement crosswalk;
+		crosswalk.kind = RoadMarkingKind::Crosswalk;
+		crosswalk.scope = RoadMarkingScope::Edge;
+		crosswalk.edgeId = edge.id;
+		crosswalk.nodeEndId = nodeId;
+		crosswalk.arcOffset = arc;
+		crosswalk.lateralCenter = (roadbedRange.left + roadbedRange.right) * 0.5f;
+		crosswalk.width = Max(3.0f, roadbedRange.width() - settings.roadMarkings_crosswalkEdgeMargin * 2);
+		crosswalk.length = depth;
+		crosswalk.autoGenerated = true;
+		return crosswalk;
+	}
+
+	/// @brief 流入路ごとの停止線と、2 車線以上の流入路の進行方向別矢印を並べる。
+	static void appendApproachMarkings(Array<RoadMarkingPlacement>& placements, const RoadNetwork& network, const RoadNode& node)
+	{
 		for (const EdgeAttachment& attachment : node.attachments)
 		{
-			if (attachment.control == TrafficControl::Stop || attachment.control == TrafficControl::Signal)
+			const RoadEdge* edge = network.getEdge(attachment.edgeId);
+			if (!edge) { continue; }
+			const auto stopLine = approachAt(network, *edge, node.id).stopLine;
+			const auto bezier = network.getBezier(edge->id);
+			if (!stopLine || !bezier) { continue; }
+
+			const bool isNodeA = edge->nodeA == node.id;
+			const float cutoff = isNodeA ? edge->cutoffA : edge->cutoffB;
+			const auto arcAt = [&](float distance) { return isNodeA ? cutoff + distance : bezier->totalLength - cutoff - distance; };
+			const auto boundaryAt = [&](const Lane& lane, float arc)
 			{
-				hasStopControl = true;
-				break;
+				const float t = arc / Max(1.0f, bezier->totalLength);
+				const float a = Math::Lerp(lane.offsetA_L, lane.offsetB_L, t), b = Math::Lerp(lane.offsetA_R, lane.offsetB_R, t);
+				return std::pair<float, float>{ Min(a, b), Max(a, b) };
+			};
+			Array<int> entries;
+			float left = Math::InfF, right = -Math::InfF;
+			for (int index = 0; index < static_cast<int>(edge->lanes.size()); ++index)
+			{
+				const Lane& lane = edge->lanes[index];
+				const bool enters = lane.dir == (isNodeA ? LaneDir::Backward : LaneDir::Forward);
+				if (!enters || !lane.allows(TransportMode::Road) || (lane.op != OpState::Open && lane.op != OpState::Provisional)) { continue; }
+				entries << index;
+				const auto [laneLeft, laneRight] = boundaryAt(lane, arcAt(*stopLine));
+				left = Min(left, laneLeft); right = Max(right, laneRight);
+			}
+			if (entries.isEmpty()) { continue; }
+
+			const auto& settings = GenerationSettings::get();
+			RoadMarkingPlacement line;
+			line.kind = RoadMarkingKind::StopLine;
+			line.scope = RoadMarkingScope::Node;
+			line.nodeId = node.id;
+			line.edgeId = edge->id;
+			line.nodeEndId = node.id;
+			line.arcOffset = arcAt(*stopLine);
+			line.lateralCenter = (left + right) * 0.5f;
+			line.width = right - left;
+			line.length = settings.roadMarkings_stopLineThickness;
+			line.autoGenerated = true;
+			placements << line;
+
+			// 1 車線だけの流入路は全方向へ進めるので、実際の道路と同じく矢印を描かない。
+			if (entries.size() < 2) { continue; }
+			const float usable = bezier->totalLength - edge->cutoffA - edge->cutoffB;
+			const float farEnd = usable - *stopLine;
+			constexpr float kArrowLength = static_cast<float>(RoadArrow::kArrowLength_m);
+			for (int row = 0; row < settings.roadMarkings_arrowRows; ++row)
+			{
+				const float distance = *stopLine + settings.roadMarkings_arrowGap + kArrowLength * 0.5f + row * settings.roadMarkings_arrowSpacing;
+				if (distance + kArrowLength * 0.5f > farEnd) { break; }
+				for (const int index : entries)
+				{
+					if (!RoadArrow::HasMarking(RoadArrow::InferType(network, edge->id, index, node.id))) { continue; }
+					RoadMarkingPlacement arrow = line;
+					arrow.kind = RoadMarkingKind::DirectionArrow;
+					arrow.arcOffset = arcAt(distance);
+					const auto [laneLeft, laneRight] = boundaryAt(edge->lanes[index], arrow.arcOffset);
+					arrow.lateralCenter = (laneLeft + laneRight) * 0.5f;
+					arrow.width = laneRight - laneLeft;
+					arrow.length = kArrowLength;
+					placements << arrow;
+				}
 			}
 		}
-		if (!hasStopControl) return;
-
-		RoadMarkingPlacement stopLine;
-		stopLine.kind = RoadMarkingKind::StopLine;
-		stopLine.scope = RoadMarkingScope::Node;
-		stopLine.nodeId = nodeId;
-		stopLine.autoGenerated = true;
-		placements << stopLine;
 	}
 };

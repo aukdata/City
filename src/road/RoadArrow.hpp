@@ -28,10 +28,14 @@ namespace RoadArrow
 	/// @brief 全長（進行方向）[m]
 	constexpr double kArrowLength_m = 5.0;
 
-	/// @brief ノード境界から矢印中心までのオフセット [m]
-	constexpr double kArrowOffsetFromNode_m = 8.0;
-
 	// ===== API =====
+
+	/// @brief 路面標示の図形がある矢印か。図形のない種別（全方向・左右折・U ターン）は描かない。
+	constexpr bool HasMarking(RoadArrowType type)
+	{
+		return type == RoadArrowType::Straight || type == RoadArrowType::Left || type == RoadArrowType::Right
+			|| type == RoadArrowType::StraightLeft || type == RoadArrowType::StraightRight;
+	}
 
 	/// @brief LaneConnection 群から矢印種別を自動推論する
 	/// @details
