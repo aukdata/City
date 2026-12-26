@@ -188,6 +188,8 @@ void registerUrbanFabricTests(TestRunner& runner)
 								}
 								const Vec2 delta = center - town.center;
 								const Vec2 local{delta.dot(town.gridAxisX), delta.dot(town.gridAxisZ)};
+								// 工業地は街の端にあるため、中央部だけでなく街全体で数える。
+								warehouses += building.type == BuildingType::IndustrialWarehouse;
 								if (Abs(local.x) > town.plan.halfExtent.x * .7 ||
 									Abs(local.y) > town.plan.halfExtent.y * .7)
 								{
@@ -205,7 +207,6 @@ void registerUrbanFabricTests(TestRunner& runner)
 								lowApartments += building.type == BuildingType::LowApartment;
 								urbanPairs += building.type == BuildingType::UrbanHousePair;
 								detached += building.type == BuildingType::Detached;
-								warehouses += building.type == BuildingType::IndustrialWarehouse;
 								schools += building.type == BuildingType::School;
 								coreFootprints[ZoneGrid::zoneCellKey({x, z}, col, row)] =
 									ParcelGeometry::footprint(center, buildingFootprintXZ(building.type) * .5, building.angle);

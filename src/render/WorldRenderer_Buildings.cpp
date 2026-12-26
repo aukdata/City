@@ -702,6 +702,34 @@ namespace
 		}
 	}
 
+	/// @brief 工業団地の工場棟。切妻の金属屋根と大きな搬入口を持ち、壁と屋根の色を棟ごとに変える。
+	template<class HeightSource>
+	void appendFactoryHall(LandscapeGeometry& groups, const HeightSource& world,
+		const Building& building, float cx, float cz, uint32 hash, bool silhouetteOnly = false)
+	{
+		constexpr float kWallHeight = 6.4f, kRoofHeight = 1.9f;
+		const float width = buildingFootprintXZ(building.type) - .6f;
+		const float baseY = buildingBaseHeight(world, building, cx, cz);
+		const float angle = building.angle;
+		const float cosA = Math::Cos(angle), sinA = Math::Sin(angle);
+		const auto worldOffset = [&](float x, float z) { return Vec2{ cx + x * cosA - z * sinA, cz + x * sinA + z * cosA }; };
+		const std::array<int, 4> walls{ static_cast<int>(BuildingType::FactoryHall), 107, 117, static_cast<int>(BuildingType::FactoryHall) };
+		const std::array<int, 3> roofs{ 108, 119, 109 };
+		appendRotatedBox(groups[walls[hash % walls.size()]], cx, baseY + kWallHeight * .5f, cz, width, kWallHeight, width, angle);
+		appendGableRoof(groups[roofs[(hash >> 5) % roofs.size()]], cx, baseY + kWallHeight, cz, width + .8f, width + .8f, kRoofHeight, angle, ((hash >> 9) & 1u) != 0u);
+		if (silhouetteOnly) { return; }
+		const float frontZ = -width * .5f - .05f;
+		const Vec2 door = worldOffset(((hash >> 11) & 1u) ? 4.2f : -4.2f, frontZ);
+		appendRotatedBox(groups[107], static_cast<float>(door.x), baseY + 2.2f, static_cast<float>(door.y), 6.0f, 4.4f, .12f, angle);
+		const Vec2 office = worldOffset(((hash >> 11) & 1u) ? -4.6f : 4.6f, frontZ);
+		appendRotatedBox(groups[116], static_cast<float>(office.x), baseY + 1.7f, static_cast<float>(office.y), 5.0f, 1.2f, .12f, angle);
+		for (const float side : { -1.0f, 1.0f })
+		{
+			const Vec2 windows = worldOffset(side * (width * .5f + .05f), 0);
+			appendRotatedBox(groups[116], static_cast<float>(windows.x), baseY + 4.7f, static_cast<float>(windows.y), .12f, .9f, width * .8f, angle);
+		}
+	}
+
 	float targetBuildingModelFootprint(BuildingType type)
 	{
 		return buildingFootprintXZ(type);
@@ -726,6 +754,7 @@ namespace
 			return kParkingModelHeightLimit;
 		}
 		if (type == BuildingType::Office) { return 64.0f; }
+		if (type == BuildingType::Factory) { return 10.0f; }
 		if (type == BuildingType::Shop) { return 36.0f; }
 		return Max(1.0f, buildingHeight(type));
 	}
@@ -741,7 +770,7 @@ namespace
 			// 住宅も敷地幅まで拡大し、隣家との間が広すぎる疎な街並みにしない。
 			if (currentFootprint > targetFootprint || type == BuildingType::Office || type == BuildingType::Shop
 				|| type == BuildingType::MidApartment || type == BuildingType::HighApartment
-				|| type == BuildingType::Detached || type == BuildingType::LowApartment)
+				|| type == BuildingType::Detached || type == BuildingType::LowApartment || type == BuildingType::Factory)
 			{
 				scale *= targetFootprint / currentFootprint;
 			}
@@ -1805,7 +1834,7 @@ Optional<OrientedBox> WorldRenderer::buildingHitBox(const Chunk& chunk, const Wo
 	if (height <= 0.0f) return none;
 	const int gx = chunk.coord.x * ZONE_CELLS + col;
 	const int gz = chunk.coord.y * ZONE_CELLS + row;
-	const float visualFootprint = (b.type==BuildingType::UrbanHousePair || b.type==BuildingType::IndustrialWarehouse)
+	const float visualFootprint = (b.type==BuildingType::UrbanHousePair || b.type==BuildingType::IndustrialWarehouse || b.type==BuildingType::FactoryHall)
 		? footprint : footprint * boxBuildingFootprintScale(b.type, gx, gz);
 	const float cy = world.sampleHeight(cx, cz) + height * 0.5f;
 	return OrientedBox{ Vec3{ cx, cy, cz }, Vec3{ visualFootprint, height, visualFootprint },
@@ -1856,7 +1885,7 @@ void WorldRenderer::drawBuildingSilhouette(const Chunk& chunk, const World& worl
 	if (height <= 0.0f) return;
 	const int gx = chunk.coord.x * ZONE_CELLS + col;
 	const int gz = chunk.coord.y * ZONE_CELLS + row;
-	const float visualFootprint = (b.type==BuildingType::UrbanHousePair || b.type==BuildingType::IndustrialWarehouse)
+	const float visualFootprint = (b.type==BuildingType::UrbanHousePair || b.type==BuildingType::IndustrialWarehouse || b.type==BuildingType::FactoryHall)
 		? footprint : footprint * boxBuildingFootprintScale(b.type, gx, gz);
 	const float cy = world.sampleHeight(cx, cz) + height * 0.5f;
 
@@ -2020,6 +2049,11 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 			if (b.type==BuildingType::IndustrialWarehouse)
 			{
 				appendIndustrialWarehouse(groups,world,b,cx,cz);
+				continue;
+			}
+			if (b.type==BuildingType::FactoryHall)
+			{
+				appendFactoryHall(groups,world,b,cx,cz,cellVisualHash(chunk.coord,col,row,8843));
 				continue;
 			}
 
@@ -2612,6 +2646,11 @@ void WorldRenderer::rebuildBuildingProxy(Key key, const Chunk& chunk, const Worl
 		if (b.type == BuildingType::IndustrialWarehouse)
 		{
 			appendIndustrialWarehouse(groups,world,b,x,z,true);
+			continue;
+		}
+		if (b.type == BuildingType::FactoryHall)
+		{
+			appendFactoryHall(groups,world,b,x,z,cellVisualHash(chunk.coord,col,row,8843),true);
 			continue;
 		}
 		const float ground = buildingBaseHeight(world,b,x,z);

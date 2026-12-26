@@ -8,6 +8,7 @@ set(CITY_TEST_SOURCES
 	"Test/RefactoringTests.cpp"
 	"Test/ApproachMarkingTests.cpp"
 	"Test/BuildingShapeTests.cpp"
+	"Test/CityLayoutTests.cpp"
 	"Test/IntegrationRefactoringTests.cpp"
 	"Test/CityHudTests.cpp"
 	"Test/SharedTransportTests.cpp"

@@ -321,7 +321,7 @@ namespace UrbanStructure
 				return {District::OldTown, Generation::Railway, 1, settings.coreFrontage};
 			}
 		}
-		if (plan.industry.w > 0 && plan.industry.contains(point))
+		if (UrbanMorphology::inIndustry(plan, point))
 		{
 			return {District::Industry, Generation::Modern, GenerationSettings::get().settlements_industryOccupancy,
 				GenerationSettings::get().settlements_industryFrontage};
@@ -395,6 +395,12 @@ namespace UrbanStructure
 		const auto& settings = profile(plan.structure);
 		if (settings.staggerEvery == 0) { return true; }
 		if (streetRole(plan, x, z, colA, rowA, colB, rowB) != GeneratedStreet::Role::Local) { return true; }
+		const Vec2 middle{(x[colA] + x[colB]) * .5, (z[rowA] + z[rowB]) * .5};
+		if (rowA == rowB && rowA > 0 && rowA + 1 < static_cast<int>(z.size())
+			&& plan.industrialEstates.any([&](const RectF& estate) { return estate.stretched(-GenerationSettings::get().settlements_estateStreetInset).contains(middle); }))
+		{
+			return false;
+		}
 		if (rowA != rowB)
 		{
 			const int upper=Min(rowA,rowB);
@@ -502,6 +508,19 @@ namespace UrbanStructure
 			}
 			result[U"parks"].push_back(points);
 		}
+		if (!plan.industrialEstates.isEmpty())
+		{
+			result[U"estates"] = Array<JSON>{};
+			for (const auto& estate : plan.industrialEstates)
+			{
+				JSON row;
+				row[U"x"] = estate.x;
+				row[U"z"] = estate.y;
+				row[U"w"] = estate.w;
+				row[U"h"] = estate.h;
+				result[U"estates"].push_back(row);
+			}
+		}
 		return result;
 	}
 	void restoreLayout(UrbanMorphology::Plan& plan, const JSON& state)
@@ -525,6 +544,15 @@ namespace UrbanStructure
 			if (points.size() >= 3)
 			{
 				plan.neighborhoodParks << Polygon{points};
+			}
+		}
+		plan.industrialEstates.clear();
+		if (state.hasElement(U"estates"))
+		{
+			for (const auto item : state[U"estates"])
+			{
+				const auto row = item.value;
+				plan.industrialEstates << RectF{row[U"x"].get<double>(), row[U"z"].get<double>(), row[U"w"].get<double>(), row[U"h"].get<double>()};
 			}
 		}
 		rebuildCommercialStreets(plan);

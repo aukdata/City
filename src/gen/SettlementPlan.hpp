@@ -41,6 +41,7 @@ namespace UrbanMorphology
 		Optional<Vec2> station;
 		Optional<RectF> civic;
 		RectF industry{0,0,0,0};
+		Array<RectF> industrialEstates; ///< 市街地の縁に置く工業団地。先頭が最大。
 	};
 
 	struct LandUse
@@ -207,6 +208,7 @@ namespace UrbanMorphology
 		};
 		if (plan.civic) { scaleRectangle(*plan.civic); }
 		scaleRectangle(plan.industry);
+		for (auto& estate:plan.industrialEstates) { scaleRectangle(estate); }
 		UrbanStructure::rebuildCommercialStreets(plan);
 	}
 
@@ -290,6 +292,26 @@ namespace UrbanMorphology
 		return false;
 	}
 
+	/// @brief 工業用地の内側か。成立史に由来する工業地と、縁に置いた工業団地の両方を含む。
+	inline bool inIndustry(const Plan& plan, Vec2 point)
+	{
+		return (plan.industry.w>0 && plan.industry.contains(point))
+			|| plan.industrialEstates.any([&](const RectF& estate) { return estate.contains(point); });
+	}
+
+	/// @brief 市街地と同じ面積の円の半径を1とした、中心からの距離。実測した都市の距離区分と同じ尺度。
+	inline double radialRatio(const Plan& plan, Vec2 point)
+	{
+		return point.length()/Max(1.0,Math::Sqrt(4*plan.halfExtent.x*plan.halfExtent.y/Math::Pi));
+	}
+
+	/// @brief 一定の大きさの区域ごとに決まる0以上1未満の値。用途を1棟ずつでなく区域でまとめるために使う。
+	inline double patchValue(const Plan& plan, Vec2 point, double size, uint64 purpose)
+	{
+		const uint64 x=static_cast<uint32>(static_cast<int32>(Floor(point.x/size))),z=static_cast<uint32>(static_cast<int32>(Floor(point.y/size)));
+		return (mix(mix(plan.salt^purpose)^(x<<32)^z)%100000)/100000.0;
+	}
+
 	inline LandUse sample(const Plan& plan, Vec2 point)
 	{
 		if (!contains(plan,point,GenerationSettings::get().settlements_coreMargin)) { return {}; }
@@ -302,7 +324,7 @@ namespace UrbanMorphology
 		if (isReservedGreen(plan,point)) { return {District::Civic,Generation::Modern,1,36}; }
 		if (plan.civic && plan.civic->contains(point)) { return {District::Civic,Generation::Historic,GenerationSettings::get().settlements_civicOccupancy,GenerationSettings::get().settlements_civicFrontage}; }
 		if (plan.structure!=UrbanStructure::Type::None) { return UrbanStructure::sample(plan,point); }
-		if (plan.industry.w>0 && plan.industry.contains(point)) { return {District::Industry,Generation::Modern,GenerationSettings::get().settlements_industryOccupancy,GenerationSettings::get().settlements_industryFrontage}; }
+		if (inIndustry(plan,point)) { return {District::Industry,Generation::Modern,GenerationSettings::get().settlements_industryOccupancy,GenerationSettings::get().settlements_industryFrontage}; }
 		if (plan.origin==Origin::Rural)
 		{
 			if (plan.ruralForm==RuralForm::Dispersed)
@@ -399,6 +421,9 @@ namespace UrbanMorphology
 		// Combine industrial parcels into large blocks by omitting internal cross streets.
 		if (plan.industry.w>0 && plan.industry.contains(middle) && Abs(a.y-b.y)<0.01
 			&& middle.y<plan.industry.y+plan.industry.h*GenerationSettings::get().settlements_industrialStreetOmissionDepth) { return false; }
+		// 工業団地の中は横道を減らし、大きな工場用地にまとめる。外周と縦の道は残すため、行き止まりにならない。
+		if (plan.structure==UrbanStructure::Type::None && Abs(a.y-b.y)<0.01 && plan.industrialEstates.any([&](const RectF& estate)
+			{ return estate.stretched(-GenerationSettings::get().settlements_estateStreetInset).contains(middle); })) { return false; }
 		return true;
 	}
 }

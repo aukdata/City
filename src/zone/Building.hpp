@@ -31,6 +31,7 @@ enum class BuildingType : uint8
 	UrbanHousePair, ///< 都心の狭小な連棟住宅（2戸）
 	VillageHouse, ///< 古い村の小さな民家
 	IndustrialWarehouse, ///< 工業団地の大きな倉庫
+	FactoryHall, ///< 工業団地の切妻屋根の工場棟
 	Count,
 };
 
@@ -55,6 +56,7 @@ inline float buildingFootprintXZ(BuildingType type = BuildingType::Detached)
 	case BuildingType::UrbanHousePair: return 11.5f;
 	case BuildingType::VillageHouse: return 14.0f;
 	case BuildingType::IndustrialWarehouse: return 28.0f;
+	case BuildingType::FactoryHall: return 19.0f;
 	case BuildingType::LowApartment: return GenerationSettings::get().buildings_footprint_LowApartment;
 	case BuildingType::MidApartment:
 	case BuildingType::HighApartment:
@@ -302,6 +304,7 @@ inline float buildingHeight(BuildingType type)
 	case BuildingType::RuralHouse: return GenerationSettings::get().buildings_height_RuralHouse;
 	case BuildingType::VillageHouse: return 7.0f;
 	case BuildingType::IndustrialWarehouse: return 10.0f;
+	case BuildingType::FactoryHall: return 8.5f;
 	case BuildingType::OfficeTower: return static_cast<float>(GenerationSettings::get().landmarks_height_OfficeTower);
 	case BuildingType::CityHall: return static_cast<float>(GenerationSettings::get().landmarks_height_CityHall);
 	case BuildingType::ShoppingMall: return static_cast<float>(GenerationSettings::get().landmarks_height_ShoppingMall);
@@ -320,6 +323,7 @@ inline ColorF buildingColor(BuildingType type)
 	case BuildingType::UrbanHousePair: return ColorF{ 0.70, 0.67, 0.61 };
 	case BuildingType::VillageHouse: return ColorF{ 0.70, 0.65, 0.57 };
 	case BuildingType::IndustrialWarehouse: return ColorF{ 0.66, 0.68, 0.69 };
+	case BuildingType::FactoryHall: return ColorF{ 0.62, 0.60, 0.54 };
 	case BuildingType::LowApartment:   return ColorF{ 0.66, 0.67, 0.63 };
 	case BuildingType::MidApartment:   return ColorF{ 0.56, 0.59, 0.62 };
 	case BuildingType::HighApartment:  return ColorF{ 0.48, 0.53, 0.58 };

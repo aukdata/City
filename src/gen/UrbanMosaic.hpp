@@ -193,7 +193,7 @@ namespace UrbanMosaic
 		const auto allowed = [&](Vec2 p)
 		{
 			if (!UrbanMorphology::inCore(plan,p,-12) || UrbanMorphology::isReservedGreen(plan,p)
-				|| (plan.civic && plan.civic->contains(p)) || (plan.industry.w>0 && plan.industry.contains(p))) { return false; }
+				|| (plan.civic && plan.civic->contains(p)) || UrbanMorphology::inIndustry(plan,p)) { return false; }
 			for (const auto& center : plan.centers)
 			{
 				if (center.rail && Abs(p.x-center.position.x)<48 && Abs(p.y-center.position.y)<32) { return false; }

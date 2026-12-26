@@ -259,7 +259,7 @@ void registerUrbanMorphologyTests(TestRunner& runner)
 		context.expect(industrial.industry.h>industrial.industry.w*2.5
 			&& !industrial.industry.contains(industrial.oldCore)
 			&& industrial.station && !industrial.industry.contains(*industrial.station),
-			U"The industrial estate forms a long strip between the old town and the station");
+			U"The industrial estate forms a long strip along the outer edge, clear of the old town and the station");
 		const auto post=makePlan(Origin::Post,1,site,42,false);
 		context.expect(post.halfExtent.x>post.halfExtent.y*2.5,U"A post town follows its trade route");
 		context.expect(sample(post,{0,0}).frontage<sample(castle,{0,700}).frontage,U"Merchant plots have narrower frontages than residential quarters");

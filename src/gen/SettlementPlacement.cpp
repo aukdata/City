@@ -1,5 +1,6 @@
 ﻿#include "GenerationSettings.hpp"
 #include "SettlementPlacement.hpp"
+#include "IndustrialLayout.hpp"
 #include "../debug/DebugLog.hpp"
 #include <queue>
 #include <limits>
@@ -197,6 +198,8 @@ namespace
 			settlement.gridAxisX = site.contourAxis;
 			settlement.gridAxisZ = {-site.contourAxis.y, site.contourAxis.x};
 		}
+		const bool shoreAlongPositiveZ = origin == UrbanMorphology::Origin::Port || settlement.plan.structure==UrbanStructure::Type::CoastalHubs;
+		IndustrialLayout::place(settlement.plan, shoreAlongPositiveZ);
 	}
 }
 

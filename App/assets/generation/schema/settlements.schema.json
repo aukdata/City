@@ -102,6 +102,15 @@
     "fringeFrontage",
     "civicFrontage",
     "civicOccupancy",
+    "mainEstateLength",
+    "mainEstateDepth",
+    "smallEstateLength",
+    "smallEstateDepth",
+    "smallEstateCount",
+    "estateSpacing",
+    "estateCoreClearance",
+    "estateAxisClearance",
+    "estateStreetInset",
     "industryFrontage",
     "industryOccupancy",
     "dispersedRoadHomeFrontage",
@@ -621,6 +630,51 @@
       "type": "number",
       "minimum": 0.0,
       "maximum": 1.0
+    },
+    "mainEstateLength": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 2000.0
+    },
+    "mainEstateDepth": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 2000.0
+    },
+    "smallEstateLength": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 2000.0
+    },
+    "smallEstateDepth": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 2000.0
+    },
+    "smallEstateCount": {
+      "type": "integer",
+      "minimum": 0.0,
+      "maximum": 8.0
+    },
+    "estateSpacing": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 2000.0
+    },
+    "estateCoreClearance": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 2000.0
+    },
+    "estateAxisClearance": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1000.0
+    },
+    "estateStreetInset": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 500.0
     },
     "industryFrontage": {
       "type": "number",

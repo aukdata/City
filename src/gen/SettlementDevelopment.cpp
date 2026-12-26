@@ -370,6 +370,7 @@ namespace
 			}
 			return building;
 		}
+		double mixedIndustryShare(const UrbanMorphology::Plan& plan, Vec2 local);
 		void applySettlementContext(Building& building, const MapGenerator::Settlement& settlement,
 			const Vec2& position, uint32 hash)
 		{
@@ -392,9 +393,13 @@ namespace
 			{
 			case UrbanMorphology::District::Civic: building.type=BuildingType::None; break;
 			case UrbanMorphology::District::Industry:
-				building.type=settlement.plan.origin==UrbanMorphology::Origin::Industrial && roll<70
+			{
+				const bool inEstate=settlement.plan.industrialEstates.any([&](const RectF& estate) { return estate.contains(local); });
+				building.type=(settlement.plan.origin==UrbanMorphology::Origin::Industrial && roll<70)
+					|| (inEstate && roll<GenerationSettings::get().development_estateWarehousePercent)
 					? BuildingType::IndustrialWarehouse
-					: (roll<GenerationSettings::get().development_context_Industry_92 ? BuildingType::Factory : BuildingType::Parking); break;
+					: (roll<GenerationSettings::get().development_context_Industry_92 ? BuildingType::FactoryHall : BuildingType::Parking); break;
+			}
 			case UrbanMorphology::District::Station:
 				building.type=roll<GenerationSettings::get().development_context_Station_38 ? BuildingType::Office : (roll<GenerationSettings::get().development_context_Station_66 ? BuildingType::MidApartment
 					: (roll<GenerationSettings::get().development_context_Station_78 && settlement.plan.scale==0 ? BuildingType::HighApartment : BuildingType::Shop)); break;
@@ -494,7 +499,46 @@ namespace
 				if (mix<shop) { building.type=BuildingType::Shop; }
 				else if (mix<parking) { building.type=BuildingType::Parking; }
 				else if (mix<park) { building.type=BuildingType::ParkBuilding; }
+				// 中心街を囲む帯では、町工場と住宅が同じ街区に混ざる。
+				if (UrbanMorphology::patchValue(settlement.plan,local,GenerationSettings::get().development_mixedIndustryPatchSize,0x3A11ULL)<mixedIndustryShare(settlement.plan,local)
+					&& (hash/211u)%100u<GenerationSettings::get().development_mixedIndustryPercent)
+				{
+					building.type=BuildingType::Factory;
+				}
 			}
+		}
+
+		/// @brief 準工業地域にあたる区域の割合。中心街のすぐ外で最も多く、郊外へ向けて減る。
+		double mixedIndustryShare(const UrbanMorphology::Plan& plan, Vec2 local)
+		{
+			const auto& settings=GenerationSettings::get();
+			const double ratio=UrbanMorphology::radialRatio(plan,local);
+			if (ratio<settings.development_mixedIndustryStart) { return 0; }
+			return ratio<settings.development_mixedIndustryEnd ? settings.development_mixedIndustryInnerShare : settings.development_mixedIndustryOuterShare;
+		}
+
+		/// @brief 郊外の幹線沿いは、駐車場付きの店と短い商店の並びを住宅に混ぜる。
+		/// @return 商店の並びに含まれる敷地なら true。用途地域も商業へ揃える。
+		bool applyRoadsideTrade(Building& building, const MapGenerator::Settlement& settlement, const Vec2& position, const RoadEdge& road, uint32 hash)
+		{
+			const auto& settings=GenerationSettings::get();
+			const auto& plan=settlement.plan;
+			if (plan.scale>1 || plan.origin==UrbanMorphology::Origin::Planned || plan.origin==UrbanMorphology::Origin::Rural
+				|| road.roadType!=RoadType::Arterial || building.type==BuildingType::None) { return false; }
+			const Vec2 local=planLocal(settlement,position);
+			const auto use=UrbanMorphology::sample(plan,local);
+			if ((use.district!=UrbanMorphology::District::Housing && use.district!=UrbanMorphology::District::PlannedHousing)
+				|| UrbanMorphology::radialRatio(plan,local)<settings.development_roadsideTradeStart) { return false; }
+			const uint32 roll=(hash/307u)%100u;
+			if (UrbanMorphology::patchValue(plan,local,settings.development_shopRowPatchSize,0x5709ULL)<settings.development_shopRowShare)
+			{
+				if (roll>=settings.development_shopRowPercent) { return false; }
+				building.type=BuildingType::Shop;
+				return true;
+			}
+			if (roll<settings.development_roadsideShopPercent) { building.type=BuildingType::Shop; }
+			else if (roll<settings.development_roadsideShopPercent+settings.development_roadsideParkingPercent) { building.type=BuildingType::Parking; }
+			return false;
 		}
 
 		BuildingType ruralFringeBuildingType(MapGenerator::SettlementKind kind, float distFromCenter, float settlementRadius, uint32 hash)
@@ -1012,6 +1056,8 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 			const uint32 cellHash = settlementCellHash(m_seed, si, globalGX, globalGZ);
 			Building b = InitialBuilding::spawn(zone, s.kind, 0.0, cellHash);
 			InitialBuilding::applySettlementContext(b,s,centerPos,cellHash);
+			const RoadEdge* frontRoad=m_network.getEdge(slot.edgeId);
+			const bool shopRow=frontRoad && InitialBuilding::applyRoadsideTrade(b,s,centerPos,*frontRoad,cellHash);
 
 			if (b.type == BuildingType::None) continue;
 
@@ -1055,12 +1101,13 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 			}
 
 			chunk->buildingGrid[{ slot.col, slot.row }] = b;
+			if (shopRow) { chunk->zoneMap[{ slot.col, slot.row }] = ZoneType::Commercial; }
 			chunk->markMeshDirty();
 			++placed;
 		}
 	}
 
-	int midrise = 0, towers = 0, offices = 0, detached = 0;
+	int midrise = 0, towers = 0, offices = 0, detached = 0, shops = 0, factories = 0, warehouses = 0;
 	for (int z = 0; z < WORLD_CHUNKS; ++z)
 	{
 		for (int x = 0; x < WORLD_CHUNKS; ++x)
@@ -1073,12 +1120,15 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 					towers += building.type == BuildingType::HighApartment;
 					offices += building.type == BuildingType::Office;
 					detached += building.type == BuildingType::Detached;
+					shops += building.type == BuildingType::Shop;
+					factories += building.type == BuildingType::Factory || building.type == BuildingType::FactoryHall;
+					warehouses += building.type == BuildingType::IndustrialWarehouse;
 				}
 			}
 		}
 	}
 	DBG_LOG(U"[NewTownGreenClearance] rejected={}"_fmt(rejectedGreen));
-	DebugLog::print(U"[UrbanMix] midrise={} towers={} offices={} detached={}"_fmt(midrise,towers,offices,detached));
+	DebugLog::print(U"[UrbanMix] midrise={} towers={} offices={} detached={} shops={} factories={} warehouses={}"_fmt(midrise,towers,offices,detached,shops,factories,warehouses));
 	DebugLog::print(U"[PlacementReview] slots={} placed={} density={} clearance={} neighbor={}"_fmt(candidateSlots, placed, rejectedDensity, rejectedClearance, rejectedNeighbor));
 	int infillPlaced = 0;
 	for (int chunkY = 0; chunkY < WORLD_CHUNKS; ++chunkY)
@@ -1116,12 +1166,14 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 					if (centerHeight < GenerationSettings::get().development_minimumBuildingHeight) continue;
 					Building b = InitialBuilding::spawn(zone, settlement.kind, 0.0, cellHash);
 					InitialBuilding::applySettlementContext(b,settlement,centerPos,cellHash);
+					bool shopRow=false;
 					if (b.type == BuildingType::None || b.type == BuildingType::Farmland) continue;
 
 					const int64 roadSlotKey = zoneCellKey(Point{ chunkX, chunkY }, col, row);
 					if (const auto roadSlot = edgeFacingSlotsByCell.find(roadSlotKey); roadSlot != edgeFacingSlotsByCell.end())
 					{
 						const EdgeFacingSlot& slot = roadSlot->second;
+						if (const auto* frontRoad=m_network.getEdge(slot.edgeId)) { shopRow=InitialBuilding::applyRoadsideTrade(b,settlement,centerPos,*frontRoad,cellHash); }
 						const float setbackM = setbackFromRoadByModel(b.type, globalGX, globalGZ);
 						const Vec2 roadOffset = roadsideBuildingOffset(slot, b.type, globalGX, globalGZ);
 						b.offsetX = static_cast<float>(roadOffset.x);
@@ -1146,6 +1198,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 						continue;
 					}
 					building = b;
+					if (shopRow) { chunk->zoneMap[{ col, row }] = ZoneType::Commercial; }
 					++infillPlaced;
 					changed = true;
 				}
@@ -1814,7 +1867,7 @@ void SettlementDevelopment::generateLandPatches(bool preserveExisting)
 		{
 			return ((salt >> 3) & 1u) ? LandPatchType::PaddyField : LandPatchType::FarmField;
 		}
-		if (buildingType == BuildingType::IndustrialWarehouse ||
+		if (buildingType == BuildingType::IndustrialWarehouse || buildingType == BuildingType::FactoryHall ||
 			(buildingType >= BuildingType::OfficeTower && buildingType <= BuildingType::School))
 		{
 			return LandPatchType::ParcelAsphalt;

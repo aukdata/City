@@ -40,6 +40,19 @@
     "choice_Commercial_86",
     "choice_Industrial_12",
     "choice_Industrial_18",
+    "estateWarehousePercent",
+    "mixedIndustryPatchSize",
+    "mixedIndustryPercent",
+    "mixedIndustryStart",
+    "mixedIndustryEnd",
+    "mixedIndustryInnerShare",
+    "mixedIndustryOuterShare",
+    "roadsideTradeStart",
+    "shopRowPatchSize",
+    "shopRowShare",
+    "shopRowPercent",
+    "roadsideShopPercent",
+    "roadsideParkingPercent",
     "context_Industry_92",
     "context_Station_66",
     "context_Station_38",
@@ -296,6 +309,71 @@
       "maximum": 100.0
     },
     "choice_Industrial_18": {
+      "type": "integer",
+      "minimum": 0.0,
+      "maximum": 100.0
+    },
+    "estateWarehousePercent": {
+      "type": "integer",
+      "minimum": 0.0,
+      "maximum": 100.0
+    },
+    "mixedIndustryPatchSize": {
+      "type": "number",
+      "minimum": 16.0,
+      "maximum": 1000.0
+    },
+    "mixedIndustryPercent": {
+      "type": "integer",
+      "minimum": 0.0,
+      "maximum": 100.0
+    },
+    "mixedIndustryStart": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 2.0
+    },
+    "mixedIndustryEnd": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 2.0
+    },
+    "mixedIndustryInnerShare": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "mixedIndustryOuterShare": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "roadsideTradeStart": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 2.0
+    },
+    "shopRowPatchSize": {
+      "type": "number",
+      "minimum": 16.0,
+      "maximum": 1000.0
+    },
+    "shopRowShare": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "shopRowPercent": {
+      "type": "integer",
+      "minimum": 0.0,
+      "maximum": 100.0
+    },
+    "roadsideShopPercent": {
+      "type": "integer",
+      "minimum": 0.0,
+      "maximum": 100.0
+    },
+    "roadsideParkingPercent": {
       "type": "integer",
       "minimum": 0.0,
       "maximum": 100.0
