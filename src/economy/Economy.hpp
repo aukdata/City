@@ -25,7 +25,7 @@ struct Economy
 	void initializeGeneratedCity(int64 housingCapacity);
 
 	/// @brief 人口規模に応じた交付金を返す [億円/月]
-	/// @details 交付単価は人口規模ステップで変化（04_gameplay_detail_spec.md §2）
+	/// @details 1人あたりの単価は全国の土木費から決めた定数（04_gameplay_detail_spec.md §2）
 	double monthlyGrant() const;
 
 	/// @brief 道路維持費を返す [億円/月]

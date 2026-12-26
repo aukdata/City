@@ -283,6 +283,9 @@ void GameScene::updateLoading()
 				m_economy.initializeGeneratedCity(m_housingCapacity.capacity());
 				DBG_LOG(U"[InitialEconomy] housing={} population={} grant={:.3f} maintenance={:.3f}"_fmt(
 					m_housingCapacity.capacity(),m_economy.population,m_economy.monthlyGrant(),m_economy.roadMaintenanceCost(m_network)));
+				std::array<double,4> lengths{};
+				for (const auto& edge : m_network.edges()) { if (edge.id>=0) { lengths[static_cast<size_t>(edge.roadType)]+=edge.length/1000.0; } }
+				DBG_LOG(U"[InitialRoads] localKm={:.1f} arterialKm={:.1f} expresswayKm={:.1f} tollKm={:.1f}"_fmt(lengths[0],lengths[1],lengths[2],lengths[3]));
 			}
 			DebugLog::print(U"[Phase] 全体 {:.1f}秒 → Playing へ遷移"_fmt(m_loadingTimer.sF()));
 			m_phase = GamePhase::Playing;

@@ -12,14 +12,9 @@ void Economy::initializeGeneratedCity(int64 housingCapacity)
 
 double Economy::monthlyGrant() const
 {
-	// 交付金は人口帯ごとの基本単価を土台にし、幸福度で軽く増減させる。
-	double rate;
-	if      (population <  5000) rate = 0.000080;
-	else if (population < 20000) rate = 0.000100;
-	else if (population < 50000) rate = 0.000120;
-	else                         rate = 0.000130;
-
-	double grant = static_cast<double>(population) * rate;
+	// 単価は都道府県と市町村の土木費（令和4年度決算の純計 12 兆 4,444 億円）を人口と 12 か月で割った額。
+	constexpr double kGrantPerPerson = 0.000083;
+	double grant = static_cast<double>(population) * kGrantPerPerson;
 
 	if      (happiness >= 0.80) grant *= 1.1;
 	else if (happiness <  0.40) grant *= 0.8;
@@ -29,7 +24,9 @@ double Economy::monthlyGrant() const
 
 double Economy::roadMaintenanceCost(const RoadNetwork& net) const
 {
-	// 維持費は道路種別ごとの km 単価を全エッジへ積み上げ、月次固定費として集計する。
+	// 単価は道路統計年報（2013年度）の維持・舗装補修・橋梁補修・その他修繕の合計を実延長で割った値。
+	// 市町村道は年 6,278 億円 / 約 103 万 km、国道・都道府県道は年 1 兆 2,654 億円 / 約 18.4 万 km。
+	// 高速道路は料金収入で管理されるため、街が負担する分だけを計上する（ゲーム上の値）。
 	double total = 0.0;
 	for (const auto& edge : net.edges())
 	{
@@ -38,10 +35,10 @@ double Economy::roadMaintenanceCost(const RoadNetwork& net) const
 		double costPerKm = 0.0;
 		switch (edge.roadType)
 		{
-		case RoadType::LocalRoad:  costPerKm = 0.01; break;
-		case RoadType::Arterial:   costPerKm = 0.03; break;
-		case RoadType::Expressway: costPerKm = 0.30; break;
-		default:                   costPerKm = 0.01; break;
+		case RoadType::LocalRoad:  costPerKm = 0.0005; break;
+		case RoadType::Arterial:   costPerKm = 0.0057; break;
+		case RoadType::Expressway: costPerKm = 0.02; break;
+		default:                   costPerKm = 0.0005; break;
 		}
 		total += km * costPerKm;
 	}
