@@ -336,6 +336,9 @@
     <ClCompile Include="src\world\World.cpp">
       <Filter>Source Files\world</Filter>
     </ClCompile>
+    <ClCompile Include="src\world\TerrainErosion.cpp">
+      <Filter>Source Files\world</Filter>
+    </ClCompile>
     <ClCompile Include="src\zone\ZoneManager.cpp">
       <Filter>Source Files\zone</Filter>
     </ClCompile>
@@ -1188,6 +1191,9 @@
       <Filter>Source Files\world</Filter>
     </ClInclude>
     <ClInclude Include="src\world\World.hpp">
+      <Filter>Source Files\world</Filter>
+    </ClInclude>
+    <ClInclude Include="src\world\TerrainErosion.hpp">
       <Filter>Source Files\world</Filter>
     </ClInclude>
     <ClInclude Include="src\zone\ZoneTypes.hpp">

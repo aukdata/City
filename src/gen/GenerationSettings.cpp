@@ -40,10 +40,9 @@ namespace GenerationSettings
 				if (!keys.at(group).contains(item.key)) { throw Error{U"未知の生成設定: " + group + U"." + item.key}; }
 			}
 		}
-		if (result.terrain_centralMountainThreshold > result.terrain_centralLakeThreshold
-			|| result.terrain_centralLakeThreshold > result.terrain_centralBayThreshold
-			|| result.terrain_centralBayThreshold > 1) { throw Error{U"中央地形の累積確率は昇順で1以下にしてください"}; }
 		const auto require = [](bool valid, StringView reason) { if (!valid) { throw Error{U"生成設定の組み合わせが不正です: " + String{reason}}; } };
+		require(result.terrain_alluvialMinimumGrade <= result.terrain_alluvialMaximumGrade, U"terrain alluvial grades (minimum <= maximum)");
+		require(result.terrain_hillBiomeRelief < Min(result.terrain_foothillBiomeRelief, result.terrain_ruggedRelief), U"terrain hill relief < foothill / rugged");
 		require(result.traffic_minimumTripSteps <= result.traffic_maximumTripSteps
 			&& result.traffic_maximumTripSteps <= result.traffic_tripSearchSteps, U"traffic trip steps (minimum <= maximum <= search)");
 		require(result.traffic_minimumFreightShare <= result.traffic_maximumFreightShare, U"traffic freight share");

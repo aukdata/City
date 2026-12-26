@@ -1084,6 +1084,9 @@
     <ClCompile Include="..\src\world\World.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\world\TerrainErosion.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\road\RoadNetwork.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1208,6 +1211,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TownOutlineTests.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TerrainErosionTests.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="IntegrationRefactoringTests.cpp">

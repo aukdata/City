@@ -89,33 +89,18 @@ private:
 		return coord.y * WORLD_CHUNKS + coord.x;
 	}
 
-	/// @brief バイオームパラメータ（基底高・振幅）を連続補間で計算する
+	/// @brief 広域の標高（m）と周囲との高低差（m）を補間して返す。
 	void computeBiomeParams(float wx, float wz, float& outBase, float& outAmp) const;
-	void computeRawBiomeParams(float wx, float wz, float& outBase, float& outAmp) const;
-	/// @brief 名古屋〜高山を縮めた断面（湾・三角州・平野・丘陵・峡谷の山地・山奥の盆地・高い山脈）で陸の基底高と起伏量を決める。
-	/// @param transect 名目上の海岸線から内陸へ測った距離（地図の短辺に対する比）
-	/// @param lateral 海岸線に沿う座標（m、地図中央が0）
-	void computeTransectParams(double transect, double lateral, double inland, double scale, double reliefScale, float wx, float wz, float& outBase, float& outAmp) const;
-	/// @brief 断面配置で峡谷（山地を抜ける本流の谷）の中心が通る海岸沿いの座標（m）。
-	double transectGorgeAxis(double transect, double scale) const;
-	/// @brief 広域地形を一度だけ計算し、平野面積の上限と内部の丘陵を反映する。
+	/// @brief 海岸線から陸側への距離（m）。海では負。
+	double inlandDistance(Vec2 point) const;
+	double seabedHeight(double inland) const;
+	/// @brief 広域地形を一度だけ計算し、海とそれ以外の水面を分ける。
 	void buildMacroTerrain();
-	/// @brief 山地に流域の谷を刻む。粗い格子で河川侵食（stream power 則）と斜面の安息角を解き、刻んだ深さを広域地形へ戻す。
-	void carveMacroValleys();
-	/// @brief Uplifted relief is reshaped by drainage, sediment transport and alluvial deposition.
-	void evolveMacroTerrain();
 	Grid<Float2> m_macroTerrain;
-	Grid<uint8> m_macroOcean; ///< Boundary-connected water, distinct from inland lakes.
+	Grid<uint8> m_macroOcean; ///< 地図の端につながる水面。
 	double m_macroStepX = 64, m_macroStepZ = 64;
 
-	/// @brief 中央は平野を基本とし、一部の種では山・湾・湖を持つ。
-	enum class CentralLandform : uint8 { Plain, Mountain, Bay, Lake };
-	CentralLandform m_centralLandform=CentralLandform::Plain;
-	double lakeInfluence(double inlandAxis, double alongAxis, double scale) const;
-	Vec2 m_featureCenter{.06,0}; ///< 海岸座標系での正規化位置。
-	double m_rangeOffset=.4, m_rangeWidth=.18, m_flankSign=1;
-
-	/// @brief 種ごとの海岸法線、湾位置、山並みの位相。全チャンクで同じ座標系を使う。
+	/// @brief 種ごとの海岸法線、湾位置、岬の位相。全チャンクで同じ座標系を使う。
 	Vec2 m_landAxis{1, 0};
 	double m_bayCenter = 0;
 	double m_terrainPhase = 0;

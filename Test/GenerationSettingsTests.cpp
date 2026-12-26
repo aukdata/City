@@ -14,25 +14,25 @@ void registerGenerationSettingsTests(TestRunner& runner)
 			if (FileSystem::Extension(path) == U"json") { JSON::Load(path).save(directory + U"/" + FileSystem::FileName(path)); }
 		}
 		const auto defaults = GenerationSettings::load(source);
-		context.expect(defaults.terrain_detailOctaves > 0, U"External settings load all required typed fields");
+		context.expect(defaults.terrain_ridgeOctaves > 0, U"External settings load all required typed fields");
 		JSON terrain = JSON::Load(source + U"/terrain.json");
 		const auto verify = [&](const JSON& changed, bool valid, double expected = 0)
 		{
 			changed.save(directory + U"/terrain.json");
 			bool accepted = false; double height = 0;
-			try { const auto values = GenerationSettings::load(directory); height = values.terrain_firstRangeHeight; accepted = true; }
+			try { const auto values = GenerationSettings::load(directory); height = values.terrain_seaDepth; accepted = true; }
 			catch (const Error&) {}
 			context.expect(accepted == valid, U"Malformed/missing/unknown settings fail before generation");
 			if (valid) { context.expectNear(height, expected, 0, U"An asset edit changes the loaded value without recompilation"); }
 		};
-		JSON changed = terrain; changed[U"firstRangeHeight"] = 1234; verify(changed, true, 1234);
-		changed = terrain; changed[U"detailOctaves"] = 2.5; verify(changed, false);
-		changed = terrain; changed[U"detailFrequency"] = 0; verify(changed, false);
-		changed = terrain; changed[U"firstRangeHeight"] = U"high"; verify(changed, false);
+		JSON changed = terrain; changed[U"seaDepth"] = 1234; verify(changed, true, 1234);
+		changed = terrain; changed[U"ridgeOctaves"] = 2.5; verify(changed, false);
+		changed = terrain; changed[U"ridgeFrequency"] = 0; verify(changed, false);
+		changed = terrain; changed[U"seaDepth"] = U"high"; verify(changed, false);
 		changed = terrain; changed[U"unknownOption"] = 1; verify(changed, false);
-		changed = terrain; changed[U"centralLakeThreshold"] = .01; verify(changed, false);
+		changed = terrain; changed[U"alluvialMinimumGrade"] = .09; verify(changed, false);
 		JSON missing;
-		for (const auto item : terrain) { if (item.key != U"firstRangeHeight") { missing[item.key] = item.value; } }
+		for (const auto item : terrain) { if (item.key != U"seaDepth") { missing[item.key] = item.value; } }
 		verify(missing, false);
 		terrain.save(directory + U"/terrain.json");
 		const auto rejectCombination = [&](StringView file, StringView key, double value)

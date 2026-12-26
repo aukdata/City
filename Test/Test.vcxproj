@@ -125,6 +125,7 @@
     <ClCompile Include="BuildingShapeTests.cpp" />
     <ClCompile Include="CityLayoutTests.cpp" />
     <ClCompile Include="TownOutlineTests.cpp" />
+    <ClCompile Include="TerrainErosionTests.cpp" />
     <ClCompile Include="IntegrationRefactoringTests.cpp" />
     <ClCompile Include="CityHudTests.cpp" />
     <ClCompile Include="SharedTransportTests.cpp" />
@@ -199,6 +200,7 @@
     <ClCompile Include="..\src\render\VehicleRenderer.cpp" />
     <ClCompile Include="..\src\render\PedestrianRenderer.cpp" />
     <ClCompile Include="..\src\world\World.cpp" />
+    <ClCompile Include="..\src\world\TerrainErosion.cpp" />
     <ClCompile Include="..\src\gen\GenerationSettings.cpp" />
     <ClCompile Include="..\src\gen\RiverNetwork.cpp" />
     <ClCompile Include="..\src\zone\ZoneManager.cpp" />

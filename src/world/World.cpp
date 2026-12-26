@@ -2,6 +2,7 @@
 #include <fstream>
 #include "../gen/GenerationSettings.hpp"
 #include "World.hpp"
+#include "TerrainErosion.hpp"
 #include <cmath>
 #include "../sim/ParallelJobs.hpp"
 #include <queue>
@@ -122,11 +123,18 @@ float World::sampleHeight(float wx, float wz) const
 	return chunk->getHeight(wx, wz);
 }
 
+namespace
+{
+	/// @brief 0から width までを滑らかに 0 から 1 へ変える。
+	double transitionBetween(double distance, double width)
+	{
+		const double t = Clamp(distance / width, 0.0, 1.0);
+		return t * t * (3 - 2 * t);
+	}
+}
+
 void World::setGenerationParams(uint64 seed, float mapWidth, float mapDepth)
 {
-	const double kCentralMountainThreshold=GenerationSettings::get().terrain_centralMountainThreshold, kCentralLakeThreshold=GenerationSettings::get().terrain_centralLakeThreshold, kCentralBayThreshold=GenerationSettings::get().terrain_centralBayThreshold;
-	const double kFeatureInlandOffset=GenerationSettings::get().terrain_featureInlandOffset, kFeatureInlandSpread=GenerationSettings::get().terrain_featureInlandSpread, kFeatureLateralSpread=GenerationSettings::get().terrain_featureLateralSpread;
-	const double kRangeOffsetMin=GenerationSettings::get().terrain_rangeOffsetMin, kRangeOffsetSpread=GenerationSettings::get().terrain_rangeOffsetSpread, kRangeWidthMin=GenerationSettings::get().terrain_rangeWidthMin, kRangeWidthSpread=GenerationSettings::get().terrain_rangeWidthSpread;
 	// 地形生成で参照する乱数種とマップ寸法をまとめて差し替え、Perlin も同じ種で再初期化する。
 	m_seed     = seed;
 	m_mapWidth = mapWidth;
@@ -145,534 +153,81 @@ void World::setGenerationParams(uint64 seed, float mapWidth, float mapDepth)
 	};
 	const double angle = random() * Math::TwoPi;
 	m_landAxis = {Cos(angle), Sin(angle)};
-	m_bayCenter = (random() - .5) * Min(mapWidth, mapDepth) * GenerationSettings::get().terrain_bayLateralSpread;
 	m_terrainPhase = random() * Math::TwoPi;
-	const double central=random();
-	m_centralLandform=central<kCentralMountainThreshold ? CentralLandform::Mountain : (central<kCentralLakeThreshold ? CentralLandform::Lake
-		: (central<kCentralBayThreshold ? CentralLandform::Bay : CentralLandform::Plain));
-	m_featureCenter={kFeatureInlandOffset+random()*kFeatureInlandSpread,(random()-.5)*kFeatureLateralSpread};
-	m_rangeOffset=kRangeOffsetMin+random()*kRangeOffsetSpread;
-	m_rangeWidth=kRangeWidthMin+random()*kRangeWidthSpread;
-	m_flankSign=random()<.5 ? -1 : 1;
-	if (m_centralLandform==CentralLandform::Bay) { m_bayCenter=m_featureCenter.y*Min(mapWidth,mapDepth); }
-	if (GenerationSettings::get().terrain_transectLayout)
-	{
-		// 伊勢湾の奥へ木曽川が注ぐように、湾の奥を峡谷から平野へ出た本流の延長に置く。中央の湖や孤立した山は作らない。
-		m_centralLandform=CentralLandform::Plain;
-		m_bayCenter=transectGorgeAxis(0,Min(mapWidth,mapDepth));
-	}
+	// 伊勢湾の奥へ木曽川が注ぐように、湾の奥と内陸の盆地を同じ軸に並べる。
+	m_bayCenter = GenerationSettings::get().terrain_mainAxisOffset * Sin(m_terrainPhase) * Min(mapWidth, mapDepth);
 	buildMacroTerrain();
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// バイオームベース地形生成
-// ─────────────────────────────────────────────────────────────────────────────
-
-namespace
+double World::inlandDistance(Vec2 point) const
 {
-	/// @brief 地形帯の境界で高さと傾きが連続になる補間。
-	double transition(double distance, double width)
-	{
-		const double t = Clamp(distance / width, 0.0, 1.0);
-		return t * t * (3 - 2 * t);
-	}
-}
-
-double World::lakeInfluence(double inlandAxis, double alongAxis, double scale) const
-{
-	const double kShoreIrregularity=GenerationSettings::get().terrain_shoreIrregularity, kShoreNoiseScale=GenerationSettings::get().terrain_shoreNoiseScale, kShoreBlendWidth=GenerationSettings::get().terrain_shoreBlendWidth;
-	if (m_centralLandform!=CentralLandform::Lake) { return 0; }
-	const Vec2 kLakeRadius{GenerationSettings::get().terrain_lakeRadiusX,GenerationSettings::get().terrain_lakeRadiusZ};
-	const double x=(inlandAxis/scale-m_featureCenter.x)/kLakeRadius.x;
-	const double z=(alongAxis/scale-m_featureCenter.y)/kLakeRadius.y;
-	const double edge=1-std::sqrt(x*x+z*z)+kShoreIrregularity*m_perlin.noise2D(inlandAxis/(scale*kShoreNoiseScale),alongAxis/(scale*kShoreNoiseScale));
-	return transition(edge,kShoreBlendWidth);
-}
-
-void World::computeRawBiomeParams(float wx, float wz, float& outBase, float& outAmp) const
-{
-	// Horizontal dimensions below are fractions of the shorter map side; heights are metres.
-	const double kFullReliefMapSize=GenerationSettings::get().terrain_fullReliefMapSize;
-	const double kLargeWarpScale=GenerationSettings::get().terrain_largeWarpScale, kLargeWarpAmplitude=GenerationSettings::get().terrain_largeWarpAmplitude;
-	const double kSmallWarpScale=GenerationSettings::get().terrain_smallWarpScale, kSmallWarpAmplitude=GenerationSettings::get().terrain_smallWarpAmplitude, kSmallWarpNoiseOffset=GenerationSettings::get().terrain_smallWarpNoiseOffset;
-	const double kMainBayWidth=GenerationSettings::get().terrain_mainBayWidth, kSecondaryBayOffset=GenerationSettings::get().terrain_secondaryBayOffset, kSecondaryBayWidth=GenerationSettings::get().terrain_secondaryBayWidth, kSecondaryBayDepth=GenerationSettings::get().terrain_secondaryBayDepth;
-	const double kCapeScale=GenerationSettings::get().terrain_capeScale, kCapeAmplitude=GenerationSettings::get().terrain_capeAmplitude;
-	const double kInletScale=GenerationSettings::get().terrain_inletScale, kInletAmplitude=GenerationSettings::get().terrain_inletAmplitude, kInletNoiseOffset=GenerationSettings::get().terrain_inletNoiseOffset;
-	const double kShoreDetailScale=GenerationSettings::get().terrain_shoreDetailScale, kShoreDetailAmplitude=GenerationSettings::get().terrain_shoreDetailAmplitude, kShoreDetailNoiseOffset=GenerationSettings::get().terrain_shoreDetailNoiseOffset;
-	const double kSeaDepth=GenerationSettings::get().terrain_seaDepth, kSeaShelfWidth=GenerationSettings::get().terrain_seaShelfWidth, kCoastBlendWidth=GenerationSettings::get().terrain_coastBlendWidth;
-	const double kFirstRangeWander=GenerationSettings::get().terrain_firstRangeWander, kFirstRangeWavelength=GenerationSettings::get().terrain_firstRangeWavelength;
-	const double kSideRangeOffset=GenerationSettings::get().terrain_sideRangeOffset, kSideRangeWander=GenerationSettings::get().terrain_sideRangeWander, kSideRangeWavelength=GenerationSettings::get().terrain_sideRangeWavelength, kSideRangePhase=GenerationSettings::get().terrain_sideRangePhase;
-	const double kValleyOffset=GenerationSettings::get().terrain_valleyOffset, kValleyWander=GenerationSettings::get().terrain_valleyWander, kValleyWavelength=GenerationSettings::get().terrain_valleyWavelength, kValleyWidth=GenerationSettings::get().terrain_valleyWidth;
-	const double kPassOffset=GenerationSettings::get().terrain_passOffset, kPassWidth=GenerationSettings::get().terrain_passWidth, kValleyReduction=GenerationSettings::get().terrain_valleyReduction, kPassReduction=GenerationSettings::get().terrain_passReduction;
-	const double kRidgeFloor=GenerationSettings::get().terrain_ridgeFloor, kRidgeVariation=GenerationSettings::get().terrain_ridgeVariation, kRidgeNoiseScale=GenerationSettings::get().terrain_ridgeNoiseScale, kRidgeNoiseOffset=GenerationSettings::get().terrain_ridgeNoiseOffset;
-	const double kFirstRangeHeight=GenerationSettings::get().terrain_firstRangeHeight, kSideRangeHeight=GenerationSettings::get().terrain_sideRangeHeight, kSideRangeWidth=GenerationSettings::get().terrain_sideRangeWidth, kRangeOverlap=GenerationSettings::get().terrain_rangeOverlap;
-	const double kCentralMountainHeight=GenerationSettings::get().terrain_centralMountainHeight, kCentralMountainWidth=GenerationSettings::get().terrain_centralMountainWidth, kCentralMountainLength=GenerationSettings::get().terrain_centralMountainLength;
-	const double kBroadPlainScale=GenerationSettings::get().terrain_broadPlainScale, kLocalPlainScale=GenerationSettings::get().terrain_localPlainScale, kLocalPlainNoiseOffset=GenerationSettings::get().terrain_localPlainNoiseOffset;
-	const double kPlainFloor=GenerationSettings::get().terrain_plainFloor, kInlandGradient=GenerationSettings::get().terrain_inlandGradient, kLakeBed=GenerationSettings::get().terrain_lakeBed, kMountainDetail=GenerationSettings::get().terrain_mountainDetail;
-	const double scale=Min(m_mapWidth,m_mapDepth),reliefScale=Min(1.0,scale/kFullReliefMapSize);
-	const Vec2 p{wx-m_mapWidth*.5,wz-m_mapDepth*.5};
+	// 水平方向の長さは地図の短辺に対する比で決める。
+	const auto& settings=GenerationSettings::get();
+	const double scale=Min(m_mapWidth,m_mapDepth);
+	const Vec2 p=point-Vec2{m_mapWidth*.5,m_mapDepth*.5};
 	const double u=p.dot(m_landAxis),v=p.dot(Vec2{-m_landAxis.y,m_landAxis.x});
 	// Warp the coast in two dimensions so small valleys branch off the larger bays.
-	const double kCoastOffset=GenerationSettings::get().terrain_coastOffset, kUsualBayDepth=GenerationSettings::get().terrain_usualBayDepth, kCentralBayDepth=GenerationSettings::get().terrain_centralBayDepth;
-	const double shoreV=v+scale*kLargeWarpAmplitude*m_perlin.noise2D(u/(scale*kLargeWarpScale),v/(scale*kLargeWarpScale))
-		+scale*kSmallWarpAmplitude*m_perlin.noise2D(u/(scale*kSmallWarpScale)+kSmallWarpNoiseOffset,v/(scale*kSmallWarpScale));
-	const double bay=std::exp(-Square((shoreV-m_bayCenter)/(scale*kMainBayWidth)));
-	const double secondBay=std::exp(-Square((shoreV+scale*kSecondaryBayOffset)/(scale*kSecondaryBayWidth)));
-	const double bayDepth=GenerationSettings::get().terrain_transectLayout ? GenerationSettings::get().terrain_transectBayDepth
-		: m_centralLandform==CentralLandform::Bay ? kCentralBayDepth : kUsualBayDepth;
-	const double coast=scale*(kCoastOffset+bayDepth*bay+kSecondaryBayDepth*secondBay)
-		+scale*kCapeAmplitude*Sin(shoreV/(scale*kCapeScale)+m_terrainPhase)
-		+scale*kInletAmplitude*m_perlin.noise2D(shoreV/(scale*kInletScale),kInletNoiseOffset)
-		+scale*kShoreDetailAmplitude*m_perlin.noise2D(shoreV/(scale*kShoreDetailScale),kShoreDetailNoiseOffset);
-	const double inland=u-coast;
-	if (inland<0)
-	{
-		outBase=static_cast<float>(-kSeaDepth*reliefScale*(1-std::exp(inland/(scale*kSeaShelfWidth))));
-		outAmp=0; return;
-	}
-	if (GenerationSettings::get().terrain_transectLayout)
-	{
-		computeTransectParams((u-scale*kCoastOffset)/scale,v,inland,scale,reliefScale,wx,wz,outBase,outAmp);
-		return;
-	}
-	// The two mountain belts usually occupy the inland and lateral margins, with gaps rather than a border wall.
-	const double firstAxis=scale*(m_rangeOffset+kFirstRangeWander*Sin(v/(scale*kFirstRangeWavelength)+m_terrainPhase));
-	const double secondAxis=scale*(m_flankSign*kSideRangeOffset+kSideRangeWander*Sin(u/(scale*kSideRangeWavelength)+m_terrainPhase+kSideRangePhase));
-	const auto ridge=[](double across,double width)
-	{
-		const double distance=Abs(across)/width;
-		return distance<1 ? .5+.5*Cos(distance*Math::Pi) : 0;
-	};
-	const double valleyAxis=scale*kValleyOffset*Sin(m_terrainPhase)+scale*kValleyWander*Sin(u/(scale*kValleyWavelength)+m_terrainPhase);
-	const double valley=std::exp(-Square((v-valleyAxis)/(scale*kValleyWidth)));
-	const double pass=std::exp(-Square((u-scale*kPassOffset)/(scale*kPassWidth)));
-	const double variation=kRidgeFloor+kRidgeVariation*m_perlin.noise2D0_1(v/(scale*kRidgeNoiseScale),kRidgeNoiseOffset);
-	const double first=kFirstRangeHeight*ridge(u-firstAxis,scale*m_rangeWidth)*(1-kValleyReduction*valley)*variation;
-	const double second=kSideRangeHeight*ridge(v-secondAxis,scale*kSideRangeWidth)*(1-kPassReduction*pass)*variation;
-	double mountain=Max(first,second)+kRangeOverlap*Min(first,second);
-	if (m_centralLandform==CentralLandform::Mountain)
-	{
-		const double central=kCentralMountainHeight*std::exp(-Square((u/scale-m_featureCenter.x)/kCentralMountainWidth)-Square((v/scale-m_featureCenter.y)/kCentralMountainLength));
-		mountain=Max(mountain,central);
-	}
-	mountain*=reliefScale;
-	const double coastBlend=transition(inland,scale*kCoastBlendWidth);
-	// Long undulations and shorter terraces replace the near-planar inland ramp. Fine noise remains subdued.
-	const double kBroadPlainRelief=GenerationSettings::get().terrain_broadPlainRelief, kLocalPlainRelief=GenerationSettings::get().terrain_localPlainRelief, kPlainDetail=GenerationSettings::get().terrain_plainDetail;
-	const double broad=m_perlin.noise2D0_1(wx/(scale*kBroadPlainScale),wz/(scale*kBroadPlainScale));
-	const double local=m_perlin.noise2D0_1(wx/(scale*kLocalPlainScale)+kLocalPlainNoiseOffset,wz/(scale*kLocalPlainScale));
-	double plain=kPlainFloor+inland*kInlandGradient+reliefScale*(kBroadPlainRelief*broad+kLocalPlainRelief*local);
-	// 盆地の河岸段丘: 平らな段丘面と短い段丘崖を交互に作る。上田・松本平のように田が並ぶ平坦面を広く残す。
-	const auto& terrace=GenerationSettings::get();
-	if (terrace.terrain_terraceHeight>0 && terrace.terrain_terraceStrength>0)
-	{
-		const double level=plain/terrace.terrain_terraceHeight,tread=Math::Floor(level),fraction=level-tread;
-		const double riser=Clamp((fraction-(1-terrace.terrain_terraceRiser))/terrace.terrain_terraceRiser,0.0,1.0);
-		const double stepped=(tread+riser*riser*(3-2*riser))*terrace.terrain_terraceHeight;
-		plain=Math::Lerp(plain,stepped,terrace.terrain_terraceStrength*(1-transition(mountain,terrace.terrain_terraceMountainFade)));
-	}
-	const double lake=lakeInfluence(u,v,scale);
-	outBase=static_cast<float>(Math::Lerp((plain+mountain)*coastBlend,kLakeBed*reliefScale,lake));
-	outAmp=static_cast<float>((kPlainDetail+mountain*kMountainDetail)*coastBlend*(1-lake));
+	const double shoreV=v+scale*settings.terrain_largeWarpAmplitude*m_perlin.noise2D(u/(scale*settings.terrain_largeWarpScale),v/(scale*settings.terrain_largeWarpScale))
+		+scale*settings.terrain_smallWarpAmplitude*m_perlin.noise2D(u/(scale*settings.terrain_smallWarpScale)+settings.terrain_smallWarpNoiseOffset,v/(scale*settings.terrain_smallWarpScale));
+	const double bay=std::exp(-Square((shoreV-m_bayCenter)/(scale*settings.terrain_mainBayWidth)));
+	const double secondBay=std::exp(-Square((shoreV+scale*settings.terrain_secondaryBayOffset)/(scale*settings.terrain_secondaryBayWidth)));
+	const double coast=scale*(settings.terrain_coastOffset+settings.terrain_mainBayDepth*bay+settings.terrain_secondaryBayDepth*secondBay)
+		+scale*settings.terrain_capeAmplitude*Sin(shoreV/(scale*settings.terrain_capeScale)+m_terrainPhase)
+		+scale*settings.terrain_inletAmplitude*m_perlin.noise2D(shoreV/(scale*settings.terrain_inletScale),settings.terrain_inletNoiseOffset)
+		+scale*settings.terrain_shoreDetailAmplitude*m_perlin.noise2D(shoreV/(scale*settings.terrain_shoreDetailScale),settings.terrain_shoreDetailNoiseOffset);
+	return u-coast;
 }
 
-double World::transectGorgeAxis(double transect, double scale) const
+double World::seabedHeight(double inland) const
 {
-	return scale*(.05*Sin(m_terrainPhase)+.035*Sin(transect*9+m_terrainPhase)+.015*Sin(transect*23+2*m_terrainPhase));
+	const auto& settings=GenerationSettings::get();
+	const double scale=Min(m_mapWidth,m_mapDepth),relief=Min(1.0,scale/settings.terrain_fullReliefMapSize);
+	return -settings.terrain_seaDepth*relief*(1-std::exp(inland/(scale*settings.terrain_seaShelfWidth)));
 }
 
-void World::computeTransectParams(double transect, double lateral, double inland, double scale, double reliefScale, float wx, float wz, float& outBase, float& outAmp) const
-{
-	const auto& c=GenerationSettings::get();
-	// 山すその線は数 km の波長で出入りさせ、平野と山地の境を直線にしない。
-	const double f=transect+c.terrain_transectFrontWander*(m_perlin.octave2D(wx/(scale*.09)+211.0,wz/(scale*.09)-173.0,3,.5));
-	// 山並みの高さの揺らぎ。尾根ごとに 0.6〜1.4 倍。
-	const auto swell=[&](double size,double offset) { return .6+.8*m_perlin.noise2D0_1(wx/(scale*size)+offset,wz/(scale*size)-offset); };
-	const double hills=c.terrain_transectHillHeight*transition(f-c.terrain_transectHillStart,c.terrain_transectMountainStart+.04-c.terrain_transectHillStart)*swell(.05,31);
-	const double highlands=c.terrain_transectMountainHeight*transition(f-c.terrain_transectMountainStart,.12)*swell(.08,57);
-	const double alps=c.terrain_transectAlpsHeight*transition(f-c.terrain_transectAlpsStart,.14)*swell(.06,83);
-	// 平野の両脇（鈴鹿山脈・三河高原にあたる）は海の近くまで山が迫る。
-	const double side=Abs(lateral)/scale;
-	const double flank=c.terrain_transectFlankHeight*transition(side-.3,.16)*transition(f-.04,.14)*swell(.05,109);
-	double mountain=Max(Max(hills,highlands)+alps,flank);
-	// 盆地から平野へ山地を抜ける本流の谷（飛騨川・木曽川の峡谷にあたる）。谷底は盆地から峡谷の出口へ一様に下り、谷壁は V 字に立ち上がる。
-	const double basin=c.terrain_transectBasinPosition, exit=c.terrain_transectPlainEnd-.03;
-	const double gorgeFloor=f<basin ? c.terrain_transectGorgeExit+(c.terrain_transectBasinFloor-c.terrain_transectGorgeExit)*Clamp((f-exit)/(basin-exit),0.0,1.0)
-		: c.terrain_transectBasinFloor+(f-basin)*scale*.03;
-	const double across=Abs(lateral-transectGorgeAxis(f,scale));
-	const double gorge=gorgeFloor+Max(0.0,across-c.terrain_transectGorgeWidth*scale*.5)*c.terrain_transectGorgeSlope;
-	const double gorgeWeight=transition(f-(exit-.04),.04);
-	mountain=Math::Lerp(mountain,Min(mountain,gorge),gorgeWeight);
-	// 細部の起伏は谷底からの高さで決める。標高が高くても盆地や谷底そのものは平らに保つ。
-	double floor=gorgeFloor*gorgeWeight*(1-transition(across-c.terrain_transectGorgeWidth*scale*.5,scale*.03));
-	// 山奥の盆地（高山盆地にあたる）。本流の谷の上に、平らな底と緩い縁を持つ楕円の盆地を置く。
-	const double radius=c.terrain_transectBasinRadius*scale;
-	const double du=(f-basin)*scale/(radius*1.3), dv=(lateral-transectGorgeAxis(basin,scale))/radius;
-	const double r=std::sqrt(du*du+dv*dv);
-	const double basinHeight=c.terrain_transectBasinFloor+25*r*r;
-	const double basinWeight=1-transition(r-.7,.55);
-	mountain=Math::Lerp(mountain,Min(mountain,basinHeight),basinWeight);
-	floor=Min(mountain,Math::Lerp(floor,basinHeight,basinWeight));
-	mountain*=reliefScale; floor*=reliefScale;
-	// 平野: 海沿いは海抜 0〜3m の三角州、内陸へ扇状地として上がる。段丘は三角州では作らない。
-	const double delta=c.terrain_transectDeltaEnd, plainEnd=c.terrain_transectPlainEnd;
-	const double broad=m_perlin.noise2D0_1(wx/(scale*c.terrain_broadPlainScale),wz/(scale*c.terrain_broadPlainScale));
-	const double upland=transition(f-delta,plainEnd-delta);
-	double plain=f<delta ? .6+2.0*Max(0.0,f)/Max(.001,delta) : 2.6+45*Clamp((f-delta)/Max(.001,plainEnd-delta),0.0,1.0)+(f>plainEnd ? (f-plainEnd)*scale*.002 : 0);
-	const double local=m_perlin.noise2D0_1(wx/(scale*c.terrain_localPlainScale)+c.terrain_localPlainNoiseOffset,wz/(scale*c.terrain_localPlainScale));
-	plain+=reliefScale*(c.terrain_broadPlainRelief*broad+c.terrain_localPlainRelief*local)*upland;
-	if (c.terrain_terraceHeight>0 && c.terrain_terraceStrength>0)
-	{
-		const double level=plain/c.terrain_terraceHeight,tread=Math::Floor(level),fraction=level-tread;
-		const double riser=Clamp((fraction-(1-c.terrain_terraceRiser))/c.terrain_terraceRiser,0.0,1.0);
-		const double stepped=(tread+riser*riser*(3-2*riser))*c.terrain_terraceHeight;
-		plain=Math::Lerp(plain,stepped,c.terrain_terraceStrength*upland*(1-transition(mountain,c.terrain_terraceMountainFade)));
-	}
-	const double coastBlend=transition(inland,scale*c.terrain_coastBlendWidth);
-	outBase=static_cast<float>((plain+mountain)*coastBlend);
-	outAmp=static_cast<float>((c.terrain_plainDetail*(.1+.9*upland)+(mountain-floor)*c.terrain_mountainDetail)*coastBlend);
-}
-
-/// @brief 重い海岸・山脈ノイズは共有格子に一度だけ評価し、16m地表と地図は補間で参照する。
+/// @brief 重い地形計算は共有格子に一度だけ行い、16m地表と地図は補間で参照する。
 void World::buildMacroTerrain()
 {
-	const auto& config = GenerationSettings::get();
-	const int columns = Max(2, static_cast<int>(Ceil(m_mapWidth / config.terrain_macroSampleStep)));
-	const int rows = Max(2, static_cast<int>(Ceil(m_mapDepth / config.terrain_macroSampleStep)));
+	const auto& settings = GenerationSettings::get();
+	const int columns = Max(2, static_cast<int>(Ceil(m_mapWidth / settings.terrain_macroSampleStep)));
+	const int rows = Max(2, static_cast<int>(Ceil(m_mapDepth / settings.terrain_macroSampleStep)));
 	m_macroStepX = m_mapWidth / columns;
 	m_macroStepZ = m_mapDepth / rows;
+	const TerrainErosion::Region region{ m_seed, m_mapWidth, m_mapDepth, m_landAxis, m_bayCenter, [this](Vec2 point) { return inlandDistance(point); } };
+	const auto evolved = TerrainErosion::evolve(region, Size{ columns + 1, rows + 1 });
+	m_terrainEvolution = { evolved->uplifted, evolved->eroded, evolved->deposited, evolved->upliftMetres, evolved->erosionMetres, evolved->depositionMetres };
 	m_macroTerrain = Grid<Float2>(columns + 1, rows + 1);
-	Grid<float> noise(columns + 1, rows + 1);
-	const double relief = Min(1.0, Min(m_mapWidth, m_mapDepth) / config.terrain_fullReliefMapSize);
-	const double hillHeight = config.terrain_interiorHillHeight * relief;
-	const double scale = Min(m_mapWidth, m_mapDepth) * config.terrain_interiorHillScale;
-	const unsigned concurrency = Min(8u, Max(1u, std::thread::hardware_concurrency()));
 	ParallelJobs::run(rows + 1, [&](int z)
 	{
 		for (int x = 0; x <= columns; ++x)
 		{
-			float base, amplitude;
-			const float wx = static_cast<float>(x * m_macroStepX), wz = static_cast<float>(z * m_macroStepZ);
-			computeRawBiomeParams(wx, wz, base, amplitude);
-			m_macroTerrain[{x, z}] = {base, amplitude};
-			noise[{x, z}] = static_cast<float>(m_perlin.noise2D0_1(wx / scale + 171.0, wz / scale + 513.0));
-		}
-	}, concurrency);
-	// 断面配置では平野の広さを断面が決める。ランダムな内部丘陵で濃尾平野のような平野を埋めない。
-	if (config.terrain_transectLayout)
-	{
-		carveMacroValleys();
-		evolveMacroTerrain();
-		const double side = Min(m_mapWidth, m_mapDepth);
-		const Vec2 basin = Vec2{m_mapWidth * .5, m_mapDepth * .5} + m_landAxis * (side * (config.terrain_coastOffset + config.terrain_transectBasinPosition))
-			+ Vec2{-m_landAxis.y, m_landAxis.x} * transectGorgeAxis(config.terrain_transectBasinPosition, side);
-		float basinBase, basinAmplitude;
-		computeBiomeParams(static_cast<float>(basin.x), static_cast<float>(basin.y), basinBase, basinAmplitude);
-		DBG_LOG(U"[TerrainTransect] axis=({:.2f},{:.2f}) basin=({:.0f},{:.0f}) height={:.0f}"_fmt(m_landAxis.x, m_landAxis.y, basin.x, basin.y, basinBase));
-		return;
-	}
-	// 平野になる格子の「丘陵へ変わる閾値」を順位付けする。一律の環状山地は作らない。
-	Array<double> thresholds;
-	for (int z = 0; z < rows; ++z)
-	{
-		for (int x = 0; x < columns; ++x)
-		{
-			const auto value = m_macroTerrain[{x, z}];
-			if (value.x < 0 || value.x > config.terrain_mountainBiomeHeight || value.y > config.terrain_hillBiomeRelief)
-			{
-				continue;
-			}
-			const double coastalFade = Clamp(value.x / 20.0, 0.0, 1.0);
-			const double required = (config.terrain_hillBiomeRelief + .01 - value.y) / config.terrain_mountainDetail;
-			thresholds << noise[{x, z}] - Sqrt(required / Max(.001, hillHeight * coastalFade));
-		}
-	}
-	double threshold = config.terrain_interiorHillThreshold;
-	// 補間境界の誤差を含めても半分を超えないよう、面積に2ポイントの余裕を持たせる。
-	const size_t allowed = static_cast<size_t>(columns * rows * (config.terrain_maximumPlainFraction - .02));
-	if (thresholds.size() > allowed)
-	{
-		thresholds.sort();
-		threshold = Min(threshold, thresholds[allowed]);
-	}
-	for (int z = 0; z <= rows; ++z)
-	{
-		for (int x = 0; x <= columns; ++x)
-		{
+			const double inland = inlandDistance(Vec2{ x * m_macroStepX, z * m_macroStepZ });
 			auto& value = m_macroTerrain[{x, z}];
-			if (value.x <= 0)
-			{
-				continue;
-			}
-			const double hill =
-				Square(Max(0.0, noise[{x, z}] - threshold)) * hillHeight * Clamp(value.x / 20.0, 0.0, 1.0);
-			value.x += static_cast<float>(hill);
-			value.y += static_cast<float>(hill * config.terrain_mountainDetail);
+			if (inland <= 0) { value = Float2{ Min(-.05, seabedHeight(inland)), 0 }; continue; }
+			// 海底の傾きとそろえた浜を作り、海岸線が格子の角に沿わないようにする。
+			const double height = Clamp(static_cast<double>(evolved->height[z][x]), Min(settings.terrain_beachHeight, inland * .06), Max(.05, inland * settings.terrain_talusSlope));
+			value = Float2{ height, evolved->relief[z][x] * transitionBetween(inland, 250.0) };
 		}
-	}
-	carveMacroValleys();
-	evolveMacroTerrain();
-}
-
-void World::carveMacroValleys()
-{
-	const auto& config = GenerationSettings::get();
-	if (config.terrain_valleyErosionIterations <= 0 || config.terrain_valleyErosionRate <= 0) { return; }
-	const Stopwatch timer{ StartImmediately::Yes };
-	const int columns = static_cast<int>(m_macroTerrain.width()), rows = static_cast<int>(m_macroTerrain.height());
-	const int factor = Max(1, static_cast<int>(Round(config.terrain_valleyErosionCell / Min(m_macroStepX, m_macroStepZ))));
-	const int width = (columns - 1 + factor - 1) / factor + 1, depth = (rows - 1 + factor - 1) / factor + 1, count = width * depth;
-	const auto macroAt = [&](int x, int z) { return m_macroTerrain[{ Min(x * factor, columns - 1), Min(z * factor, rows - 1) }]; };
-	Array<double> initial(count), height(count), filled(count), relief(count), routingNoise(count);
-	Array<bool> outlet(count, false);
-	bool anyOutlet = false;
-	for (int id = 0; id < count; ++id)
+	});
+	// 地図の端につながる水面だけを海とみなす。
+	m_macroOcean = Grid<uint8>(columns + 1, rows + 1, 0);
+	Array<Point> pending;
+	const auto visit = [&](Point cell)
 	{
-		// 細部の起伏も含めて流路を決め、一様な斜面に平行な直線の谷が並ばないようにする。
-		const int x = Min(id % width * factor, columns - 1), z = Min(id / width * factor, rows - 1);
-		// 侵食の間だけ数 km 波長の起伏を足して流路を曲げ、支流が合流する樹枝状の谷にする。最後に差分を取るので地形には残らない。
-		const double wx = x * m_macroStepX, wz = z * m_macroStepZ, scale = config.terrain_valleyRoutingScale;
-		// 平野には起伏を足さない（足した高まりを削った分が平野の窪みとして残るため）。
-		const double hilly = relief[id] = Clamp((macroAt(id % width, id / width).y - config.terrain_hillBiomeRelief) / Max(1.0, config.terrain_ruggedRelief - config.terrain_hillBiomeRelief), 0.0, 1.0);
-		const double routing = (m_perlin.octave2D0_1(wx / scale + 913.0, wz / scale - 277.0, 3, .5) - .5) * 2 * config.terrain_valleyRoutingNoise * hilly;
-		routingNoise[id] = routing;
-		initial[id] = height[id] = computeBaseHeight(static_cast<float>(wx), static_cast<float>(wz)) + routing;
-		outlet[id] = macroAt(id % width, id / width).x <= 0;
-		anyOutlet |= outlet[id];
-	}
-	// 海や湖のない地図だけ、地図端を流出口にする。山の谷は盆地や海へ向かって刻まれる。
-	if (!anyOutlet)
+		if (!m_macroOcean.inBounds(cell) || m_macroOcean[cell] || m_macroTerrain[cell].x > 0) { return; }
+		m_macroOcean[cell] = 1; pending << cell;
+	};
+	for (int x = 0; x <= columns; ++x) { visit({ x, 0 }); visit({ x, rows }); }
+	for (int z = 0; z <= rows; ++z) { visit({ 0, z }); visit({ columns, z }); }
+	for (size_t index = 0; index < pending.size(); ++index)
 	{
-		for (int id = 0; id < count; ++id) { const int x = id % width, z = id / width; outlet[id] = x == 0 || z == 0 || x == width - 1 || z == depth - 1; }
-	}
-	const double stepX = m_macroStepX * factor, stepZ = m_macroStepZ * factor;
-	Array<int> receiver(count, -1), area(count), order;
-	Array<double> run(count, 1);
-	order.reserve(count);
-	using Entry = std::pair<double, int>;
-	for (int iteration = 0; iteration < config.terrain_valleyErosionIterations; ++iteration)
-	{
-		// 窪地を埋めた面で流向を決め、下流から順に並べる（Priority-Flood）。
-		std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> pending;
-		Array<bool> visited(count, false);
-		order.clear();
-		for (int id = 0; id < count; ++id)
-		{
-			receiver[id] = -1;
-			if (outlet[id]) { visited[id] = true; filled[id] = height[id]; pending.emplace(filled[id], id); }
-		}
-		while (!pending.empty())
-		{
-			const auto [level, id] = pending.top(); pending.pop();
-			order << id;
-			const int x = id % width, z = id / width;
-			for (int dz = -1; dz <= 1; ++dz) for (int dx = -1; dx <= 1; ++dx)
-			{
-				const int nx = x + dx, nz = z + dz;
-				if ((dx == 0 && dz == 0) || nx < 0 || nx >= width || nz < 0 || nz >= depth) { continue; }
-				const int next = nz * width + nx;
-				if (visited[next]) { continue; }
-				visited[next] = true;
-				filled[next] = Max(height[next], level + .001);
-				pending.emplace(filled[next], next);
-			}
-		}
-		for (const int id : order)
-		{
-			if (outlet[id]) { continue; }
-			height[id] = filled[id];
-			double steepest = -Math::Inf;
-			const int x = id % width, z = id / width;
-			for (int dz = -1; dz <= 1; ++dz) for (int dx = -1; dx <= 1; ++dx)
-			{
-				const int nx = x + dx, nz = z + dz;
-				if ((dx == 0 && dz == 0) || nx < 0 || nx >= width || nz < 0 || nz >= depth) { continue; }
-				const int next = nz * width + nx;
-				const double distance = std::sqrt(Square(dx * stepX) + Square(dz * stepZ));
-				const double grade = (filled[id] - filled[next]) / distance;
-				if (grade > steepest && filled[next] < filled[id]) { steepest = grade; receiver[id] = next; run[id] = distance / Min(stepX, stepZ); }
-			}
-		}
-		for (int id = 0; id < count; ++id) { area[id] = 1; }
-		for (auto it = order.rbegin(); it != order.rend(); ++it) { if (receiver[*it] >= 0) { area[receiver[*it]] += area[*it]; } }
-		// 流域面積の大きい川ほど下流の高さへ近づく陰解法（Braun & Willett 2013, n=1）。
-		for (const int id : order)
-		{
-			const int next = receiver[id];
-			if (next < 0) { continue; }
-			// 集水面積の小さい斜面は河川侵食せず、谷壁の安息角だけで形を決める。平野と低い丘陵は刻まない。
-			if (area[id] < config.terrain_valleyChannelArea || relief[id] <= 0) { continue; }
-			const double erosion = relief[id] * config.terrain_valleyErosionRate * std::pow(static_cast<double>(area[id]), config.terrain_valleyErosionExponent) / run[id];
-			height[id] = (height[id] + erosion * height[next]) / (1 + erosion);
-		}
-		// 谷へ向かう斜面は安息角を超えないよう削り、V 字の谷壁にする。
-		for (const int id : order)
-		{
-			if (outlet[id]) { continue; }
-			const int x = id % width, z = id / width;
-			for (int dz = -1; dz <= 1; ++dz) for (int dx = -1; dx <= 1; ++dx)
-			{
-				const int nx = x + dx, nz = z + dz;
-				if ((dx == 0 && dz == 0) || nx < 0 || nx >= width || nz < 0 || nz >= depth) { continue; }
-				const int next = nz * width + nx;
-				if (outlet[next]) { continue; }
-				height[id] = Min(height[id], height[next] + config.terrain_valleyMaximumSlope * std::sqrt(Square(dx * stepX) + Square(dz * stepZ)));
-			}
-		}
-	}
-	// 流路を曲げた起伏を除いた面は、谷底が起伏の分だけ上下する。窪みを埋めて谷底を下流へ一様に下げ（谷底平野）、
-	// 川が上流の窪みの高さに縛られて下流で谷底より深い溝を掘らないようにする。
-	{
-		std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> pending;
-		Array<bool> visited(count, false);
-		for (int id = 0; id < count; ++id)
-		{
-			height[id] -= routingNoise[id];
-			if (outlet[id]) { visited[id] = true; pending.emplace(height[id], id); }
-		}
-		while (!pending.empty())
-		{
-			const auto [level, id] = pending.top(); pending.pop();
-			const int x = id % width, z = id / width;
-			for (int dz = -1; dz <= 1; ++dz) for (int dx = -1; dx <= 1; ++dx)
-			{
-				const int nx = x + dx, nz = z + dz;
-				if ((dx == 0 && dz == 0) || nx < 0 || nx >= width || nz < 0 || nz >= depth) { continue; }
-				const int next = nz * width + nx;
-				if (visited[next]) { continue; }
-				visited[next] = true;
-				height[next] = Max(height[next], level + config.terrain_valleyFloorGrade * std::sqrt(Square(dx * stepX) + Square(dz * stepZ)));
-				pending.emplace(height[next], next);
-			}
-		}
-	}
-	// 刻んだ深さを広域格子へ補間して戻す。谷底では細部の起伏を抑え、刻んだ谷を細部のノイズで塞がない。
-	Array<double> incision(count);
-	for (int id = 0; id < count; ++id) { incision[id] = outlet[id] ? 0.0 : initial[id] - routingNoise[id] - height[id]; }
-	double deepest = 0, carvedArea = 0;
-	for (int z = 0; z < rows; ++z)
-	{
-		for (int x = 0; x < columns; ++x)
-		{
-			auto& value = m_macroTerrain[{ x, z }];
-			if (value.x <= 0) { continue; }
-			const int cx = Min(x / factor, width - 2), cz = Min(z / factor, depth - 2);
-			const double u = Clamp(static_cast<double>(x) / factor - cx, 0.0, 1.0), v = Clamp(static_cast<double>(z) / factor - cz, 0.0, 1.0);
-			const double cut = Math::Lerp(Math::Lerp(incision[cz * width + cx], incision[cz * width + cx + 1], u),
-				Math::Lerp(incision[(cz + 1) * width + cx], incision[(cz + 1) * width + cx + 1], u), v);
-			if (cut <= 0) { continue; }
-			value.x = static_cast<float>(Max(.5, value.x - cut));
-			const double t = Clamp(cut / config.terrain_valleyDetailDepth, 0.0, 1.0);
-			value.y *= static_cast<float>(1 - config.terrain_valleyDetailDamping * t * t * (3 - 2 * t));
-			deepest = Max(deepest, cut);
-			carvedArea += cut > 20;
-		}
-	}
-	DBG_LOG(U"[TerrainValleys] cell={:.0f} iterations={} deepest={:.0f} carvedKm2={:.1f} ms={:.0f}"_fmt(
-		stepX, config.terrain_valleyErosionIterations, deepest, carvedArea * m_macroStepX * m_macroStepZ / 1e6, timer.msF()));
-}
-
-/// @brief Route rainfall to the sea, incise steep channels and lay transported sediment on lower gradients.
-void World::evolveMacroTerrain()
-{
-	const int columns=static_cast<int>(m_macroTerrain.width());
-	const int rows=static_cast<int>(m_macroTerrain.height());
-	const int count=columns*rows;
-	const auto& config=GenerationSettings::get();
-	m_terrainEvolution={};
-	Array<double> ground(count),filled(count),sediment(count,0),change(count,0);
-	Array<int> parent(count,-1),flow(count,1),order,coast;
-	Array<bool> ocean(count,false),visited(count,false);
-	for (int id=0; id<count; ++id)
-	{
-		const int x=id%columns,z=id/columns;
-		ground[id]=m_macroTerrain[{x,z}].x;
-		if ((x==0 || z==0 || x==columns-1 || z==rows-1) && ground[id]<=0)
-		{ ocean[id]=true; coast << id; }
-	}
-	for (size_t index=0; index<coast.size(); ++index)
-	{
-		const int id=coast[index],x=id%columns,z=id/columns;
-		for (const Point offset : {Point{-1,0},Point{1,0},Point{0,-1},Point{0,1}})
-		{
-			const int nx=x+offset.x,nz=z+offset.y;
-			if (nx<0 || nx>=columns || nz<0 || nz>=rows) { continue; }
-			const int next=nz*columns+nx;
-			if (!ocean[next] && ground[next]<=0) { ocean[next]=true; coast << next; }
-		}
-	}
-	m_macroOcean=Grid<uint8>(columns,rows,0);
-	for (int id=0; id<count; ++id) { m_macroOcean[{id%columns,id/columns}]=ocean[id] ? 1 : 0; }
-	using Entry=std::pair<double,int>;
-	std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> pending;
-	for (int id=0; id<count; ++id)
-	{
-		const int x=id%columns,z=id/columns;
-		const bool boundary=x==0 || z==0 || x==columns-1 || z==rows-1;
-		if (ocean[id] || (coast.isEmpty() && boundary))
-		{ visited[id]=true; filled[id]=Max(0.0,ground[id]); pending.emplace(filled[id],id); }
-	}
-	order.reserve(count);
-	const double spacing=Min(m_macroStepX,m_macroStepZ);
-	while (!pending.empty())
-	{
-		const auto [level,id]=pending.top(); pending.pop();
-		order << id;
-		const int x=id%columns,z=id/columns;
-		for (int dz=-1; dz<=1; ++dz) for (int dx=-1; dx<=1; ++dx)
-		{
-			const int nx=x+dx,nz=z+dz;
-			if ((dx==0 && dz==0) || nx<0 || nx>=columns || nz<0 || nz>=rows) { continue; }
-			const int next=nz*columns+nx;
-			if (visited[next]) { continue; }
-			visited[next]=true; parent[next]=id;
-			filled[next]=Max(ground[next],level+spacing*.0001);
-			pending.emplace(filled[next],next);
-		}
-	}
-	for (auto it=order.rbegin(); it!=order.rend(); ++it)
-	{
-		const int id=*it,next=parent[id];
-		if (next<0 || ocean[id]) { continue; }
-		flow[next]+=flow[id];
-		const int dx=id%columns-next%columns,dz=id/columns-next/columns;
-		const double run=std::sqrt(Square(dx*m_macroStepX)+Square(dz*m_macroStepZ));
-		const double grade=Max(.0001,(filled[id]-filled[next])/run);
-		const double capacity=1.3*std::sqrt(static_cast<double>(flow[id]))*std::sqrt(grade);
-		const double eroded=Min(6.0,Max(0.0,capacity-sediment[id])*config.terrain_erosionRate);
-		const double deposited=Min(3.0,Max(0.0,sediment[id]-capacity)*config.terrain_depositionRate);
-		sediment[next]+=sediment[id]+eroded-deposited;
-		const double uplifted=Min(3.0,Max(0.0,ground[id])*config.terrain_upliftRate);
-		change[id]=uplifted-eroded+deposited;
-		m_terrainEvolution.uplifted+=uplifted>.01;
-		m_terrainEvolution.eroded+=eroded>.01;
-		m_terrainEvolution.deposited+=deposited>.01;
-		m_terrainEvolution.upliftMetres+=uplifted;
-		m_terrainEvolution.erosionMetres+=eroded;
-		m_terrainEvolution.depositionMetres+=deposited;
-	}
-	for (int z=0; z<rows; ++z) for (int x=0; x<columns; ++x)
-	{
-		const int id=z*columns+x;
-		if (ground[id]<=0) { continue; }
-		double reshaping=change[id]*.5;
-		for (const Point offset : {Point{-1,0},Point{1,0},Point{0,-1},Point{0,1}})
-		{
-			const int nx=x+offset.x,nz=z+offset.y;
-			if (nx>=0 && nx<columns && nz>=0 && nz<rows) { reshaping+=change[nz*columns+nx]*.125; }
-		}
-		m_macroTerrain[{x,z}].x+=static_cast<float>(reshaping);
+		for (const Point offset : { Point{ -1, 0 }, Point{ 1, 0 }, Point{ 0, -1 }, Point{ 0, 1 } }) { visit(pending[index] + offset); }
 	}
 }
 
 void World::computeBiomeParams(float wx, float wz, float& outBase, float& outAmp) const
 {
-	if (m_macroTerrain.isEmpty() || wx < 0 || wz < 0 || wx > m_mapWidth || wz > m_mapDepth)
-	{
-		computeRawBiomeParams(wx, wz, outBase, outAmp);
-		return;
-	}
-	const double x = wx / m_macroStepX, z = wz / m_macroStepZ;
+	const double x = Clamp(wx / m_macroStepX, 0.0, m_macroTerrain.width() - 1.0), z = Clamp(wz / m_macroStepZ, 0.0, m_macroTerrain.height() - 1.0);
 	const int col = Min(static_cast<int>(m_macroTerrain.width()) - 2, static_cast<int>(x));
 	const int row = Min(static_cast<int>(m_macroTerrain.height()) - 2, static_cast<int>(z));
 	const auto a = m_macroTerrain[{col, row}], b = m_macroTerrain[{col + 1, row}];
@@ -683,53 +238,52 @@ void World::computeBiomeParams(float wx, float wz, float& outBase, float& outAmp
 
 BiomeType World::getBiome(float wx, float wz) const
 {
-	float base, amplitude; computeBiomeParams(wx, wz, base, amplitude);
+	const auto& settings = GenerationSettings::get();
+	float base, relief; computeBiomeParams(wx, wz, base, relief);
 	if (base < 0)
 	{
-		if (!m_macroOcean.isEmpty() && wx>=0 && wz>=0 && wx<=m_mapWidth && wz<=m_mapDepth)
+		const int x=Clamp(static_cast<int>(Round(wx/m_macroStepX)),0,static_cast<int>(m_macroOcean.width())-1);
+		const int z=Clamp(static_cast<int>(Round(wz/m_macroStepZ)),0,static_cast<int>(m_macroOcean.height())-1);
+		// 水際の格子は陸側へ丸められることがあるので、隣の格子も見る。
+		for (int dz=-1; dz<=1; ++dz) for (int dx=-1; dx<=1; ++dx)
 		{
-			const int x=Clamp(static_cast<int>(Round(wx/m_macroStepX)),0,static_cast<int>(m_macroOcean.width())-1);
-			const int z=Clamp(static_cast<int>(Round(wz/m_macroStepZ)),0,static_cast<int>(m_macroOcean.height())-1);
-			return m_macroOcean[{x,z}] ? BiomeType::Ocean : BiomeType::Lake;
+			const Point cell{x+dx,z+dz};
+			if (m_macroOcean.inBounds(cell) && m_macroOcean[cell]) { return BiomeType::Ocean; }
 		}
-		const Vec2 point{wx-m_mapWidth*.5,wz-m_mapDepth*.5};
-		return lakeInfluence(point.dot(m_landAxis),point.dot(Vec2{-m_landAxis.y,m_landAxis.x}),Min(m_mapWidth,m_mapDepth))>0
-			? BiomeType::Lake : BiomeType::Ocean;
+		return BiomeType::Lake;
 	}
-	if (base > GenerationSettings::get().terrain_mountainRangeBiomeHeight) { return BiomeType::MountainRange; }
-	if (base > GenerationSettings::get().terrain_mountainBiomeHeight) { return BiomeType::Mountain; }
-	if (amplitude > GenerationSettings::get().terrain_foothillBiomeRelief) { return BiomeType::Foothill; }
-	if (amplitude > GenerationSettings::get().terrain_hillBiomeRelief) { return base < GenerationSettings::get().terrain_coastalHillHeight ? BiomeType::CoastalHill : BiomeType::Hill; }
-	if (base < GenerationSettings::get().terrain_coastalPlainHeight) { return BiomeType::CoastalPlain; }
+	if (base > settings.terrain_mountainRangeBiomeHeight) { return BiomeType::MountainRange; }
+	if (base > settings.terrain_mountainBiomeHeight) { return BiomeType::Mountain; }
+	if (relief > settings.terrain_foothillBiomeRelief) { return BiomeType::Foothill; }
+	if (relief > settings.terrain_hillBiomeRelief) { return base < settings.terrain_coastalHillHeight ? BiomeType::CoastalHill : BiomeType::Hill; }
+	if (base < settings.terrain_coastalPlainHeight) { return BiomeType::CoastalPlain; }
 	return BiomeType::Basin;
 }
 
 float World::computeBaseHeight(float wx, float wz) const
 {
-	float base, amplitude; computeBiomeParams(wx, wz, base, amplitude);
+	float base, relief; computeBiomeParams(wx, wz, base, relief);
 	if (base < 0) { return base; }
-	const auto& config = GenerationSettings::get();
-	double detail = m_perlin.octave2D0_1(wx * config.terrain_detailFrequency, wz * config.terrain_detailFrequency, config.terrain_detailOctaves, config.terrain_detailPersistence) - .5;
-	// 山地は尾根が鋭く谷が V 字に刻まれた日本の山容にする。前の層の値で次の層を重み付けし、尾根筋に細部を集める。
-	const double rugged = Clamp((amplitude - config.terrain_foothillBiomeRelief) / Max(1.0, config.terrain_ruggedRelief - config.terrain_foothillBiomeRelief), 0.0, 1.0);
-	if (rugged > 0 && config.terrain_ridgeBlend > 0)
+	const auto& settings = GenerationSettings::get();
+	// 平野にはゆるい微地形だけを足し、水際では消す。
+	const double plain = (m_perlin.octave2D0_1(wx * settings.terrain_plainFrequency, wz * settings.terrain_plainFrequency, 3, .5) - .5)
+		* settings.terrain_plainDetail * Clamp((base - 1.0) / 8.0, 0.0, 1.0);
+	// 侵食の計算より細かい沢と小尾根。周囲の高低差に応じて足し、谷底は平らに残す。
+	const double rugged = transitionBetween(relief - settings.terrain_hillBiomeRelief, settings.terrain_ruggedRelief - settings.terrain_hillBiomeRelief);
+	double fine = 0;
+	if (rugged > 0)
 	{
-		double ridged = 0, weight = 1, amplitudeSum = 0, gain = 1, frequency = config.terrain_ridgeFrequency;
-		for (int octave = 0; octave < config.terrain_ridgeOctaves; ++octave)
+		double weight = 1, total = 0, gain = 1, frequency = settings.terrain_ridgeFrequency;
+		for (int octave = 0; octave < settings.terrain_ridgeOctaves; ++octave)
 		{
 			const double signal = Square(1 - Abs(m_perlin.noise2D(wx * frequency + 37.0 * octave, wz * frequency - 91.0 * octave))) * weight;
-			ridged += signal * gain; amplitudeSum += gain;
+			fine += signal * gain; total += gain;
 			weight = Clamp(signal * 1.6, 0.0, 1.0); gain *= .5; frequency *= 2.03;
 		}
-		ridged /= amplitudeSum;
-		// 谷底は少し平らに残し、山あいの集落と田が入る余地を作る。
-		const double floor = config.terrain_valleyFloor;
-		ridged = ridged < floor ? floor - (floor - ridged) * .25 : ridged;
-		detail = Math::Lerp(detail, ridged - .35, rugged * rugged * (3 - 2 * rugged) * config.terrain_ridgeBlend);
+		fine = (fine / total - .35) * rugged * Min(settings.terrain_mountainDetailLimit, relief * settings.terrain_mountainDetail);
 	}
-	return static_cast<float>(base + detail * amplitude);
+	return static_cast<float>(Max(.05, base + plain + fine));
 }
-
 HeightMapResult World::buildHeightMap(Point chunkCoord) const
 {
 	// 1 チャンク分の格子点高さをまとめて生成し、最小・最大標高も同時に記録する。
