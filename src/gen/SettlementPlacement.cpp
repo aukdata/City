@@ -261,6 +261,7 @@ Array<MapGenerator::Settlement> SettlementPlacement::generate(uint64 seed, Array
 		}
 		return true;
 	};
+	int cityCount = 0;
 	const auto addCenter = [&](const SiteCandidate& site, Kind kind)
 	{
 		Settlement settlement;
@@ -274,9 +275,19 @@ Array<MapGenerator::Settlement> SettlementPlacement::generate(uint64 seed, Array
 			if (other.kind == Kind::RegionalCity && site.center.distanceFrom(other.center) < GenerationSettings::get().placement_nearRegionalDistance) { nearRegional = true; }
 		}
 		makePlan(settlement, seed, nearRegional, height);
+		const auto& config = GenerationSettings::get();
+		if (kind == Kind::RegionalCity)
+		{
+			// 立地のよい順に大きくする。実際の都市群のように、最大の都市と下位の都市で規模に差をつける。
+			UrbanMorphology::rescale(settlement.plan, config.placement_largestCityScale * Pow(cityCount + 1.0, -config.placement_citySizeExponent));
+		}
+		else
+		{
+			const double roll = (site.salt >> 7) % 1000 / 999.0;
+			UrbanMorphology::rescale(settlement.plan, Pow(1 + config.placement_townSizeVariation, roll * 2 - 1));
+		}
 		settlements << std::move(settlement);
 	};
-	int cityCount = 0;
 	for (const auto& site : sites)
 	{
 		if (cityCount >= GenerationSettings::get().placement_maximumCities)

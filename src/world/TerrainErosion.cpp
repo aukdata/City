@@ -69,7 +69,10 @@ namespace TerrainErosion
 				const double uplands = settings.terrain_hillUplift * transition(patches, .35) * transition(transect - .1, .2);
 				const double interior = settings.terrain_innerUplift * transition(transect - .55, .3) * transition(noise(warped, .10, 11) + .25, .45);
 				const double basin = transition(warped.distanceFrom(m_basin) / (settings.terrain_basinRadius * m_span) - .6, .7);
-				return Max({ summits, foothills, uplands, interior }) * (.03 + .97 * basin);
+				// 地図の端に沿って流れる不自然な川を防ぐ、低い分水界。
+				const double border = Min({ point.x, point.y, m_region.width - point.x, m_region.depth - point.y }) / m_span;
+				const double divide = settings.terrain_borderUplift * (1 - transition(border, .04)) * transition(transect - .05, .1) * (.6 + .8 * transition(patches + .4, .8));
+				return Max({ summits, foothills, uplands, interior, divide }) * (.03 + .97 * basin);
 			}
 
 		private:
@@ -144,10 +147,16 @@ namespace TerrainErosion
 				route();
 				m_rock = m_height;
 				m_alluvial.assign(m_points.size(), 0);
+				// 山が海に迫る岸では土砂が足りず、谷の下流が海に沈んで入り江になる（リアス海岸）。
+				Array<float> coastal(m_points.size(), 0.0f);
+				for (size_t id = 0; id < coastal.size(); ++id) { coastal[id] = m_outlet[id] ? 0.0f : m_uplift[id] / static_cast<float>(settings.terrain_upliftRate); }
+				smooth(coastal, 1.0f, 12, [](int) { return true; }, [&](int id) { return !m_outlet[id]; });
+				Array<float> drowned(m_points.size());
+				for (size_t id = 0; id < drowned.size(); ++id) { drowned[id] = static_cast<float>(-settings.terrain_riaDepth * transition(coastal[id] - .06, .12)); }
 				for (const int id : m_order)
 				{
 					const int next = m_receiver[id];
-					if (next < 0) { m_height[id] = 0; continue; }
+					if (next < 0) { m_height[id] = drowned[id]; continue; }
 					// 流域の広い川ほど緩く、谷の出口では急な扇状地になる。
 					const double grade = Clamp(settings.terrain_alluvialGrade * Math::Pow(m_area[id] / 1e8, -settings.terrain_alluvialExponent),
 						settings.terrain_alluvialMinimumGrade, settings.terrain_alluvialMaximumGrade);
@@ -332,14 +341,14 @@ namespace TerrainErosion
 		for (const double side : { -1.0, 1.0 })
 		{
 			{ const double transect = roll(.40, .50), lateral = side * roll(.36, .43), angle = Math::HalfPi + roll(-.35, .35); add(transect, lateral, angle, .18, .07, roll(.45, .75)); }
-			{ const double transect = roll(.16, .26), lateral = side * roll(.44, .50), angle = Math::HalfPi + roll(-.45, .45); add(transect, lateral, angle, .12, .05, roll(.3, .55)); }
+			{ const double transect = roll(.02, .16), lateral = side * roll(.38, .48), angle = Math::HalfPi + roll(-.45, .45); add(transect, lateral, angle, .12, .05, roll(.3, .55)); }
 		}
 		// 平野に残る独立した山と丘。
 		const int isolated = GenerationSettings::get().terrain_isolatedHills;
 		for (int index = 0; index < isolated; ++index)
 		{
-			const double transect = roll(.1, .52), lateral = roll(-.375, .375), angle = roll(0, Math::Pi), length = roll(.02, .07), width = roll(.012, .03);
-			add(transect, lateral, angle, length, width, roll(.08, .25));
+			const double transect = roll(.1, .52), lateral = roll(-.375, .375), angle = roll(0, Math::Pi), length = roll(.03, .08), width = roll(.018, .036);
+			add(transect, lateral, angle, length, width, roll(.12, .3));
 		}
 		return ranges;
 	}

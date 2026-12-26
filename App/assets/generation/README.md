@@ -6,7 +6,7 @@
 
 | ファイル | 主な調整対象 |
 |---|---|
-| terrain.json | 平原の起伏、山脈、海岸の湾・岬、中央の山・湖・湾、ノイズ |
+| terrain.json | 山脈・丘の隆起、川の侵食、土砂の堆積、海岸の湾・岬・入り江、平地の起伏 |
 | rivers.json | 集水格子、河川の発生量・幅・河床・河岸 |
 | placement.json | 集落の立地適性、中心町と農村の距離、往来費用 |
 | settlements.json | 成立史の割合、町割の大きさ、土地利用、街の外側の密度減衰 |
@@ -75,6 +75,21 @@
 - `farmPocketInner` と `farmPocketOuter` は、市街地の半径の 0.5〜0.75 と、その外側に田畑を残す割合です。`farmPocketSize` は1か所のおよその大きさ（m）です。
 - `mixedIndustry*` は住宅地に町工場が混ざる区域です。`Start` / `End` は市街地と同じ面積の円の半径を1とした距離、`InnerShare` はその間、`OuterShare` は外側の区域の割合、`Percent` は区域の中で工場にする割合です。
 - `roadsideTradeStart` より外の幹線沿いでは、`shopRowShare` の区域に店を連ね、ほかの場所でも `roadsideShopPercent` / `roadsideParkingPercent` の割合で店と駐車場を置きます。
+
+## 都市の規模
+
+- `placement.json` の `largestCityScale` は最大の都市の大きさ、`citySizeExponent` は順位が下がるほど小さくする強さです。大きさは `largestCityScale × 順位^-citySizeExponent` 倍になります。
+- `townSizeVariation` は町の大きさのばらつきです。0.35 なら 0.74〜1.35 倍に散らばります。
+
+## 地形の作り方
+
+`terrain.json` は、山脈を隆起させ、川が削り、削った土砂で低地を埋める計算の値です。谷・尾根・盆地・扇状地・平野は形を直接指定せず、この計算の結果として現れます。
+
+- `upliftRate` は隆起の強さ、`innerUplift` / `hillUplift` / `footUplift` は主山脈を1とした内陸の山・孤立した丘・山すその強さです。`isolatedHills` は丘の数です。
+- `erodibility` は川の削りやすさ、`talusSlope` は崩れずに残る斜面の最大勾配です。上げると山は低く谷は深く、下げると山は高くなります。
+- `coarseSteps` / `mediumSteps` / `fineSteps` は 256m・128m・64m 間隔での計算回数です。
+- `alluvial*` は堆積した土地の勾配です。流域が大きいほど緩く、`alluvialMinimumGrade` から `alluvialMaximumGrade` の間に収まります。
+- `riaDepth` は山が迫る海岸で谷を海に沈める深さ[m]、`borderUplift` は川が地図の端に沿って流れるのを防ぐ端の隆起です。
 
 ## 都市の拠点施設
 

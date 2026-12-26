@@ -5,6 +5,9 @@
   "additionalProperties": false,
   "required": [
     "candidateSpacing",
+    "largestCityScale",
+    "citySizeExponent",
+    "townSizeVariation",
     "regionalSpacing",
     "townSpacing",
     "cityFarmSeparation",
@@ -35,6 +38,8 @@
     "minimumTownFarmland",
     "townSelectionDivisor",
     "minimumTownNeighbours",
+    "basinTownNeighbours",
+    "basinTownSpacing",
     "villageSiteWeight",
     "villageFarmlandWeight",
     "villageAccessWeight",
@@ -64,15 +69,28 @@
     "settlementEdgeMargin",
     "ruralRetentionRate",
     "maximumCities",
-    "mountainVillageFarmland",
-    "basinTownNeighbours",
-    "basinTownSpacing"
+    "mountainVillageFarmland"
   ],
   "properties": {
     "candidateSpacing": {
       "type": "number",
       "minimum": 0.0001,
       "maximum": 100000.0
+    },
+    "largestCityScale": {
+      "type": "number",
+      "minimum": 0.3,
+      "maximum": 2.0
+    },
+    "citySizeExponent": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "townSizeVariation": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
     },
     "regionalSpacing": {
       "type": "number",

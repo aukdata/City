@@ -59,7 +59,9 @@
     "alluvialMaximumGrade",
     "alluvialSmoothing",
     "plainFrequency",
-    "mountainDetailLimit"
+    "mountainDetailLimit",
+    "riaDepth",
+    "borderUplift"
   ],
   "properties": {
     "fullReliefMapSize": {
@@ -341,6 +343,16 @@
       "type": "number",
       "minimum": 0.0,
       "maximum": 200.0
+    },
+    "riaDepth": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 200.0
+    },
+    "borderUplift": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
     }
   }
 }

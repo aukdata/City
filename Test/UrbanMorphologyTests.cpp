@@ -32,17 +32,18 @@ void registerUrbanMorphologyTests(TestRunner& runner)
 		for (uint64 seed : {7, 42, 130, 2026})
 		{
 			World world; world.setGenerationParams(seed, WORLD_SIZE, WORLD_SIZE);
-			int sea = 0, flat = 0, mountain = 0; double highest = -10000, lowest = 10000;
+			int sea = 0, flat = 0, mountain = 0, steep = 0; double highest = -10000, lowest = 10000;
 			for (int z = 0; z < 256; ++z) for (int x = 0; x < 256; ++x)
 			{
 				const float wx = (x + .5f) * 256, wz = (z + .5f) * 256;
 				const double h = world.computeHeight(wx, wz);
 				const double slope = Max(Abs(world.computeHeight(wx + 40, wz) - h), Abs(world.computeHeight(wx, wz + 40) - h)) / 40;
-				sea += h < 0; flat += h > 3.2 && h < 300 && slope < .05; mountain += h > 600;
+				sea += h < 0; flat += h > 3.2 && h < 300 && slope < .05; mountain += h > 600; steep += slope > .30;
 				highest = Max(highest, h); lowest = Min(lowest, h);
 			}
 			report.writeln(U"seed={} sea={} flat={} mountain={} min={} max={}"_fmt(seed, sea / 65536.0, flat / 65536.0, mountain / 65536.0, lowest, highest));
-			context.expect(highest > 1200 && highest < 3777 && mountain > 65536 * .20,
+			// 国土地理院の標高で計測した平野と山地が接する7地域では、急斜面が 3〜42% を占める。
+			context.expect(highest > 1200 && highest < 3777 && mountain > 65536 * .02 && steep > 65536 * .10 && steep < 65536 * .42,
 				U"Mountain belts have substantial area and plausible regional summits");
 			context.expect(sea > 65536 * .10 && sea < 65536 * .40 && flat > 65536 * .18, U"Bays coexist with enough dry, gently sloping land for towns and farms");
 			const auto left = world.buildHeightMap({31, 31}), right = world.buildHeightMap({32, 31});

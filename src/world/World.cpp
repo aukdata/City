@@ -204,6 +204,7 @@ void World::buildMacroTerrain()
 			const double inland = inlandDistance(Vec2{ x * m_macroStepX, z * m_macroStepZ });
 			auto& value = m_macroTerrain[{x, z}];
 			if (inland <= 0) { value = Float2{ Min(-.05, seabedHeight(inland)), 0 }; continue; }
+			if (evolved->height[z][x] < 0) { value = Float2{ Min(-.3f, evolved->height[z][x]), 0 }; continue; }
 			// 海底の傾きとそろえた浜を作り、海岸線が格子の角に沿わないようにする。
 			const double height = Clamp(static_cast<double>(evolved->height[z][x]), Min(settings.terrain_beachHeight, inland * .06), Max(.05, inland * settings.terrain_talusSlope));
 			value = Float2{ height, evolved->relief[z][x] * transitionBetween(inland, 250.0) };
