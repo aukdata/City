@@ -124,6 +124,7 @@
     <ClCompile Include="ApproachMarkingTests.cpp" />
     <ClCompile Include="BuildingShapeTests.cpp" />
     <ClCompile Include="CityLayoutTests.cpp" />
+    <ClCompile Include="TownOutlineTests.cpp" />
     <ClCompile Include="IntegrationRefactoringTests.cpp" />
     <ClCompile Include="CityHudTests.cpp" />
     <ClCompile Include="SharedTransportTests.cpp" />
@@ -224,6 +225,7 @@
     <ClCompile Include="..\src\traffic\SignalRegistry.cpp" />
     <ClCompile Include="..\src\traffic\TrafficLight.cpp" />
     <ClCompile Include="..\src\gen\DistrictRoads.cpp" />
+    <ClCompile Include="..\src\gen\TownOutline.cpp" />
     <ClCompile Include="..\src\gen\AgriculturalLayout.cpp" />
     <ClCompile Include="..\src\gen\SettlementDevelopment.cpp" />
     <ClCompile Include="..\src\gen\NewTownLayout.cpp" />

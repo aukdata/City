@@ -192,7 +192,10 @@ namespace UrbanMosaic
 		};
 		const auto allowed = [&](Vec2 p)
 		{
-			if (!UrbanMorphology::inCore(plan,p,-12) || UrbanMorphology::isReservedGreen(plan,p)
+			// 古い村の道は、郊外に残った田畑の中も通る。
+			const bool inside=plan.footprint.empty() ? UrbanMorphology::inCore(plan,p,-12)
+				: Abs(p.x)<=plan.halfExtent.x-12 && Abs(p.y)<=plan.halfExtent.y-12 && plan.footprint.outlineDistance(p)>=12;
+			if (!inside || UrbanMorphology::isReservedGreen(plan,p)
 				|| (plan.civic && plan.civic->contains(p)) || UrbanMorphology::inIndustry(plan,p)) { return false; }
 			for (const auto& center : plan.centers)
 			{
@@ -397,12 +400,16 @@ namespace UrbanMosaic
 			retained.append(lines); length+=pathLength;
 			return true;
 		};
-		const Array<Vec2> sites{{-.50,.38},{.40,.48},{.55,-.40},{-.45,-.46},{.08,.59},{-.58,.02}};
+		const Array<Vec2> baseSites{{-.50,.38},{.40,.48},{.55,-.40},{-.45,-.46},{.08,.59},{-.58,.02}};
+		Array<Vec2> sites;
+		for (size_t site=0;site<baseSites.size();++site) { sites << baseSites[(site+plan.salt%baseSites.size())%baseSites.size()]; }
+		// 地形で外形が欠けた街では、欠けた側の集落を中心へ寄せて試す。
+		if (!plan.footprint.empty()) { for (const Vec2 site : Array<Vec2>{sites}) { sites << site*.78; } }
 		for (size_t trial=0;trial<sites.size() && result.cores.size()<kRequestedCores;++trial)
 		{
 			++result.coreTrials;
 			const auto rejectedSite=[&](StringView reason) { DBG_LOG(U"[UrbanMosaicSite] town={} trial={} reason={}"_fmt(town.name,trial+1,reason)); };
-			const Vec2 normalized = sites[(trial+plan.salt%sites.size())%sites.size()];
+			const Vec2 normalized = sites[trial];
 			const Vec2 center{normalized.x*plan.halfExtent.x,normalized.y*plan.halfExtent.y};
 			if (!allowed(center)) { rejectedSite(U"terrain/reserved/boundary"); continue; }
 			if (center.distanceFrom(plan.oldCore)<halfLength*.7) { rejectedSite(U"existing old center"); continue; }

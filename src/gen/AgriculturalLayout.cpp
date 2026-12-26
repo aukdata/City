@@ -57,7 +57,8 @@ namespace AgriculturalLayout
 			{
 				if (frame.townHalfExtent.x<=0) { continue; }
 				const Vec2 delta=point-frame.center;
-				if (Abs(delta.dot(frame.axisX))<=frame.townHalfExtent.x && Abs(delta.dot(frame.axisZ))<=frame.townHalfExtent.y) { return true; }
+				if (Abs(delta.dot(frame.axisX))<=frame.townHalfExtent.x && Abs(delta.dot(frame.axisZ))<=frame.townHalfExtent.y
+					&& (frame.townFootprint.empty() || frame.townFootprint.builtDistance({delta.dot(frame.axisX),delta.dot(frame.axisZ)})>=0)) { return true; }
 			}
 			return false;
 		}

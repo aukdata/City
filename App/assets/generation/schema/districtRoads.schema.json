@@ -58,7 +58,25 @@
     "alleyMinimumBlockLength",
     "alleyMinimumBlockDepth",
     "alleyLaneWidth",
-    "alleyShoulderWidth"
+    "alleyShoulderWidth",
+    "outlineApproachMargin",
+    "outlineFreeboard",
+    "outlineExpansion",
+    "outlineIndent",
+    "outlineIndentScale",
+    "outlineMaximumGrade",
+    "outlineThinningStart",
+    "outlineThinningEnd",
+    "outlineThinningPatch",
+    "outlineMountainShare",
+    "outlineMinimumShare",
+    "outlineRotationShare",
+    "outlineCoreRadius",
+    "outlineOppositeArea",
+    "outlineMaximumBridge",
+    "farmPocketSize",
+    "farmPocketInner",
+    "farmPocketOuter"
   ],
   "properties": {
     "nodeMergeRadius": {
@@ -335,6 +353,96 @@
       "type": "number",
       "minimum": 1e-05,
       "maximum": 10000.0
+    },
+    "outlineApproachMargin": {
+      "type": "number",
+      "minimum": 1.0,
+      "maximum": 1000.0
+    },
+    "outlineFreeboard": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 100.0
+    },
+    "outlineExpansion": {
+      "type": "number",
+      "minimum": 0.1,
+      "maximum": 3.0
+    },
+    "outlineIndent": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 0.9
+    },
+    "outlineIndentScale": {
+      "type": "number",
+      "minimum": 10.0,
+      "maximum": 5000.0
+    },
+    "outlineMaximumGrade": {
+      "type": "number",
+      "minimum": 0.01,
+      "maximum": 1.0
+    },
+    "outlineThinningStart": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "outlineThinningEnd": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 2.0
+    },
+    "outlineThinningPatch": {
+      "type": "number",
+      "minimum": 10.0,
+      "maximum": 5000.0
+    },
+    "outlineMountainShare": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "outlineMinimumShare": {
+      "type": "number",
+      "minimum": 0.05,
+      "maximum": 1.0
+    },
+    "outlineRotationShare": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "outlineCoreRadius": {
+      "type": "number",
+      "minimum": 10.0,
+      "maximum": 5000.0
+    },
+    "outlineOppositeArea": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1000.0
+    },
+    "outlineMaximumBridge": {
+      "type": "number",
+      "minimum": 10.0,
+      "maximum": 1000.0
+    },
+    "farmPocketSize": {
+      "type": "number",
+      "minimum": 40.0,
+      "maximum": 2000.0
+    },
+    "farmPocketInner": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "farmPocketOuter": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
     }
   }
 }

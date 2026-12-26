@@ -1582,7 +1582,8 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 			}
 			if (within) { town=&candidate; break; }
 		}
-		if (!town || UrbanMorphology::isReservedGreen(town->plan,planLocal(*town,block.center))) { continue; }
+		if (!town || UrbanMorphology::isReservedGreen(town->plan,planLocal(*town,block.center))
+			|| !UrbanMorphology::inCore(town->plan,planLocal(*town,block.center))) { continue; }
 		++blockCount; bool occupied=false,parkingOccupied=false;
 		Point lowChunk,highChunk; int lowX,lowZ,highX,highZ;
 		worldToZoneCell(static_cast<float>(block.bounds.x),static_cast<float>(block.bounds.y),lowChunk,lowX,lowZ);
@@ -2338,7 +2339,7 @@ void SettlementDevelopment::generateLandPatches(bool preserveExisting)
 					const Vec2 point=cellCenterXZ({x,y},col,row)+Vec2{building.offsetX,building.offsetZ};
 					const Vec2 local=planLocal(settlement,point);
 					if (!UrbanMorphology::contains(plan,local,22)) { continue; }
-					const double depth=Max(Abs(local.x)-plan.halfExtent.x,Abs(local.y)-plan.halfExtent.y);
+					const double depth=UrbanMorphology::outsideDepth(plan,local);
 					const int belt=depth<=22 ? 0 : (depth<=250 ? 1 : (depth<=500 ? 2 : 3));
 					++buildings[belt];
 					lowRise[belt]+=building.type==BuildingType::Detached || building.type==BuildingType::RuralHouse || building.type==BuildingType::VillageHouse || building.type==BuildingType::LowApartment;
@@ -2448,7 +2449,7 @@ SettlementDevelopment::Validation SettlementDevelopment::validateGeneratedCityCo
 					const float h = sampleHeightMap(chunk->heightMap, chunkCoord, static_cast<float>(center.x), static_cast<float>(center.y));
 					if (h < GenerationSettings::get().development_validationMinimumHeight)
 					{
-						++coastalBuildingCount;
+						++coastalBuildingCount; DBG_LOG(U"[BuildingTooLow] type={} center=({}, {}) ground={:.2f}"_fmt(static_cast<int>(building.type),center.x,center.y,h));
 					}
 					// 初期通水後の実際の水面が、敷地の地盤より上に来ていないかを確かめる。
 					constexpr double kFloodTolerance = 0.05;
@@ -2577,7 +2578,7 @@ Array<AgriculturalLayout::Frame> SettlementDevelopment::agriculturalFrames() con
 			const auto columns=UrbanMorphology::streetCoordinates(plan,false),rows=UrbanMorphology::streetCoordinates(plan,true);
 			frame.plotSize={columns[1]-columns[0],(rows[1]-rows[0])/4.0};
 			if (plan.origin==UrbanMorphology::Origin::Planned) { frame.plannedHalfExtent=plan.halfExtent; }
-			if (plan.origin!=UrbanMorphology::Origin::Rural) { frame.townHalfExtent=plan.halfExtent; }
+			if (plan.origin!=UrbanMorphology::Origin::Rural) { frame.townHalfExtent=plan.halfExtent; frame.townFootprint=plan.footprint; }
 			farmFrames << frame;
 		}
 	return farmFrames;

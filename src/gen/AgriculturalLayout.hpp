@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "GenerationSettings.hpp"
+#include "TownFootprint.hpp"
 #include "../world/World.hpp"
 #include "../road/RoadNetwork.hpp"
 #include "../railway/TrainNetwork.hpp"
@@ -17,6 +18,7 @@ namespace AgriculturalLayout
 		Vec2 plotSize{GenerationSettings::get().agriculture_plotLength,GenerationSettings::get().agriculture_plotWidth};
 		Vec2 plannedHalfExtent{0,0}; ///< 計画的に造成したニュータウンの範囲。内側の空き地には田畑を作らない。
 		Vec2 townHalfExtent{0,0}; ///< 町割の範囲。内側では道路沿いの奥へ何列も田を伸ばさない。
+		UrbanMorphology::Footprint townFootprint; ///< 町割の範囲のうち実際に市街地にする場所。外に残る平地は農地として扱う。
 		Vec2 worldPoint(Vec2 point) const { return origin+axisX*point.x+axisZ*point.y; }
 		Vec2 localPoint(Vec2 point) const { const Vec2 delta=point-origin; return {delta.dot(axisX),delta.dot(axisZ)}; }
 	};

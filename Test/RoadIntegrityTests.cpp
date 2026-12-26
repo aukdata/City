@@ -397,7 +397,10 @@ void registerRoadIntegrityTests(TestRunner& runner)
 			for (int sample=1;sample<20;++sample)
 			{
 				const Vec3 p=curve->evaluate(sample/20.0f)-origin;
-				if (Abs(p.x)>=999 || Abs(p.z)>=999) { continue; }
+				const Vec2 offset{p.x,p.z};
+				const Vec2 local{offset.dot(settlement.gridAxisX),offset.dot(settlement.gridAxisZ)};
+				// 街の縁では、街道が斜めに入って最寄りの交差点へつながる。
+				if (Abs(p.x)>=999 || Abs(p.z)>=999 || settlement.plan.footprint.outlineDistance(local)<100) { continue; }
 				const Vec3 direction=curve->p3-curve->p0;
 				if (Min(Abs(direction.x),Abs(direction.z))>=0.01) { report<<U"edge={} from={} to={} point={}"_fmt(edge.id,curve->p0-origin,curve->p3-origin,p); }
 				context.expect(Min(Abs(direction.x),Abs(direction.z))<0.01,U"No diagonal regional-road remnant crosses a planned town block");

@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "GenerationSettings.hpp"
+#include "TownFootprint.hpp"
 #include "UrbanStructure.hpp"
 #include <Siv3D.hpp>
 
@@ -42,6 +43,8 @@ namespace UrbanMorphology
 		Optional<RectF> civic;
 		RectF industry{0,0,0,0};
 		Array<RectF> industrialEstates; ///< 市街地の縁に置く工業団地。先頭が最大。
+		Footprint footprint; ///< 地形に沿った市街地の範囲。空なら halfExtent の矩形全体。
+		Array<Line> riverBridges; ///< 対岸の市街地へ渡る橋。両端は街路の交差点の地区座標。
 	};
 
 	struct LandUse
@@ -233,7 +236,15 @@ namespace UrbanMorphology
 	inline bool inCore(const Plan& plan, Vec2 point, double margin=0)
 	{
 		if (Abs(point.x)>plan.halfExtent.x+margin || Abs(point.y)>plan.halfExtent.y+margin) { return false; }
+		if (!plan.footprint.empty() && plan.footprint.builtDistance(point)<-margin) { return false; }
 		return plan.origin!=Origin::Planned || plannedOutlineRatio(plan,point,margin)<=1;
+	}
+
+	/// @brief 市街地の外形から外へ出た距離。内側では負。
+	inline double outsideDepth(const Plan& plan, Vec2 point)
+	{
+		const double rectangle=Max(Abs(point.x)-plan.halfExtent.x,Abs(point.y)-plan.halfExtent.y);
+		return plan.footprint.empty() ? rectangle : Max(rectangle,-plan.footprint.builtDistance(point));
 	}
 
 	inline double fringeDistance(const Plan& plan, Vec2 point)
@@ -317,7 +328,7 @@ namespace UrbanMorphology
 		if (!contains(plan,point,GenerationSettings::get().settlements_coreMargin)) { return {}; }
 		if (!inCore(plan,point,GenerationSettings::get().settlements_coreMargin))
 		{
-			const double depth=Max(Abs(point.x)-plan.halfExtent.x,Abs(point.y)-plan.halfExtent.y);
+			const double depth=outsideDepth(plan,point);
 			const double occupancy=GenerationSettings::get().settlements_fringeOccupancy*std::exp(-depth/(plan.scale==0 ? GenerationSettings::get().settlements_cityFringeDecayDistance : GenerationSettings::get().settlements_townFringeDecayDistance));
 			return fringeDistance(plan,point)<GenerationSettings::get().settlements_fringeWidth ? LandUse{District::Housing,Generation::Modern,occupancy,GenerationSettings::get().settlements_fringeFrontage} : LandUse{};
 		}

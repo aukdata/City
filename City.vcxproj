@@ -238,6 +238,7 @@
     <ClCompile Include="src\ui\ZonePalette.cpp" />
     <ClCompile Include="src\ui\TrainTimetableEditor.cpp" />
     <ClCompile Include="src\gen\DistrictRoads.cpp" />
+    <ClCompile Include="src\gen\TownOutline.cpp" />
     <ClCompile Include="src\gen\AgriculturalLayout.cpp" />
     <ClCompile Include="src\gen\SettlementDevelopment.cpp" />
     <ClCompile Include="src\gen\NewTownLayout.cpp" />
