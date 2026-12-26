@@ -2462,9 +2462,10 @@ namespace ExpresswayNetwork
 					constexpr double kTargetSeparation = 300;
 					constexpr int kAttemptsPerRadius = 8;
 					int attempts = 0;
-					for (size_t index = 0; index < targets.size() && attempts < kAttemptsPerRadius && !connected; ++index)
+					for (const Target& target : targets)
 					{
-						const Vec3 goal = roads.getNode(targets[index].node)->position;
+						if (connected || attempts >= kAttemptsPerRadius) { break; }
+						const Vec3 goal = roads.getNode(target.node)->position;
 						if (tried.any([&](Vec2 point) { return point.distanceFrom(flat(goal)) < kTargetSeparation; })) { continue; }
 						tried << flat(goal);
 						++attempts;
