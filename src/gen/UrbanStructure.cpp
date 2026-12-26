@@ -521,6 +521,19 @@ namespace UrbanStructure
 				result[U"estates"].push_back(row);
 			}
 		}
+		if (!plan.footprint.empty())
+		{
+			result[U"footprint"] = Array<JSON>{};
+			for (int row = 0; row < static_cast<int>(plan.footprint.cells.height()); ++row)
+			{
+				String line;
+				for (int col = 0; col < static_cast<int>(plan.footprint.cells.width()); ++col)
+				{
+					line << static_cast<char32>(U'0' + plan.footprint.cells[row][col]);
+				}
+				result[U"footprint"].push_back(line);
+			}
+		}
 		return result;
 	}
 	void restoreLayout(UrbanMorphology::Plan& plan, const JSON& state)
@@ -554,6 +567,23 @@ namespace UrbanStructure
 				const auto row = item.value;
 				plan.industrialEstates << RectF{row[U"x"].get<double>(), row[U"z"].get<double>(), row[U"w"].get<double>(), row[U"h"].get<double>()};
 			}
+		}
+		plan.footprint = {};
+		if (state.hasElement(U"footprint"))
+		{
+			Array<String> rows;
+			for (const auto item : state[U"footprint"]) { rows << item.value.get<String>(); }
+			auto& footprint = plan.footprint;
+			footprint.cells.resize(rows.front().size(), rows.size());
+			footprint.origin = Vec2{footprint.cells.size()} * (-.5 * UrbanMorphology::Footprint::kCell);
+			for (size_t row = 0; row < rows.size(); ++row)
+			{
+				for (size_t col = 0; col < rows[row].size(); ++col)
+				{
+					footprint.cells[row][col] = static_cast<uint8>(rows[row][col] - U'0');
+				}
+			}
+			footprint.rebuildDistances();
 		}
 		rebuildCommercialStreets(plan);
 	}

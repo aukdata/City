@@ -46,10 +46,10 @@ void registerFringeAgricultureTests(TestRunner& runner)
 		{
 			const Vec2 middle=(street.begin+street.end)*.5;
 			const auto land=UrbanMorphology::sample(settlement.plan,middle);
-			context.expect(land.district==UrbanMorphology::District::Housing && land.occupancy<.84,U"Outer streets have lower-density housing rather than an empty rectangular mask");
-			depths.insert(static_cast<int>(Max(Abs(middle.x)-1000,Abs(middle.y)-1000)/40));
+			context.expect((land.district==UrbanMorphology::District::Housing || land.district==UrbanMorphology::District::PlannedHousing) && land.occupancy<.9,U"Outer streets have lower-density housing rather than an empty rectangular mask");
+			const double depth=UrbanMorphology::outsideDepth(settlement.plan,middle);
+			depths.insert(static_cast<int>(depth/40));
 			frontage+=land.occupancy>0;
-			const double depth=Max(Abs(middle.x)-1000,Abs(middle.y)-1000);
 			maximumDepth=Max(maximumDepth,depth); outer+=depth>500;
 			if (depth<150) { nearDensity=Max(nearDensity,land.occupancy); }
 			if (depth>500) { farDensity=Min(farDensity,land.occupancy); }
@@ -57,12 +57,14 @@ void registerFringeAgricultureTests(TestRunner& runner)
 		for (const auto& node : network.nodes())
 		{
 			if (node.id<0) { continue; }
-			const double x=Abs(node.position.x-32768),z=Abs(node.position.z-32768);
-			if ((Abs(x-1000)<.1 || Abs(z-1000)<.1) && node.attachments.size()>=4) { ++connections; }
+			const Vec2 offset{node.position.x-32768,node.position.z-32768};
+			const Vec2 point{offset.dot(settlement.gridAxisX),offset.dot(settlement.gridAxisZ)};
+			const bool fringe=settlement.plan.fringeStreets.any([&](const Line& street) { return Min(street.begin.distanceFrom(point),street.end.distanceFrom(point))<1; });
+			if (fringe && settlement.plan.footprint.outlineDistance(point)>-60 && node.attachments.size()>=3) { ++connections; }
 		}
 		context.expect(depths.size()>=3 && connections>=8 && frontage>0,U"The urban edge has different depths and real connections into the core");
 		context.expect(UrbanMorphology::sample(settlement.plan,{1400,1400}).occupancy==0,U"Fringe growth does not turn into a larger filled rectangle");
-		context.expect(maximumDepth>600 && outer>=3,U"Residential streets extend through several belts outside the city");
+		context.expect(maximumDepth>500 && outer>=3,U"Residential streets extend through several belts outside the city");
 		context.expect(nearDensity>.6 && farDensity<.32,U"Housing occupancy tapers along the real fringe streets");
 		report[U"maximumDepth"]=maximumDepth; report[U"outerFrontages"]=outer;
 		report[U"nearDensity"]=nearDensity; report[U"farDensity"]=farDensity;

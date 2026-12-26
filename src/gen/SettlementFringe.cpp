@@ -104,12 +104,29 @@ namespace SettlementFringe
 				const Vec2 point=local(horizontal(node.position));
 				// 自然発生的な町の街路は列ごとに最大9mずれる（DistrictRoads）。内側の格子とは40m以上離れているので取り違えない。
 				constexpr double kFrameTolerance = 9.5;
-				if (Abs(point.dot(outward)-extent)<kFrameTolerance && Abs(point.dot(along))<(alongX ? plan.halfExtent.x : plan.halfExtent.y)-GenerationSettings::get().fringe_cornerMargin)
+				// 地形に合わせた外形では、外側へ進むと街を出る交差点を縁とみなす。
+				constexpr double kOutlineReach = 60;
+				const bool edge=plan.footprint.empty() ? Abs(point.dot(outward)-extent)<kFrameTolerance
+					: point.dot(outward)>0 && plan.footprint.outlineDistance(point)>-kOutlineReach && plan.footprint.outlineDistance(point+outward*kOutlineReach)<0
+						&& (Abs(point.dot(outward)-extent)<kFrameTolerance || plan.footprint.outlineDistance(point+outward*(kOutlineReach*2.5))<-kOutlineReach);
+				if (edge && Abs(point.dot(along))<(alongX ? plan.halfExtent.x : plan.halfExtent.y)-GenerationSettings::get().fringe_cornerMargin)
 				{
 					anchors << std::make_pair(point.dot(along),node.id);
 				}
 			}
 			anchors.sort_by([](const auto& a,const auto& b) { return a.first<b.first; });
+			if (!plan.footprint.empty())
+			{
+				// 同じ列に縁が2か所あるときは、外側の交差点だけを使う。
+				Array<std::pair<double,int>> outermost;
+				for (const auto& anchor : anchors)
+				{
+					const auto reach=[&](int id) { return local(horizontal(network.getNode(id)->position)).dot(outward); };
+					if (outermost.isEmpty() || anchor.first-outermost.back().first>20) { outermost << anchor; }
+					else if (reach(anchor.second)>reach(outermost.back().second)) { outermost.back()=anchor; }
+				}
+				anchors=std::move(outermost);
+			}
 			for (size_t index=0;index+2<anchors.size();index+=GenerationSettings::get().fringe_anchorStride)
 			{
 				int first=anchors[index].second,last=anchors[index+2].second;

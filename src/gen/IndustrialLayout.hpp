@@ -4,6 +4,18 @@
 /// @brief 実測した都市と同じく、大きな工業地1か所と小さな工業地数か所を市街地の縁に置く。
 namespace IndustrialLayout
 {
+	/// @brief 工業地の全体が街の外形の内側にあるか。
+	inline bool insideOutline(const UrbanMorphology::Plan& plan, const RectF& area)
+	{
+		if (plan.footprint.empty()) { return true; }
+		constexpr double kPerimeter=60; ///< 工業地を囲む街路が外形の内側に通る幅。
+		for (int row=0;row<=4;++row) { for (int col=0;col<=4;++col)
+		{
+			if (plan.footprint.outlineDistance(area.pos+Vec2{area.w*col/4.0,area.h*row/4.0})<kPerimeter) { return false; }
+		} }
+		return true;
+	}
+
 	/// @brief 中心街・駅・公園から離れた縁の候補から、街ごとに決まる乱数で選ぶ。
 	/// @param shoreAlongPositiveZ 地区座標のz正方向が水際なら、最大の工業地を水際に寄せる。
 	inline void place(UrbanMorphology::Plan& plan, bool shoreAlongPositiveZ)
@@ -32,7 +44,14 @@ namespace IndustrialLayout
 				for (const double offset : {-.7,-.42,.42,.7})
 				{
 					const double along=Clamp(offset*extentAlong,-extentAlong+length*.5,extentAlong-length*.5);
-					const double across=(side%2 ? 1 : -1)*(extentAcross-depth*.5);
+					// 街の外形が矩形より内側にある所では、外形の中に収まるまで内側へ寄せる。
+					double across=0; bool fitted=false;
+					for (double inset=0;inset<=extentAcross*.45 && !fitted;inset+=UrbanMorphology::Footprint::kCell)
+					{
+						across=(side%2 ? 1 : -1)*(extentAcross-depth*.5-inset);
+						fitted=insideOutline(plan,RectF{Arg::center=(alongX ? Vec2{along,across} : Vec2{across,along}),alongX ? SizeF{length,depth} : SizeF{depth,length}});
+					}
+					if (!fitted) { continue; }
 					const Vec2 center=alongX ? Vec2{along,across} : Vec2{across,along};
 					const RectF area{Arg::center=center,alongX ? SizeF{length,depth} : SizeF{depth,length}};
 					if (!town.stretched(1).contains(area)) { continue; }

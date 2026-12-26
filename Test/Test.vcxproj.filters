@@ -1114,6 +1114,9 @@
     <ClCompile Include="..\src\gen\DistrictRoads.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\gen\TownOutline.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\gen\AgriculturalLayout.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1202,6 +1205,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="CityLayoutTests.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TownOutlineTests.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="IntegrationRefactoringTests.cpp">

@@ -71,6 +71,8 @@
 
 - `settlements.json` の `mainEstate*` / `smallEstate*` は、市街地の縁に置く工業団地の寸法[m]と数です。都市は大1・小`smallEstateCount`、町は小1まで置きます。`estateCoreClearance` は中心街から、`estateSpacing` は団地どうし、`estateAxisClearance` は主軸の通りから空ける距離です。`estateStreetInset` より内側では横道を省き、大きな敷地にまとめます。
 - `development.json` の `estateWarehousePercent` は工業団地の区画に大型倉庫を選ぶ割合です。残りは工場棟と駐車場です。
+- `districtRoads.json` の `outline*` は、街の外形を地形に合わせる値です。`outlineMaximumGrade` より急な斜面と、水面から `outlineFreeboard` m 未満の低地は市街地にしません。`outlineThinningStart` から `outlineThinningEnd` の勾配では、急なほど市街地を減らします。`outlineIndent` は平地でも縁を欠く深さ、`outlineMaximumBridge` は対岸へ架ける橋の最大の長さ（m）、`outlineOppositeArea` は橋を架ける対岸の最小の広さ（ha）です。平地が `outlineMountainShare` に満たない街では、斜面も平地と同じように使います。
+- `farmPocketInner` と `farmPocketOuter` は、市街地の半径の 0.5〜0.75 と、その外側に田畑を残す割合です。`farmPocketSize` は1か所のおよその大きさ（m）です。
 - `mixedIndustry*` は住宅地に町工場が混ざる区域です。`Start` / `End` は市街地と同じ面積の円の半径を1とした距離、`InnerShare` はその間、`OuterShare` は外側の区域の割合、`Percent` は区域の中で工場にする割合です。
 - `roadsideTradeStart` より外の幹線沿いでは、`shopRowShare` の区域に店を連ね、ほかの場所でも `roadsideShopPercent` / `roadsideParkingPercent` の割合で店と駐車場を置きます。
 

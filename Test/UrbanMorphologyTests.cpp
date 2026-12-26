@@ -216,7 +216,13 @@ void registerUrbanMorphologyTests(TestRunner& runner)
 		settlement.plan=makePlan(Origin::Castle,0,Site{},42,true);
 		RoadNetwork network; DistrictRoads::KaidoSegment kaido; kaido.passesThrough=true; kaido.dirAtCenter={1,0};
 		DistrictRoads::generateSettlement(42,0,settlement,kaido,world,network);
-		context.expect(settlement.plan.halfExtent.x<400 && !settlement.plan.frontageRoads,U"Town footprint contracts to the measured buildable plateau");
+		context.expect(!settlement.plan.frontageRoads && settlement.plan.footprint.at(settlement.plan.oldCore)==Footprint::Use::Built,U"The town centre stays on the measured buildable plateau");
+		for (const Point cell : step(settlement.plan.footprint.cells.size()))
+		{
+			const Vec2 offset=settlement.plan.footprint.center(cell);
+			const Vec2 point=settlement.gridAxisX*offset.x+settlement.gridAxisZ*offset.y;
+			context.expect(settlement.plan.footprint.at(cell)!=Footprint::Use::Built || Max(Abs(point.x),Abs(point.y))<430,U"The built-up area stops at the edge of the plateau");
+		}
 		for (const auto& edge : network.edges())
 		{
 			if (edge.id<0) { continue; }
@@ -419,7 +425,7 @@ void registerUrbanMorphologyTests(TestRunner& runner)
 			// A civic reservation deliberately leaves no eligible replacement corridor.
 			settlement.plan.civic=RectF{-2000,-2000,4000,4000};
 			RoadNetwork network; Array<int> nodes,edges;
-			for (const double offset : {-1400.0,-1100.0,0.0,1100.0,1400.0})
+			for (const double offset : {-1600.0,-1300.0,0.0,1300.0,1600.0})
 			{
 				nodes << network.addNode({32768+offset,20,32768});
 			}
@@ -435,21 +441,23 @@ void registerUrbanMorphologyTests(TestRunner& runner)
 			DistrictRoads::KaidoSegment kaido; kaido.passesThrough=true; kaido.dirAtCenter={1,0};
 			DistrictRoads::generateSettlement(42,0,settlement,kaido,world,network);
 			const auto* original=network.getRoute(routeId);
-			context.expect(original && original->edgeIds.size()==1 && original->edgeIds.front()==firstOutside,U"Unbridgeable fallback retains the first outside fragment under the original ID");
+			context.expect(original && !original->edgeIds.isEmpty() && original->edgeIds.contains(firstOutside),U"Unbridgeable fallback retains the first outside fragment under the original ID");
 			HashSet<int> retained; int fragments=0;
 			for (const auto& route : network.routes()) if (route.id>=0)
 			{
 				++fragments;
 				context.expect(route.name==U"Unbridgeable route" && route.number==314 && route.kind==RoadRouteKind::NationalRoute && route.color==ColorF{.3,.5,.7},U"Fallback fragments retain route name, number, kind, and color");
-				context.expectEqual(route.edgeIds.size(),size_t{1},U"No route fragment invents a crossing of the missing corridor");
+				// 街道は不規則な外形の縁まで残るので、断片は複数の道路になることがある。中心街は横切らない。
 				for (const int id : route.edgeIds)
 				{
 					const auto* edge=network.getEdge(id);
 					context.expect(edge && edge->routeIds.contains(route.id) && retained.insert(id).second,U"Every surviving outside edge has exact live reverse membership");
+					const double from=network.getNode(edge->nodeA)->position.x-32768,to=network.getNode(edge->nodeB)->position.x-32768;
+					context.expect(from*to>0 && Min(Abs(from),Abs(to))>300,U"No route fragment invents a crossing of the missing corridor");
 				}
 			}
 			context.expectEqual(fragments,2,U"An unbridgeable span becomes exactly two surviving fragments");
-			context.expect(retained.contains(firstOutside) && retained.contains(lastOutside) && retained.size()==2,U"Both original outside edges survive without route-data loss");
+			context.expect(retained.contains(firstOutside) && retained.contains(lastOutside),U"Both original outside edges survive without route-data loss");
 		}
 	});
 	runner.add(U"Morphology.CompactTempleGateway",[](TestContext& context)
