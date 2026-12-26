@@ -798,6 +798,30 @@ namespace
 		return false;
 	}
 
+	/// @brief 敷地の中心がある側の、道路構造の外縁までの距離 [m]。
+	float roadOuterAt(const RoadEdge& edge, const EdgeProjection& projection, Vec2 center)
+	{
+		const RoadGeometry::LateralRange range = RoadGeometry::structuralRangeAt(edge, projection.edgeT);
+		if (!range.valid) { return edge.totalWidth() * 0.5f; }
+		const float signedLateral = static_cast<float>((center - projection.position).dot(projection.right));
+		return signedLateral >= 0.0f ? Max(0.0f, range.right) : Max(0.0f, -range.left);
+	}
+
+	/// @brief 接道とみなす、道路中心線から建物の中心までの最大距離 [m]。
+	float maximumFrontageDistance(const Building& building, float roadOuter, Point coord, int col, int row)
+	{
+		return roadOuter + buildingFootprintXZ(building.type) * 0.5f
+			+ setbackFromRoadByModel(building.type, coord.x * ZONE_CELLS + col, coord.y * ZONE_CELLS + row)
+			+ GenerationSettings::get().development_validationFrontageMargin;
+	}
+
+	/// @brief 道路から離れすぎているか。旗竿地は前面の住宅と同じ道路へ接道し、その一区画奥までを許す。
+	bool isTooFarFromRoad(const World& world, Vec2 center, const Building& building, double distance, float maximum, Point coord, int col, int row)
+	{
+		return distance > maximum
+			&& (distance > maximum + maximumBuildingFootprint() || !hasFrontLotOnSameEdge(world, center, building, coord, col, row));
+	}
+
 	Array<EdgeFacingSlot> collectEdgeFacingSlots(
 		const MapGenerator::Settlement& settlement,
 		const World& world,
@@ -1864,7 +1888,27 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 				building=Building{}; chunk->markMeshDirty(); ++removed;
 			} }
 		} }
-		if (removed>0) { DBG_LOG(U"[BuildingsOnFarmRoads] removed={}"_fmt(removed)); }
+		// 前面の家を取り除くと、その奥の旗竿地の家は接道の根拠を失うので、一緒に取り除く。
+		int removedRears=0;
+		if (removed>0)
+		{
+			for (int z=0;z<WORLD_CHUNKS;++z) { for (int x=0;x<WORLD_CHUNKS;++x)
+			{
+				auto* chunk=m_world.getChunk({x,z}); if (!chunk) { continue; }
+				for (int row=0;row<ZONE_CELLS;++row) { for (int col=0;col<ZONE_CELLS;++col)
+				{
+					auto& building=chunk->buildingGrid[{col,row}];
+					if (building.type==BuildingType::None || building.type==BuildingType::Farmland) { continue; }
+					const RoadEdge* edge=m_network.getEdge(building.edgeId); if (!edge) { continue; }
+					const Vec2 center=cellCenterXZ({x,z},col,row)+Vec2{building.offsetX,building.offsetZ};
+					EdgeProjection projection; if (!projectPointToEdgeXZ(m_network,building.edgeId,center,projection)) { continue; }
+					const float maximum=maximumFrontageDistance(building,roadOuterAt(*edge,projection,center),{x,z},col,row);
+					if (!isTooFarFromRoad(m_world,center,building,projection.distance,maximum,{x,z},col,row)) { continue; }
+					building=Building{}; chunk->markMeshDirty(); ++removedRears;
+				} }
+			} }
+			DBG_LOG(U"[BuildingsOnFarmRoads] removed={} rears={}"_fmt(removed,removedRears));
+		}
 	}
 	Validation result = validateGeneratedCityConstraints();
 	result.unfilledBlocks=std::move(unfilledBlocks); result.landscapedPockets=std::move(landscapedPockets);
@@ -2491,16 +2535,10 @@ SettlementDevelopment::Validation SettlementDevelopment::validateGeneratedCityCo
 						continue;
 					}
 
-					const int globalGX = chunkX * ZONE_CELLS + col;
-					const int globalGZ = chunkY * ZONE_CELLS + row;
-					const RoadGeometry::LateralRange structuralRange = RoadGeometry::structuralRangeAt(*edge, projection.edgeT);
-					const float signedLateral = static_cast<float>((center - projection.position).dot(projection.right));
-					const float roadOuter = structuralRange.valid
-						? ((signedLateral >= 0.0f) ? Max(0.0f, structuralRange.right) : Max(0.0f, -structuralRange.left))
-						: edge->totalWidth() * 0.5f;
+					const float roadOuter = roadOuterAt(*edge, projection, center);
 					const float buildingHalf = buildingFootprintXZ(building.type) * 0.5f;
 					const float minimumClearance = roadOuter + buildingHalf * GenerationSettings::get().development_validationClearanceFraction;
-					const float maximumFrontageDistance = roadOuter + buildingHalf + setbackFromRoadByModel(building.type, globalGX, globalGZ) + GenerationSettings::get().development_validationFrontageMargin;
+					const float maximumDistance = maximumFrontageDistance(building, roadOuter, chunkCoord, col, row);
 					if (projection.distance < minimumClearance)
 					{
 						++roadOverlapCount; DBG_LOG(U"[BuildingOverlap] coord=({}, {}) cell=({}, {}) type={} edge={} center=({}, {}) line={}"_fmt(chunkX,chunkY,col,row,static_cast<int>(building.type),building.edgeId,center.x,center.y,__LINE__));
@@ -2522,12 +2560,9 @@ SettlementDevelopment::Validation SettlementDevelopment::validateGeneratedCityCo
 					{
 						++roadOverlapCount; DBG_LOG(U"[BuildingOverlap] coord=({}, {}) cell=({}, {}) type={} edge={} center=({}, {}) line={}"_fmt(chunkX,chunkY,col,row,static_cast<int>(building.type),building.edgeId,center.x,center.y,__LINE__));
 					}
-					// 旗竿地は前面の住宅と同じ道路へ接道し、その一区画奥までを許す。
-					if (projection.distance > maximumFrontageDistance
-						&& (projection.distance > maximumFrontageDistance + maximumBuildingFootprint()
-							|| !hasFrontLotOnSameEdge(m_world, center, building, chunkCoord, col, row)))
+					if (isTooFarFromRoad(m_world, center, building, projection.distance, maximumDistance, chunkCoord, col, row))
 					{
-						++frontageDistanceCount; DBG_LOG(U"[BuildingFarFromRoad] type={} center=({:.0f}, {:.0f}) distance={:.1f} maximum={:.1f} farmRoad={}"_fmt(static_cast<int>(building.type),center.x,center.y,projection.distance,maximumFrontageDistance,edge->farmAccess));
+						++frontageDistanceCount; DBG_LOG(U"[BuildingFarFromRoad] type={} center=({:.0f}, {:.0f}) distance={:.1f} maximum={:.1f} farmRoad={}"_fmt(static_cast<int>(building.type),center.x,center.y,projection.distance,maximumDistance,edge->farmAccess));
 					}
 				}
 			}

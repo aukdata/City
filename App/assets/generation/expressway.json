@@ -22,7 +22,7 @@
   "nodeSpacing": 220,
   "maximumViaductHeight": 35,
   "maximumTunnelDepth": 250,
-  "roadClearanceMargin": 1.6,
+  "roadClearanceMargin": 3.2,
   "waterClearance": 8,
   "waterTunnelCover": 12,
   "borderSearchDistance": 9000,
