@@ -30,7 +30,7 @@
   "regionalCityAxisDistance": 14000,
   "interchangeOffset": 450,
   "interchangeSpacing": 4500,
-  "interchangeTownDistance": 4500,
+  "interchangeTownDistance": 6500,
   "interchangeEndMargin": 1200,
   "rampLaneWidth": 3.5,
   "rampOuterShoulder": 2.5,

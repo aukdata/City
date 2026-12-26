@@ -50,7 +50,15 @@ namespace
 		{
 			const size_t i = segmentAt(station);
 			const double span = Max(1e-6, stations[i] - stations[i - 1]);
-			return points[i - 1].lerp(points[i], Clamp((station - stations[i - 1]) / span, 0.0, 1.0));
+			const double t = Clamp((station - stations[i - 1]) / span, 0.0, 1.0);
+			// 標本の間を弦で結ぶと円弧から矢の高さだけ外れ、分合流の短い区間で曲率が跳ねる。前後の標本から曲線で補間する。
+			const auto slope = [&](size_t index)
+			{
+				const size_t before = index > 0 ? index - 1 : 0, after = Min(index + 1, points.size() - 1);
+				return (points[after] - points[before]) / Max(1e-6, stations[after] - stations[before]) * span;
+			};
+			const double t2 = t * t, t3 = t2 * t;
+			return points[i - 1] * (2 * t3 - 3 * t2 + 1) + slope(i - 1) * (t3 - 2 * t2 + t) + points[i] * (3 * t2 - 2 * t3) + slope(i) * (t3 - t2);
 		}
 		[[nodiscard]] double height(double station) const
 		{
@@ -98,12 +106,24 @@ namespace
 			m_cost.assign(static_cast<size_t>(m_size) * m_size, 1.0f);
 			for (const auto& town : towns)
 			{
-				const double radius = town.radius + settings().expressway_settlementClearance;
+				const double clearance = settings().expressway_settlementClearance;
+				const auto& footprint = town.plan.footprint;
+				const double radius = footprint.empty() ? town.radius + clearance : town.plan.halfExtent.length() + clearance;
 				const int x0 = Max(0, static_cast<int>((town.center.x - radius) / m_cell)), x1 = Min(m_size - 1, static_cast<int>((town.center.x + radius) / m_cell));
 				const int z0 = Max(0, static_cast<int>((town.center.y - radius) / m_cell)), z1 = Min(m_size - 1, static_cast<int>((town.center.y + radius) / m_cell));
 				for (int z = z0; z <= z1; ++z) for (int x = x0; x <= x1; ++x)
 				{
-					const double distance = Vec2{ (x + .5) * m_cell, (z + .5) * m_cell }.distanceFrom(town.center);
+					const Vec2 offset = Vec2{ (x + .5) * m_cell, (z + .5) * m_cell } - town.center;
+					if (!footprint.empty())
+					{
+						// 市街地の中は一様に避け、縁から離れるほど費用を下げる。
+						const Vec2 local{ offset.dot(town.gridAxisX), offset.dot(town.gridAxisZ) };
+						const Vec2 beyond{ Max(0.0, Abs(local.x) - town.plan.halfExtent.x), Max(0.0, Abs(local.y) - town.plan.halfExtent.y) };
+						const double outside = Max(0.0, -footprint.outlineDistance(local)) + beyond.length();
+						m_cost[z * m_size + x] += static_cast<float>(settings().expressway_settlementPenalty * Max(0.0, 1 - outside / clearance));
+						continue;
+					}
+					const double distance = offset.length();
 					if (distance >= radius) { continue; }
 					m_cost[z * m_size + x] += static_cast<float>(settings().expressway_settlementPenalty * (1 - Square(distance / radius)));
 				}
@@ -430,6 +450,10 @@ namespace
 			const Vec2 position = line.points[i];
 			const double ground = groundAt(world, position), station = line.stations[i];
 			double minimum = Max(c.railway_minimumAltitude, ground - c.expressway_maximumTunnelDepth * line.structureScale), maximum = ground + c.expressway_maximumViaductHeight * line.viaductScale;
+			// 入り江の橋は海底ではなく水面からの高さで制限する。橋脚を立てられない深さは対象にしない。
+			constexpr double kMaximumPierDepth = 60;
+			const double surface = world.waterPlanningHeight(position.x, position.y);
+			if (surface > ground && surface - ground < kMaximumPierDepth) { maximum = Max(maximum, surface + c.expressway_maximumViaductHeight * line.viaductScale); }
 			double roadClearance = -1e9, underpass = 1e9;
 			const Vec2 side = rightOf(line.tangent(station));
 			for (const double lateral : { -margin, 0.0, margin })
@@ -440,6 +464,18 @@ namespace
 				roadClearance = Max(roadClearance, corridor.second + c.expressway_roadClearanceMargin);
 				underpass = Min(underpass, corridor.first - c.expressway_roadClearanceMargin);
 				if (terrain < water + 1) { roadClearance = Max(roadClearance, water + c.expressway_waterClearance); underpass = Min(underpass, terrain - c.expressway_waterTunnelCover); }
+			}
+			// 標本の間を横切る細い道も拾う。隣の標本との中間まで 10m おきに調べ、近い側の標本の離隔に含める。
+			const double before = i > 0 ? (station - line.stations[i - 1]) * .5 : 0, after = i + 1 < line.points.size() ? (line.stations[i + 1] - station) * .5 : 0;
+			for (double along = -before; along <= after; along += 10)
+			{
+				const Vec2 center = line.at(station + along);
+				for (const double lateral : { -margin, 0.0, margin })
+				{
+					const auto corridor = crossings.interval(center + side * lateral, c.expressway_roadClearanceMargin);
+					roadClearance = Max(roadClearance, corridor.second + c.expressway_roadClearanceMargin);
+					underpass = Min(underpass, corridor.first - c.expressway_roadClearanceMargin);
+				}
 			}
 			samples << RailCostProfile::Sample{ position, ground, minimum, maximum, roadClearance, underpass };
 		}
@@ -1410,8 +1446,12 @@ namespace
 	String interchangeName(const Settlement& town, StringView suffix) { return ExpresswayNetwork::routeBaseName(town.name) + String{ suffix }; }
 	String interchangeReading(const Settlement& town, StringView suffix) { return town.reading.isEmpty() ? String{} : town.reading + U" " + String{ suffix }; }
 
+	/// @brief IC の前後で本線を地盤付近に保つ区間の余裕 [m]。
+	constexpr double kInterchangeLevelMargin = 120;
+
+	/// @param levelClear IC の前後の、本線を地盤付近に保つ区間にも一般道が交差しないことを求めるか。
 	/// @brief IC の敷地（町側: 連絡路・料金所・取付道路、反対側: ループ）に一般道が入らないか。
-	bool interchangeSiteFree(const Line& line, double s, Vec2 townCenter, const TransportClearance& crossings)
+	bool interchangeSiteFree(const World& world, const Line& line, double s, Vec2 townCenter, const TransportClearance& crossings, bool levelClear = true)
 	{
 		const auto& c = settings();
 		const Vec2 right = rightOf(line.tangent(s));
@@ -1419,6 +1459,12 @@ namespace
 		const auto layout = TrumpetLayout::make();
 		const double townReach = layout.stemSouth + 30 + c.expressway_tollStemLength + c.expressway_accessLength;
 		const double farReach = layout.loopCenter.y + layout.radius + 90;
+		// IC の前後も本線を地盤付近に保つので、そこで一般道と交差すると上下の間隔を取れない。
+		const double level = layout.reach() + kInterchangeLevelMargin;
+		for (double along = -level; levelClear && along <= level; along += 10)
+		{
+			if (crossings.interval(line.at(Clamp(s + along, 0.0, line.length())), 12).second > -1e8) { return false; }
+		}
 		for (double along = -layout.reach(); along <= layout.reach(); along += 40)
 		{
 			const Vec2 point = line.at(Clamp(s + along, 0.0, line.length()));
@@ -1426,14 +1472,17 @@ namespace
 			{
 				// 町側の連絡路は中心付近だけ、本線沿いは全長を調べる。
 				if (lateral > 40 && Abs(along) > 140) { continue; }
-				if (crossings.interval(point + right * (lateral * townSide), 12).second > -1e8) { return false; }
+				const Vec2 site = point + right * (lateral * townSide);
+				if (crossings.interval(site, 12).second > -1e8) { return false; }
+				// 料金所や取付道路の先が川の中にあると、一般道へつながらない。
+				if (Abs(lateral) > 40 && !landAt(world, site)) { return false; }
 			}
 		}
 		return true;
 	}
 
 	/// @brief 路線沿いの町へ IC を割り当てる。間隔・端部・JCT からの離隔を守る。
-	Array<Interchange> chooseInterchanges(const Line& line, const Array<Settlement>& towns, const Array<double>& avoidStations, bool lineEndsAtBorder,
+	Array<Interchange> chooseInterchanges(const World& world, const Line& line, const Array<Settlement>& towns, const Array<double>& avoidStations, bool lineEndsAtBorder,
 		const TransportClearance& crossings)
 	{
 		const auto& c = settings();
@@ -1456,16 +1505,19 @@ namespace
 			const double upper = line.length() - (lineEndsAtBorder ? endMargin : TrumpetLayout::make().auxiliaryReach() + 200);
 			// 取付道路と本線の跨道部が既存道路と重ならない位置まで、IC を路線方向へずらす。
 			// IC の敷地（町側: 連絡路・料金所・取付道路、反対側: ループ）に一般道が入らない位置を探す。
-			const auto free = [&](double s) { return interchangeSiteFree(line, s, towns[candidate.town].center, crossings); };
+			const auto free = [&](double s, bool levelClear) { return interchangeSiteFree(world, line, s, towns[candidate.town].center, crossings, levelClear); };
 			double station = Clamp(candidate.station, endMargin, upper);
 			bool placed = false;
-			for (double shift = 0; shift <= 1200 && !placed; shift += 100)
+			for (const bool levelClear : { true, false })
 			{
-				for (const double sign : { 1.0, -1.0 })
+				for (double shift = 0; shift <= 1200 && !placed; shift += 100)
 				{
-					const double trial = candidate.station + shift * sign;
-					if (trial < endMargin || trial > upper || !free(trial)) { continue; }
-					station = trial; placed = true; break;
+					for (const double sign : { 1.0, -1.0 })
+					{
+						const double trial = candidate.station + shift * sign;
+						if (trial < endMargin || trial > upper || !free(trial, levelClear)) { continue; }
+						station = trial; placed = true; break;
+					}
 				}
 			}
 			if (!placed) { continue; }
@@ -1484,7 +1536,7 @@ namespace
 		for (const auto& ic : interchanges)
 		{
 			// トランペット型は本線を地盤付近に保ち、連絡路の跨道橋とループを地盤から組み立てる。
-			const double reach = TrumpetLayout::make().reach() + 120;
+			const double reach = TrumpetLayout::make().reach() + kInterchangeLevelMargin;
 			rules << Constraint{ ic.station - reach, ic.station + reach, -2.5, 2.5 };
 		}
 	}
@@ -1631,7 +1683,7 @@ namespace
 			for (const auto& candidate : candidates)
 			{
 				const Vec2 townCenter = towns[candidate.town].center;
-				if (strict && !interchangeSiteFree(line, candidate.station, townCenter, crossings)) { continue; }
+				if (strict && !interchangeSiteFree(world, line, candidate.station, townCenter, crossings, false)) { continue; }
 				// 現在の縦断で形が成立しない位置は、解き直しても成立しにくいので先に除く。
 				line.heights = solvedHeights;
 				if (!trumpetGeometry(line, candidate.station, townCenter, plannedWay(line), &world).failure.isEmpty()) { continue; }
@@ -1655,12 +1707,25 @@ namespace
 		return false;
 	}
 
-	/// @brief 町の外側へ置いた IC 誘導点。地区半径の外へ出し、路線軸に寄せる。
+	/// @brief 町の外側へ置いた IC 誘導点。市街地の縁の外へ出し、路線軸に寄せる。
 	Vec2 interchangeSite(const Settlement& town, Vec2 axisPoint)
 	{
 		Vec2 outward = axisPoint - town.center;
 		if (outward.lengthSq() < 1) { outward = Vec2{ 1, 0 }; }
-		return town.center + outward.normalized() * (town.radius + settings().expressway_interchangeOffset);
+		outward.normalize();
+		// 市街地は地区半径より大きく不規則に広がるので、その向きで最後に市街地と重なる所から測る。
+		double edge = town.radius;
+		const auto& footprint = town.plan.footprint;
+		if (!footprint.empty())
+		{
+			const Vec2 direction{ outward.dot(town.gridAxisX), outward.dot(town.gridAxisZ) };
+			const double reach = town.plan.halfExtent.length();
+			for (double distance = edge; distance <= reach; distance += UrbanMorphology::Footprint::kCell)
+			{
+				if (footprint.outlineDistance(direction * distance) > 0) { edge = distance; }
+			}
+		}
+		return town.center + outward * (edge + settings().expressway_interchangeOffset);
 	}
 
 	/// @brief 町の並びから本線の通過点を作る。両端は地図端の陸地、なければ最後の町の先で止める。
@@ -1887,7 +1952,7 @@ namespace ExpresswayNetwork
 				{
 					const auto& town = settlements[i];
 					if (town.kind == MapGenerator::SettlementKind::RuralSettlement) { continue; }
-					const double distance = routes.front().line.nearest(town.center).second - town.radius;
+					const double distance = routes.front().line.nearest(town.center).second - Max<double>(town.radius, town.plan.footprint.empty() ? 0.0 : Min(town.plan.halfExtent.x, town.plan.halfExtent.y));
 					const double score = distance * (town.kind == MapGenerator::SettlementKind::RegionalCity ? 1.6 : 1.0);
 					if (distance > c.expressway_junctionTargetDistance && score > farthest) { farthest = score; target = static_cast<int>(i); }
 				}
@@ -1967,7 +2032,7 @@ namespace ExpresswayNetwork
 			// ---- IC と縦断 ----
 			Array<double> mainAvoid;
 			if (mainRoute.branch) { mainAvoid << mainRoute.branch->station; }
-			mainRoute.interchanges = chooseInterchanges(mainRoute.line, settlements, mainAvoid, corridor->endBorder, crossings);
+			mainRoute.interchanges = chooseInterchanges(world, mainRoute.line, settlements, mainAvoid, corridor->endBorder, crossings);
 			{
 				Array<Constraint> rules;
 				if (mainRoute.branch)
@@ -2012,7 +2077,7 @@ namespace ExpresswayNetwork
 		{
 			auto& branch = routes[1];
 			const auto& junction = *mainRoute.branch;
-			branch.interchanges = chooseInterchanges(branch.line, settlements, { 0.0 }, true, crossings);
+			branch.interchanges = chooseInterchanges(world, branch.line, settlements, { 0.0 }, true, crossings);
 			const double split = c.expressway_junctionFlyoverClearance * .5 / Max(100.0, c.expressway_junctionSplitLength);
 			const double start = mainRoute.line.height(junction.station) + c.expressway_junctionFlyoverClearance * .5;
 			const double end = groundAt(world, branch.line.points.back()) + 1;
@@ -2366,6 +2431,8 @@ namespace ExpresswayNetwork
 				const Vec3 outerPosition = roads.getNode(outer)->position;
 				// 取付道路は近い一般道へつなぐ。町から離れた IC は探索半径を 4 倍まで広げる。
 				bool connected = false;
+				// 失敗した接続先のすぐ隣は同じ理由で失敗しやすいので、離れた接続先へ順に替える。
+				Array<Vec2> tried;
 				for (const double radius : { c.expressway_accessConnectRadius, c.expressway_accessConnectRadius * 4 })
 				{
 					if (connected) { break; }
@@ -2387,13 +2454,20 @@ namespace ExpresswayNetwork
 						targets << Target{ candidate.id, distance * (arterial ? .6 : 1.0) * (toward > -.2 ? 1.0 : 2.5) };
 					}
 					targets.sort_by([](const Target& a, const Target& b) { return a.score < b.score; });
-					for (size_t attempt = 0; attempt < Min<size_t>(4, targets.size()) && !connected; ++attempt)
+					constexpr double kTargetSeparation = 300;
+					constexpr int kAttemptsPerRadius = 8;
+					int attempts = 0;
+					for (size_t index = 0; index < targets.size() && attempts < kAttemptsPerRadius && !connected; ++index)
 					{
-						const Vec3 goal = roads.getNode(targets[attempt].node)->position;
+						const Vec3 goal = roads.getNode(targets[index].node)->position;
+						if (tried.any([&](Vec2 point) { return point.distanceFrom(flat(goal)) < kTargetSeparation; })) { continue; }
+						tried << flat(goal);
+						++attempts;
 						const auto found = RoadAlignment::find(world, outerPosition, goal, RoadType::Arterial, 30000);
-						if (!found || crossesSegments(found->curves, mainlineSegments)) { continue; }
+						const bool blocked = found && crossesSegments(found->curves, mainlineSegments);
+						if (!found || blocked) { DBG_LOG(U"[ExpresswayAccess] name={} target=({:.0f},{:.0f}) reason={}"_fmt(ic.name, goal.x, goal.z, blocked ? U"crosses-mainline" : U"no-route")); continue; }
 						auto ids = RoadAutoPlace::buildAlignment(roads, world, found->curves, connector, .5f);
-						if (ids.isEmpty()) { continue; }
+						if (ids.isEmpty()) { DBG_LOG(U"[ExpresswayAccess] name={} target=({:.0f},{:.0f}) reason=placement"_fmt(ic.name, goal.x, goal.z)); continue; }
 						for (const int id : ids) { roads.getEdge(id)->edgeState = EdgeState::Open; }
 						roads.resolveIntersections(*std::min_element(ids.begin(), ids.end()), &ids);
 						for (const int id : ids) { if (auto* edge = roads.getEdge(id)) { edge->edgeState = EdgeState::Open; accessEdges << id; } }
