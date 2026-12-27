@@ -627,10 +627,15 @@ void registerCityGenerationTests(TestRunner& runner)
 				report << U"scenario={} visibleBarCenters={} expectedBarCenters={}"_fmt(scenario, visiblePaint, expectedPaint);
 				if (scenario == 10)
 				{
+					// 外側線は、車線の外端を舗装の端から10cm内側へ寄せた位置に引かれる。
+					const auto& approach = *network.edges().begin();
+					double laneEdge = 0;
+					for (const auto& lane : approach.lanes) { laneEdge = Max<double>(laneEdge, Max(Abs(lane.offsetA_L), Abs(lane.offsetA_R))); }
+					const double edgeLine = Min<double>(laneEdge, RoadGeometry::roadbedRangeAt(approach, 0.5f).right - 0.1);
 					int seamVisible = 0, seamSamples = 0;
 					for (int z = -10; z <= 10; ++z)
 					{
-						for (const double x : {-3.325,0.0,3.325})
+						for (const double x : {-edgeLine,0.0,edgeLine})
 						{
 							const Vec3 point = focus + Vec3{x, height(focus.x+x,focus.z+z)-focus.y+kRoadLineLift, static_cast<double>(z)};
 							const auto projected = camera.worldToScreenPoint(Float3{point});
@@ -640,12 +645,13 @@ void registerCityGenerationTests(TestRunner& runner)
 								const Point pixel{static_cast<int>(Round(projected.x))+dx,static_cast<int>(Round(projected.y))+dy};
 								if (!screenshot.inBounds(pixel)) { continue; }
 								const Color color = screenshot[pixel];
-								visible = visible || (color.r > 170 && color.g > 155);
+								// 中央線は黄色、外側線は白。外側線では、すぐ外の明るい灰色の縁石を線と数えない。
+								visible = visible || (color.r > 170 && color.g > 155 && (x == 0.0 || color.b > 200));
 							}
 							++seamSamples; seamVisible += visible;
 						}
 					}
-					report << U"seamVisible={} seamSamples={}"_fmt(seamVisible,seamSamples);
+					report << U"edgeLine={:.3f} seamVisible={} seamSamples={}"_fmt(edgeLine,seamVisible,seamSamples);
 					context.expect(seamVisible >= seamSamples * .90, U"Center and edge lines remain visible across a two-arm Intersection on a slope");
 					continue;
 				}
