@@ -48,7 +48,8 @@ Optional<RoadRenderer::DetailInput> RoadRenderer::makeDetailInput(const RoadEdge
 	}
 	DetailInput input{edge, *curve, HeightSnapshot{world, RectF{lower, upper - lower}.stretched(padding)},
 		LocationSigns::boundaries(*curve, m_municipalityLookup), std::move(guides),
-		RoadSign::poleMetadata(), GuideSign::poleMetadata(), marginA, marginB};
+		RoadSign::poleMetadata(), GuideSign::poleMetadata(), marginA, marginB,
+		MountainRoadGeometry::planGuardRail(network, world, edge)};
 	for (auto& part : input.edge.parts)
 	{
 		if (part.defId.isEmpty()) { continue; }
@@ -63,7 +64,7 @@ RoadRenderer::DetailResult RoadRenderer::buildDetails(const DetailInput& input)
 {
 	const Stopwatch timer{StartImmediately::Yes};
 	DetailResult result;
-	for (auto& data : buildFurnitureMeshData(input.edge, input.curve, input.heights, input.marginA, input.marginB))
+	for (auto& data : buildFurnitureMeshData(input.edge, input.curve, input.heights, input.guardRail, input.marginA, input.marginB))
 	{
 		for (auto& slice : MeshUploadSlices::split(std::move(data.mesh)))
 		{

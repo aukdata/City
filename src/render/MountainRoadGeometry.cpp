@@ -7,8 +7,13 @@
 namespace
 {
 	constexpr float kStationSpacing = 4;
-	constexpr double kValleySampleDistance = 25;
-	constexpr double kBarrierDrop = 1.5;
+	constexpr double kBridgeDrop = 1.5;          ///< 橋や高架で柵を置く高さ [m]
+	constexpr double kRoadsideHeight = 4;        ///< 路外の危険度が高いとみなす路側高さ [m]
+	constexpr double kRoadsideSteepness = .5;    ///< 同じく、のり面の傾き（高さ/水平距離）
+	constexpr double kWaterDepth = .3;           ///< 川とみなす水深 [m]
+	constexpr double kRailExtension = 20;        ///< 必要な区間の前後に延ばす長さ [m]
+	constexpr double kRailGap = 40;              ///< これより短い切れ目はつなぐ [m]
+	constexpr double kRailReach = 80;            ///< 隣の道をたどって調べる長さ [m]
 	constexpr double kWallRelief = .4;
 	constexpr double kWallOffset = .10;
 	constexpr double kSlopeProtectionWall = 1.6; ///< 法面保護を付ける擁壁の高さ [m]
@@ -27,13 +32,181 @@ namespace
 	{
 		BridgeStructure::quad(mesh,a,b,c,d);BridgeStructure::quad(mesh,d,c,b,a);
 	}
+
+	/// @brief 柵を別に持つ道（高速道路など）と農道には置かない。
+	bool railEligible(const RoadEdge& edge)
+	{
+		return edge.id>=0 && edge.hasRoadLanes() && edge.isRoadbedBuilt() && (!edge.farmAccess || edge.useElevation)
+			&& !edge.parts.any([](const RoadPart& part) { return part.type==RoadPartType::Guardrail || part.type==RoadPartType::Wall; });
+	}
+
+	/// @brief この地点の路外が、柵の要る危険な所か。
+	bool needsRail(const World& world,const RoadEdge& edge,const CubicBezier& curve,float arc,int side)
+	{
+		const Vec3 center=curve.positionAt(arc),right=tangentToRight(curve.tangentAt(arc));
+		if (RoadEnvironment::coveredAt(world,center,edge.useElevation || edge.tunnel)) { return false; }
+		const auto range=RoadGeometry::structuralRangeAt(edge,arc/Max(.01f,curve.totalLength));
+		if (!range.valid) { return false; }
+		const double surface=RoadGeometry::surfaceY(edge,center,world.sampleHeight(static_cast<float>(center.x),static_cast<float>(center.z)));
+		const double offset=side<0 ? range.left : range.right;
+		const auto outside=[&](double distance) { return groundPosition(world,center+right*(offset+side*distance)); };
+		if (edge.useElevation) { return surface-outside(4).y>kBridgeDrop; }
+		for (const double distance : {4.0,8.0,12.0,16.0,20.0,25.0})
+		{
+			const double drop=surface-outside(distance).y;
+			if (drop>=kRoadsideHeight && drop>=distance*kRoadsideSteepness) { return true; }
+		}
+		for (const double distance : {4.0,10.0})
+		{
+			const Vec3 ground=outside(distance);
+			if (world.waterPlanningHeight(ground.x,ground.z)>ground.y+kWaterDepth) { return true; }
+		}
+		return false;
+	}
+}
+
+MountainRoadGeometry::GuardRail MountainRoadGeometry::planGuardRail(const RoadNetwork& roads,const World& world,const RoadEdge& edge)
+{
+	GuardRail result;
+	const auto curve=roads.getBezier(edge.id);
+	if (!curve || curve->totalLength<.1f || !railEligible(edge)) { return result; }
+	result.count=Max(1,static_cast<int>(Ceil(curve->totalLength/kStationSpacing)));
+	struct Station { double position; std::array<bool,2> need; };
+	Array<Station> stations;
+	const auto sample=[&](const RoadEdge& road,const CubicBezier& path,float arc,double position,bool reversed)
+	{
+		const bool left=needsRail(world,road,path,arc,-1),right=needsRail(world,road,path,arc,1);
+		stations << Station{position,reversed ? std::array<bool,2>{right,left} : std::array<bool,2>{left,right}};
+	};
+	/// 一本道でつながる先の道。交差点では柵を切り、出入口を空ける。
+	const auto follow=[&](int node,int from) -> const RoadEdge*
+	{
+		const auto* junction=roads.getNode(node);
+		if (!junction || junction->attachments.size()!=2) { return nullptr; }
+		for (const auto& attachment : junction->attachments)
+		{
+			const auto* next=roads.getEdge(attachment.edgeId);
+			if (attachment.edgeId!=from && next && railEligible(*next)) { return next; }
+		}
+		return nullptr;
+	};
+	for (const bool forward : {false,true})
+	{
+		int node=forward ? edge.nodeB : edge.nodeA,previous=edge.id;
+		double travelled=0;
+		while (travelled<kRailReach)
+		{
+			const auto* next=follow(node,previous);
+			if (!next || next->id==edge.id) { break; }
+			const auto path=roads.getBezier(next->id);
+			if (!path || path->totalLength<.1f) { break; }
+			const bool startsHere=next->nodeA==node,reversed=startsHere!=forward;
+			if (travelled==0)
+			{
+				// 両側の道の横方向と幅を平均し、つなぎ目の柵を同じ点で合わせる。
+				const float ownArc=forward ? curve->totalLength : 0,otherArc=startsHere ? 0 : path->totalLength;
+				const auto own=RoadGeometry::structuralRangeAt(edge,forward ? 1.0f : 0.0f),other=RoadGeometry::structuralRangeAt(*next,startsHere ? 0.0f : 1.0f);
+				const Vec3 sum=tangentToRight(curve->tangentAt(ownArc))+tangentToRight(path->tangentAt(otherArc))*(reversed ? -1 : 1);
+				if (!own.valid || !other.valid || sum.length()<1) { break; }
+				(forward ? result.end : result.start)=GuardRail::Joint{sum.normalized(),
+					{(own.left+(reversed ? -other.right : other.left))*.5,(own.right+(reversed ? -other.left : other.right))*.5}};
+			}
+			const double limit=Min<double>(path->totalLength,kRailReach-travelled);
+			for (double along=kStationSpacing;along<=limit;along+=kStationSpacing)
+			{
+				const double position=travelled+along;
+				sample(*next,*path,static_cast<float>(startsHere ? along : path->totalLength-along),forward ? curve->totalLength+position : -position,reversed);
+			}
+			travelled+=path->totalLength; previous=next->id; node=startsHere ? next->nodeB : next->nodeA;
+		}
+	}
+	for (int i=0;i<=result.count;++i)
+	{
+		const float arc=curve->totalLength*static_cast<float>(i)/result.count;
+		sample(edge,*curve,arc,arc,false);
+	}
+	stations.sort_by([](const Station& a,const Station& b) { return a.position<b.position; });
+	for (int side=0;side<2;++side)
+	{
+		// 必要な地点を前後へ延ばした区間を並べ、短い切れ目をつなぐ。
+		Array<std::pair<double,double>> spans;
+		for (const auto& station : stations)
+		{
+			if (!station.need[side]) { continue; }
+			const double low=station.position-kRailExtension,high=station.position+kRailExtension;
+			if (!spans.isEmpty() && low-spans.back().second<=kRailGap) { spans.back().second=high; }
+			else { spans.emplace_back(low,high); }
+		}
+		result.covered[side].resize(result.count,false);
+		for (int i=0;i<result.count;++i)
+		{
+			const double middle=curve->totalLength*(i+.5)/result.count;
+			result.covered[side][i]=spans.any([&](const std::pair<double,double>& span) { return middle>=span.first && middle<=span.second; });
+		}
+	}
+	return result;
+}
+
+/// @brief 計画した区間に、波形の横梁と支柱と視線誘導標を並べる。
+template<class Heights>
+void buildGuardRail(MountainRoadGeometry::Geometry& result,const RoadEdge& edge,const CubicBezier& curve,
+	const Heights& world,const MountainRoadGeometry::GuardRail& rail,float start,float end)
+{
+	const float length=curve.totalLength;
+	// 隣の道へ続く端では、つなぎ目の舗装の上も節点まで柵を通す。
+	const float low=rail.start ? 0 : start,high=rail.end ? length : end;
+	for (const int side : {-1,1})
+	{
+		const auto& covered=rail.covered[side<0 ? 0 : 1];
+		const auto anchor=[&](float arc)
+		{
+			Vec3 center=curve.positionAt(arc),right=tangentToRight(curve.tangentAt(arc));
+			const auto range=RoadGeometry::structuralRangeAt(edge,arc/length);
+			double offset=side<0 ? range.left : range.right;
+			for (const auto& [joint,here] : {std::pair{&rail.start,arc<=0},std::pair{&rail.end,arc>=length}})
+			{
+				if (here && *joint) { right=(*joint)->right; offset=(*joint)->offset[side<0 ? 0 : 1]; }
+			}
+			center.y=RoadGeometry::surfaceY(edge,center,world.sampleHeight(static_cast<float>(center.x),static_cast<float>(center.z)));
+			return std::pair{center+right*(offset+side*kWallOffset),right};
+		};
+		const auto post=[&](const Vec3& foot) { TreeGeometry::branch(result.rail,foot,foot+Vec3{0,.85,0},.055); };
+		for (int i=0;i<rail.count;++i)
+		{
+			if (!covered[i]) { continue; }
+			const float from=Max(low,length*i/rail.count),to=Min(high,length*(i+1)/rail.count);
+			if (to-from<.05f || !RoadEnvironment::outdoorSpan(world,curve,from,to,edge.useElevation || edge.tunnel)) { continue; }
+			const auto [first,rightA]=anchor(from); const auto [last,rightB]=anchor(to);
+			post(first);
+			constexpr std::array<double,5> heights{.53,.61,.69,.77,.85};
+			constexpr std::array<double,5> folds{0,.055,0,.055,0};
+			for (size_t index=0;index+1<heights.size();++index)
+			{
+				const Vec3 p=first+Vec3{0,heights[index],0}+rightA*(side*folds[index]);
+				const Vec3 q=first+Vec3{0,heights[index+1],0}+rightA*(side*folds[index+1]);
+				const Vec3 r=last+Vec3{0,heights[index+1],0}+rightB*(side*folds[index+1]);
+				const Vec3 s=last+Vec3{0,heights[index],0}+rightB*(side*folds[index]);
+				doubleQuad(result.rail,p,q,r,s);
+			}
+			const bool ends=i+1<rail.count ? !covered[i+1] : !rail.end;
+			if (ends) { post(last); }
+			if (i%3==0)
+			{
+				const Vec3 marker=first+rightA*(side*.18);
+				TreeGeometry::branch(result.posts,marker,marker+Vec3{0,1.02,0},.025);
+				MeshData reflector=MeshData::Sphere(.065,6);reflector.translate(Float3{marker+Vec3{0,.99,0}});
+				BridgeStructure::append(result.reflectors,reflector);
+			}
+		}
+	}
 }
 
 template<class Heights>
 MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const CubicBezier& curve,
-	const Heights& world,float start,float end)
+	const Heights& world,const MountainRoadGeometry::GuardRail& rail,float start,float end)
 {
 	MountainRoadGeometry::Geometry result;
+	buildGuardRail(result,edge,curve,world,rail,start,end);
 	for (const int side : {-1,1})
 	{
 		int station=0;
@@ -48,30 +221,7 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 			const auto rangeA=RoadGeometry::structuralRangeAt(edge,arc/curve.totalLength),rangeB=RoadGeometry::structuralRangeAt(edge,finish/curve.totalLength);
 			if (!rangeA.valid || !rangeB.valid) { continue; }
 			const double offsetA=side<0 ? rangeA.left : rangeA.right,offsetB=side<0 ? rangeB.left : rangeB.right;
-			const Vec3 outside=a+rightA*(offsetA+side*kValleySampleDistance);
-			const double drop=a.y-groundPosition(world,outside).y;
 			const Vec3 first=a+rightA*(offsetA+side*kWallOffset),last=b+rightB*(offsetB+side*kWallOffset);
-			if (drop>kBarrierDrop)
-			{
-				TreeGeometry::branch(result.rail,first,first+Vec3{0,.85,0},.055);
-				constexpr std::array<double,5> heights{.53,.61,.69,.77,.85};
-				constexpr std::array<double,5> folds{0,.055,0,.055,0};
-				for (size_t index=0;index+1<heights.size();++index)
-				{
-					const Vec3 p=first+Vec3{0,heights[index],0}+rightA*(side*folds[index]);
-					const Vec3 q=first+Vec3{0,heights[index+1],0}+rightA*(side*folds[index+1]);
-					const Vec3 r=last+Vec3{0,heights[index+1],0}+rightB*(side*folds[index+1]);
-					const Vec3 s=last+Vec3{0,heights[index],0}+rightB*(side*folds[index]);
-					doubleQuad(result.rail,p,q,r,s);
-				}
-				if (station%3==0)
-				{
-					const Vec3 post=first+rightA*(side*.18);
-					TreeGeometry::branch(result.posts,post,post+Vec3{0,1.02,0},.025);
-					MeshData reflector=MeshData::Sphere(.065,6);reflector.translate(Float3{post+Vec3{0,.99,0}});
-					BridgeStructure::append(result.reflectors,reflector);
-				}
-			}
 			if (edge.useElevation) { continue; }
 			Vec3 topA=groundPosition(world,first),topB=groundPosition(world,last);
 			topA.y=Max(first.y,topA.y)+.03;topB.y=Max(last.y,topB.y)+.03;
@@ -116,11 +266,11 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 	return result;
 }
 
-MountainRoadGeometry::Geometry MountainRoadGeometry::build(const RoadEdge& edge,const CubicBezier& curve,const World& world,float start,float end)
+MountainRoadGeometry::Geometry MountainRoadGeometry::build(const RoadEdge& edge,const CubicBezier& curve,const World& world,const GuardRail& rail,float start,float end)
 {
-	return buildMountainGeometry(edge,curve,world,start,end);
+	return buildMountainGeometry(edge,curve,world,rail,start,end);
 }
-MountainRoadGeometry::Geometry MountainRoadGeometry::build(const RoadEdge& edge,const CubicBezier& curve,const HeightSnapshot& world,float start,float end)
+MountainRoadGeometry::Geometry MountainRoadGeometry::build(const RoadEdge& edge,const CubicBezier& curve,const HeightSnapshot& world,const GuardRail& rail,float start,float end)
 {
-	return buildMountainGeometry(edge,curve,world,start,end);
+	return buildMountainGeometry(edge,curve,world,rail,start,end);
 }

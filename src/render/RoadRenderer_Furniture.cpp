@@ -26,6 +26,7 @@ namespace
 Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 	const RoadEdge& edge, const CubicBezier& bezier,
 	const HeightSnapshot& world,
+	const MountainRoadGeometry::GuardRail& guardRail,
 	float marginA, float marginB)
 {
 	StripRange range;
@@ -45,7 +46,7 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 	MeshData barrierMd;
 	MeshData barrierGlassMd;
 	MeshData lampMd;
-	const auto mountain=MountainRoadGeometry::build(edge,bezier,world,range.sStart,range.sEnd);
+	const auto mountain=MountainRoadGeometry::build(edge,bezier,world,guardRail,range.sStart,range.sEnd);
 
 	for (size_t partIndex = 0; partIndex < edge.parts.size(); ++partIndex)
 	{
@@ -282,7 +283,7 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 	return batches;
 }
 
-Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildStreetFurnitureBatches(const RoadEdge& edge,const CubicBezier& curve,const World& world,float marginA,float marginB) const
+Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildStreetFurnitureBatches(const RoadNetwork& network,const RoadEdge& edge,const CubicBezier& curve,const World& world,float marginA,float marginB) const
 {
 	RoadEdge resolved=edge;
 	for(auto& part:resolved.parts) if(!part.defId.isEmpty())
@@ -295,6 +296,6 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildStreetFurnitureBatches(con
 	for(const auto p:{curve.p0,curve.p1,curve.p2,curve.p3}) { lower.x=Min(lower.x,p.x);lower.y=Min(lower.y,p.z);upper.x=Max(upper.x,p.x);upper.y=Max(upper.y,p.z); }
 	HeightSnapshot heights{world,RectF{lower,upper-lower}.stretched(equipmentPadding(edge))};
 	Array<LaneLineBatch> batches;
-	for(auto& data:buildFurnitureMeshData(resolved,curve,heights,marginA,marginB)) { batches << LaneLineBatch{data.color,data.mesh,data.cable}; }
+	for(auto& data:buildFurnitureMeshData(resolved,curve,heights,MountainRoadGeometry::planGuardRail(network,world,edge),marginA,marginB)) { batches << LaneLineBatch{data.color,data.mesh,data.cable}; }
 	return batches;
 }

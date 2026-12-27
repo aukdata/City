@@ -7,8 +7,21 @@
 /// @details 高い切土の上は、国道41号の飛騨川沿いのような渓谷の道に多い吹付法面と格子状の法枠で覆う。
 namespace MountainRoadGeometry
 {
+	/// @brief 1本の道の左右（0: 左、1: 右）で、防護柵を置く区間。
+	/// @details 「防護柵の設置基準」にならう。路側が高く急な所と川に近い所に置き、前後に20m延ばし、近い区間どうしはつなぐ。
+	///   判定は隣の道まで続けて行うので、短い道に分かれていても柵は途切れない。
+	struct GuardRail
+	{
+		/// 隣の道と柵をつなぐ端。両側の道が同じ点を使う。
+		struct Joint { Vec3 right; std::array<double,2> offset; };
+		int count=0;                        ///< 道を等分した区間の数
+		std::array<Array<bool>,2> covered;  ///< 区間ごとに柵を置くか
+		Optional<Joint> start,end;
+	};
+	[[nodiscard]] GuardRail planGuardRail(const RoadNetwork& roads,const World& world,const RoadEdge& edge);
+
 	struct Geometry { MeshData wall, moss, rail, posts, reflectors, shotcrete, frame; };
-	[[nodiscard]] Geometry build(const RoadEdge& edge,const CubicBezier& curve,const World& world,float start,float end);
+	[[nodiscard]] Geometry build(const RoadEdge& edge,const CubicBezier& curve,const World& world,const GuardRail& rail,float start,float end);
 	/// @brief CPU worker overload sharing the same geometry algorithm.
-	[[nodiscard]] Geometry build(const RoadEdge& edge,const CubicBezier& curve,const HeightSnapshot& world,float start,float end);
+	[[nodiscard]] Geometry build(const RoadEdge& edge,const CubicBezier& curve,const HeightSnapshot& world,const GuardRail& rail,float start,float end);
 }

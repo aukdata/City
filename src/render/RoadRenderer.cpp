@@ -165,7 +165,7 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 			const auto bez = network.getBezier(edge.id);
 			if (!bez) return;
 			const Stopwatch cacheTimer{StartImmediately::Yes};
-			m_streetFurnitureCache[edge.id] = buildStreetFurnitureBatches(edge, *bez, world, marginA, marginB);
+			m_streetFurnitureCache[edge.id] = buildStreetFurnitureBatches(network, edge, *bez, world, marginA, marginB);
 			if(cacheTimer.msF()>20) { DBG_LOG(U"[RoadCacheCost] edge={} length={} stage=furniture ms={:.2f}"_fmt(edge.id,edge.length,cacheTimer.msF())); }
 			m_cacheBuildStats.furnitureMs += cacheTimer.msF();
 			++m_cacheBuildStats.furniture;

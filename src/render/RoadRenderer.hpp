@@ -11,6 +11,7 @@
 #include <Siv3D/ViewFrustum.hpp>
 #include "../world/HeightSnapshot.hpp"
 #include "../road/LocationSigns.hpp"
+#include "MountainRoadGeometry.hpp"
 #include "../road/RoadSign.hpp"
 #include "../gen/PowerLines.hpp"
 #include <future>
@@ -219,6 +220,7 @@ private:
 		Array<GuideSignPlacement> guides;
 		RoadSign::PoleMetadata signMeta; GuideSign::PoleMetadata guideMeta;
 		float marginA,marginB;
+		MountainRoadGeometry::GuardRail guardRail;
 	};
 	struct DetailResult { Array<LaneLineMeshData> furniture; Array<SignDraw> signs; Array<GuideSignMeshData> guides; double milliseconds=0; };
 	struct DetailJob
@@ -237,7 +239,7 @@ private:
 	static DetailResult buildDetails(const DetailInput& input);
 	static GuideSignDraw uploadGuideSign(const GuideSignMeshData& data);
 	void uploadCompletedDetails();
-	static Array<LaneLineMeshData> buildFurnitureMeshData(const RoadEdge& edge,const CubicBezier& curve,const HeightSnapshot& heights,float marginA,float marginB);
+	static Array<LaneLineMeshData> buildFurnitureMeshData(const RoadEdge& edge,const CubicBezier& curve,const HeightSnapshot& heights,const MountainRoadGeometry::GuardRail& guardRail,float marginA,float marginB);
 	static Array<SignDraw> buildSnapshotSigns(const DetailInput& input);
 	static Array<GuideSignMeshData> buildSnapshotGuides(const DetailInput& input);
 
@@ -412,7 +414,7 @@ private:
 	                                     float marginA, float marginB);
 
 	/// @brief 生活感を出す道路沿い設備（車・電柱・側溝・小看板）メッシュを生成する
-	Array<LaneLineBatch> buildStreetFurnitureBatches(const RoadEdge& edge, const CubicBezier& bezier,
+	Array<LaneLineBatch> buildStreetFurnitureBatches(const RoadNetwork& network, const RoadEdge& edge, const CubicBezier& bezier,
 	                                                const World& world,
 	                                                float marginA, float marginB) const;
 

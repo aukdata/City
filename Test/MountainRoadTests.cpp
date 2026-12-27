@@ -298,6 +298,51 @@ void registerMountainRoadTests(TestRunner& runner)
 			context.expect(underground ? changed==0 : changed>100,U"Outdoor signs, guide signs, route/country signs, poles and wires disappear only inside the tunnel");
 		}
 	});
+	runner.add(U"MountainRoad.GuardRailContinuity",[](TestContext& context)
+	{
+		// 谷側は z=33280 から 33360 までだけ急で、その先は平ら。道は長さ 25m の短い区間に分かれている。
+		World world;world.reserveChunks();world.setGenerationParams(42,WORLD_SIZE,WORLD_SIZE);
+		Grid<float> heights(HEIGHT_CELLS+1,HEIGHT_CELLS+1);
+		for (int z=0;z<=HEIGHT_CELLS;++z) for (int x=0;x<=HEIGHT_CELLS;++x)
+		{
+			const bool steep=z*16>=512 && z*16<=592;
+			heights[{x,z}]=static_cast<float>(70+(steep && x*16<512 ? Max(-40.0,(x*16-512)*.9) : 0.0));
+		}
+		world.installChunkDirect({32,32},HeightMapResult{heights,30,70});
+		RoadNetwork roads;Array<int> edges;int previous=roads.addNode({33285,70,33080});
+		for (int i=1;i<=20;++i)
+		{
+			const Vec3 a=roads.getNode(previous)->position,b{33285,70,33080+i*25.0};
+			const int next=roads.addNode(b);
+			edges << *roads.addEdge(previous,next,a.lerp(b,1.0/3),a.lerp(b,2.0/3),RoadType::Arterial,2);
+			auto& edge=*roads.getEdge(edges.back());edge.edgeState=EdgeState::Open;edge.designGrade=true;
+			GeneratedStreet::apply(edge,GeneratedStreet::describe(GeneratedStreet::Role::MountainPrefectural));
+			previous=next;
+		}
+		// 柵の横梁が覆う z の範囲を集め、切れ目がないことと前後の延長を確かめる。
+		Array<std::pair<double,double>> covered;size_t valleySide=0,hillSide=0;
+		for (const int id : edges)
+		{
+			const auto& edge=*roads.getEdge(id);const auto curve=*roads.getBezier(id);
+			const auto rail=MountainRoadGeometry::planGuardRail(roads,world,edge);
+			const auto geometry=MountainRoadGeometry::build(edge,curve,world,rail,3,curve.totalLength-3);
+			double low=Math::Inf,high=-Math::Inf;
+			for (const auto& vertex : geometry.rail.vertices)
+			{
+				low=Min<double>(low,vertex.pos.z);high=Max<double>(high,vertex.pos.z);
+				(vertex.pos.x<33285 ? valleySide : hillSide)++;
+			}
+			if (low<high) { covered << std::pair{low,high}; }
+		}
+		context.expect(!covered.isEmpty() && valleySide>0 && hillSide==0,U"Guardrail stands only on the steep side");
+		if (covered.isEmpty()) { return; }
+		covered.sort();
+		bool continuous=true;
+		for (size_t i=1;i<covered.size();++i) { continuous&=covered[i].first-covered[i-1].second<.2; }
+		context.expect(continuous,U"Guardrail does not break where short road edges join");
+		context.expect(covered.front().first<33280-15 && covered.back().second>33360+15,U"Guardrail extends beyond both ends of the steep section");
+		context.expect(covered.front().first>33280-60 && covered.back().second<33360+60,U"Guardrail is not placed along the flat ground");
+	});
 	runner.add(U"MountainRoad.ForestAndHillside",[](TestContext& context)
 	{
 		World world;world.reserveChunks();world.setGenerationParams(42,WORLD_SIZE,WORLD_SIZE);
@@ -308,7 +353,7 @@ void registerMountainRoadTests(TestRunner& runner)
 		const int start=roads.addNode(a),end=roads.addNode(b);
 		const int id=*roads.addEdge(start,end,a.lerp(b,1.0/3),a.lerp(b,2.0/3),RoadType::Arterial,2);
 		auto& edge=*roads.getEdge(id);edge.edgeState=EdgeState::Open;GeneratedStreet::apply(edge,GeneratedStreet::describe(GeneratedStreet::Role::Mountain));edge.designGrade=true;
-		const auto geometry=MountainRoadGeometry::build(edge,*roads.getBezier(id),world,4,396);
+		const auto geometry=MountainRoadGeometry::build(edge,*roads.getBezier(id),world,MountainRoadGeometry::planGuardRail(roads,world,edge),4,396);
 		context.expect(!geometry.wall.indices.isEmpty() && !geometry.rail.indices.isEmpty() && !geometry.moss.indices.isEmpty() && !geometry.reflectors.indices.isEmpty(),U"Mountain cross section includes a vegetated retaining wall and a valley barrier with reflectors");
 		for (const auto& vertex : geometry.wall.vertices) { context.expect(vertex.pos.x>33283,U"Retaining wall stays on the uphill side outside the carriageway"); }
 		for (const auto& vertex : geometry.rail.vertices) { context.expect(vertex.pos.x<33277,U"Guardrail follows the valley side, leaving both lanes clear"); }
