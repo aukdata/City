@@ -102,6 +102,8 @@ private:
 		double head, nearest=std::numeric_limits<double>::max(), bankClip=-.05;
 	};
 	ChannelCandidate channelGeometry(std::size_t index, double x, double z) const;
+	/// @brief 川岸から support [m] 以内に点があり得るか。平方根を使わずに遠い川を除く。
+	bool channelReaches(std::size_t index, double x, double z, double support) const;
 	void applyChannel(const ChannelCandidate& candidate, ChannelHead& state) const;
 	/// @brief Linear-reservoir factors for the last timestep; the simulation always uses the same step.
 	std::vector<double> m_channelDecay,m_channelRelease;

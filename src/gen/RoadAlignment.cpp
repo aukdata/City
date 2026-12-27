@@ -80,9 +80,10 @@ namespace
 		TransportMode mode = TransportMode::Road;
 		double maximumViaductHeight = Math::Inf;
 
-		Optional<double> cost(const CubicBezier& curve, double* tunnelLength = nullptr) const
+		/// @param radiusChecked 平面線形の曲線半径を呼び出し側が確かめてある。
+		Optional<double> cost(const CubicBezier& curve, double* tunnelLength = nullptr, bool radiusChecked = false) const
 		{
-			if (!RoadAlignment::respectsLimits(curve,type,mode)) { return none; }
+			if (!RoadAlignment::respectsGrade(curve,type,mode) || (!radiusChecked && !RoadAlignment::respectsRadius(curve,type,mode))) { return none; }
 			for (const Vec3 point : {curve.p0,curve.p3})
 			{
 				if (point.x<lower.x || point.z<lower.y || point.x>upper.x || point.z>upper.y) { return none; }
@@ -124,8 +125,17 @@ namespace
 
 bool RoadAlignment::respectsLimits(const CubicBezier& curve,RoadType type,TransportMode mode)
 {
+	return respectsGrade(curve,type,mode) && respectsRadius(curve,type,mode);
+}
+
+bool RoadAlignment::respectsRadius(const CubicBezier& curve,RoadType type,TransportMode mode)
+{
+	return !(curve.minimumHorizontalRadius()+.001<RoadDesignLimits::forType(type,mode).minimumRadius);
+}
+
+bool RoadAlignment::respectsGrade(const CubicBezier& curve,RoadType type,TransportMode mode)
+{
 	const auto limits=RoadDesignLimits::forType(type,mode);
-	if (curve.minimumHorizontalRadius()+.001<limits.minimumRadius) { return false; }
 	for (int i=0;i<=16;++i)
 	{
 		const Vec3 tangent=curve.tangent(i/16.0f);
@@ -515,12 +525,14 @@ Optional<RoadAlignment::Result> RoadAlignment::find(const World& world,Vec3 star
 				const double level=std::round((current.point.y+rise*fraction)/GenerationSettings::get().routing_heightStep)*GenerationSettings::get().routing_heightStep;
 				if (Abs(level-current.point.y)<=rise+1e-8 && !heights.contains(level)) { heights << level; }
 			}
+			// 高さだけが違う候補は平面線形が同じなので、曲線半径は1回だけ調べる。
+			if (!respectsRadius(profile(current.point,end,forward,endDirection,horizontal(end-current.point).length()/3),type,mode)) { continue; }
 			for (double height : heights)
 			{
 				end.y=height;
 				const CubicBezier curve=profile(current.point,end,forward,endDirection,horizontal(end-current.point).length()/3);
 				double tunnelLength=current.tunnelLength;
-				if (const auto cost=landscape.cost(curve,&tunnelLength))
+				if (const auto cost=landscape.cost(curve,&tunnelLength,true))
 				{
 					enqueue(end,heading,id,current.cost+*cost,tunnelLength);
 				}

@@ -158,6 +158,15 @@ namespace
 		}
 	}
 
+	/// @brief 外側線を舗装の端から内側へ寄せた横位置 [m]。
+	/// @details 舗装の端に中心を置くと、線の外側の半分が路盤の外へ切り落とされる。区間とつなぎ目で同じ位置を使い、線を途切れさせない。
+	float insidePavement(const RoadEdge& edge, float offset, float t)
+	{
+		constexpr float kInset = 0.1f;
+		const auto range = RoadGeometry::roadbedRangeAt(edge, t);
+		return range.valid && range.width() > kInset * 4 ? Clamp(offset, range.left + kInset, range.right - kInset) : offset;
+	}
+
 	EdgeLineInfo calcEdgeLineAt(const RoadNetwork& network, int nodeId, const World& world,
 	                            const RoadEdge& edge, float offset)
 	{
@@ -169,8 +178,7 @@ namespace
 		const float s = isNodeA
 			? Clamp(capRad - 0.1f, 0.0f, bez->totalLength * 0.45f)
 			: Clamp(bez->totalLength - capRad + 0.1f, bez->totalLength * 0.55f, bez->totalLength);
-		const auto range = RoadGeometry::roadbedRangeAt(edge,s / Max(0.01f,bez->totalLength));
-		if (range.valid && range.width() > 1.05f) { offset = Clamp(offset,range.left+0.525f,range.right-0.525f); }
+		offset = insidePavement(edge, offset, s / Max(0.01f, bez->totalLength));
 		const Vec3 pos = bez->positionAt(s);
 		const Vec3 rawTan = bez->tangentAt(s);
 		const Vec3 right = tangentToRight(rawTan);
@@ -574,7 +582,7 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildLaneLineBatches(
 			MeshData md;
 			appendDashedStrip(md.vertices, md.indices,
 			                  bezier, world,
-			                  lane.offsetA_R, lane.offsetB_R, lineStyle.lineWidth * 0.5f,
+			                  insidePavement(edge, lane.offsetA_R, 0), insidePavement(edge, lane.offsetB_R, 1), lineStyle.lineWidth * 0.5f,
 			                  lineStyle.dashLen, lineStyle.gapLen,
 			                  sStart, sEnd, static_cast<float>(kRoadLineLift), edge.usesDesignHeight());
 			if (!md.vertices.isEmpty())
@@ -591,7 +599,7 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildLaneLineBatches(
 			MeshData md;
 			appendDashedStrip(md.vertices, md.indices,
 			                  bezier, world,
-			                  lane.offsetA_L, lane.offsetB_L, lineStyle.lineWidth * 0.5f,
+			                  insidePavement(edge, lane.offsetA_L, 0), insidePavement(edge, lane.offsetB_L, 1), lineStyle.lineWidth * 0.5f,
 			                  lineStyle.dashLen, lineStyle.gapLen,
 			                  sStart, sEnd, static_cast<float>(kRoadLineLift), edge.usesDesignHeight());
 			if (!md.vertices.isEmpty())
@@ -824,8 +832,8 @@ static Array<RoadRenderer::LaneLineBatch> buildLaneLineBatchesFromPlacements(
 		}
 		// appendDashedStrip の横位置は道路の A 端（s=0）と B 端（s=全長）の値で、その間を線形に移る。
 		// 車線境界の線はその境界の両端の値をそのまま使う（節点の区画線の端とずれないように）。
-		const float offsetA = onBoundary ? lateralA : Clamp(marking.lateralCenter, startMin, startMax);
-		const float offsetB = onBoundary ? lateralB : Clamp(marking.lateralCenter, endMin, endMax);
+		const float offsetA = onBoundary ? insidePavement(edge, lateralA, 0) : Clamp(marking.lateralCenter, startMin, startMax);
+		const float offsetB = onBoundary ? insidePavement(edge, lateralB, 1) : Clamp(marking.lateralCenter, endMin, endMax);
 		const auto style = lineStyleFor(type);
 		appendDashedStrip(md.vertices, md.indices, bezier, world, offsetA, offsetB, halfLineWidth,
 			style.dashLen, style.gapLen, sStart, sEnd, static_cast<float>(kRoadLineLift), edge.usesDesignHeight(),

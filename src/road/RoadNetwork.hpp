@@ -106,6 +106,9 @@ public:
 	/// @brief ベジェ曲線を取得する（エッジ id が有効なら）
 	Optional<CubicBezier> getBezier(int edgeId) const;
 
+	/// @brief 道の曲線を必ず含む水平の範囲（制御点の外接矩形）。曲線の表を作らずに遠い道を除くために使う。
+	RectF getControlBounds(const RoadEdge& edge) const;
+
 	/// @brief エッジに TempOp を追加する（自動的に変更フラグを立てる）
 	void addTempOp(int edgeId, TempOp op);
 

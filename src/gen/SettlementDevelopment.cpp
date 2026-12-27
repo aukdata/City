@@ -616,20 +616,19 @@ namespace
 		float distance = 0.0f;
 	};
 
-	bool projectPointToEdgeXZ(const RoadNetwork& network, int edgeId, const Vec2& point, EdgeProjection& out)
+	bool projectPointToCurveXZ(const CubicBezier& bez, const Vec2& point, EdgeProjection& out)
 	{
-		const auto bez = network.getBezier(edgeId);
-		if (!bez || bez->totalLength <= 1e-3f) return false;
+		if (bez.totalLength <= 1e-3f) return false;
 
-		const int sampleCount = Max(32, static_cast<int>(Ceil(bez->totalLength / 8.0f)));
+		const int sampleCount = Max(32, static_cast<int>(Ceil(bez.totalLength / 8.0f)));
 		float bestArc = 0.0f;
 		double bestDistSq = Math::Inf;
 		int bestIndex = 0;
 
 		for (int i = 0; i <= sampleCount; ++i)
 		{
-			const float arc = bez->totalLength * (static_cast<float>(i) / sampleCount);
-			const Vec3 pos = bez->positionAt(arc);
+			const float arc = bez.totalLength * (static_cast<float>(i) / sampleCount);
+			const Vec3 pos = bez.positionAt(arc);
 			const double dx = pos.x - point.x;
 			const double dz = pos.z - point.y;
 			const double distSq = dx * dx + dz * dz;
@@ -641,14 +640,14 @@ namespace
 			}
 		}
 
-		float lo = bez->totalLength * (Max(bestIndex - 1, 0) / static_cast<float>(sampleCount));
-		float hi = bez->totalLength * (Min(bestIndex + 1, sampleCount) / static_cast<float>(sampleCount));
+		float lo = bez.totalLength * (Max(bestIndex - 1, 0) / static_cast<float>(sampleCount));
+		float hi = bez.totalLength * (Min(bestIndex + 1, sampleCount) / static_cast<float>(sampleCount));
 		for (int iter = 0; iter < 24; ++iter)
 		{
 			const float m1 = lo + (hi - lo) / 3.0f;
 			const float m2 = hi - (hi - lo) / 3.0f;
-			const Vec3 p1 = bez->positionAt(m1);
-			const Vec3 p2 = bez->positionAt(m2);
+			const Vec3 p1 = bez.positionAt(m1);
+			const Vec3 p2 = bez.positionAt(m2);
 			const double d1 = (p1.x - point.x) * (p1.x - point.x) + (p1.z - point.y) * (p1.z - point.y);
 			const double d2 = (p2.x - point.x) * (p2.x - point.x) + (p2.z - point.y) * (p2.z - point.y);
 			if (d1 < d2) hi = m2;
@@ -656,13 +655,13 @@ namespace
 		}
 
 		bestArc = (lo + hi) * 0.5f;
-		const Vec3 pos = bez->positionAt(bestArc);
-		const Vec3 tan = bez->tangentAt(bestArc);
+		const Vec3 pos = bez.positionAt(bestArc);
+		const Vec3 tan = bez.tangentAt(bestArc);
 		Vec2 tangent{ static_cast<float>(tan.x), static_cast<float>(tan.z) };
 		if (tangent.lengthSq() <= 1e-8f) return false;
 		tangent.normalize();
 
-		out.edgeT = Clamp(bestArc / bez->totalLength, 0.0f, 1.0f);
+		out.edgeT = Clamp(bestArc / bez.totalLength, 0.0f, 1.0f);
 		out.position = Vec2{ static_cast<float>(pos.x), static_cast<float>(pos.z) };
 		out.tangent = tangent;
 		out.right = Vec2{ tangent.y, -tangent.x };
@@ -671,6 +670,12 @@ namespace
 			(out.position.x - point.x) * (out.position.x - point.x)
 			+ (out.position.y - point.y) * (out.position.y - point.y)));
 		return true;
+	}
+
+	bool projectPointToEdgeXZ(const RoadNetwork& network, int edgeId, const Vec2& point, EdgeProjection& out)
+	{
+		const auto bez = network.getBezier(edgeId);
+		return bez && projectPointToCurveXZ(*bez, point, out);
 	}
 
 	struct EdgeFacingSlot
@@ -833,12 +838,17 @@ namespace
 		const float offsetFromEdge = halfBuilding + GenerationSettings::get().development_defaultBuildingSetbackM;
 		const Vec2 center{ settlement.center.x, settlement.center.y };
 
+		const double reach = UrbanMorphology::containmentRadius(settlement.plan, GenerationSettings::get().development_frontageCoverageMargin) + 1;
+
 		HashTable<int64, EdgeFacingSlot> bestByCell;
 
 		for (const auto& edge : network.edges())
 		{
 			if (edge.id < 0 || !edge.hasRoadLanes() || !edge.isRoadbedBuilt()) continue;
 			if (edge.roadType != RoadType::LocalRoad && edge.roadType != RoadType::Arterial) continue;
+			// 地区ごとに全道路を回るので、地区に届かない道は曲線を作る前に除く。
+			if (const RectF bounds = network.getControlBounds(edge);
+				center.distanceFrom(Vec2{Clamp(center.x, bounds.x, bounds.x + bounds.w), Clamp(center.y, bounds.y, bounds.y + bounds.h)}) > reach) { continue; }
 
 			const auto bez = network.getBezier(edge.id);
 			if (!bez || bez->totalLength <= 1.0f) continue;
@@ -889,7 +899,7 @@ namespace
 
 					const Vec2 cellCenter = cellCenterXZ(cc, gx, gz);
 					EdgeProjection projection;
-					if (!projectPointToEdgeXZ(network, edge.id, slotPos, projection)) continue;
+					if (!projectPointToCurveXZ(*bez, slotPos, projection)) continue;
 
 					const Vec2 toCell = slotPos - projection.position;
 					if (toCell.lengthSq() <= 1e-6f) continue;

@@ -308,8 +308,13 @@ namespace UrbanMosaic
 				const auto* node=network.getNode(id); if (!node || node->attachments.isEmpty() || node->attachments.size()>=5) { continue; }
 				append(node->position,parallelAtNode(*node));
 			}
+			const Vec2 desiredWorld=town.center+town.gridAxisX*desired.x+town.gridAxisZ*desired.y;
 			for (const auto& curve : backboneCurves)
 			{
+				// 制御点の外接矩形が届かない道には候補がない。
+				const Vec2 nearest{Clamp(desiredWorld.x,Min({curve.p0.x,curve.p1.x,curve.p2.x,curve.p3.x}),Max({curve.p0.x,curve.p1.x,curve.p2.x,curve.p3.x})),
+					Clamp(desiredWorld.y,Min({curve.p0.z,curve.p1.z,curve.p2.z,curve.p3.z}),Max({curve.p0.z,curve.p1.z,curve.p2.z,curve.p3.z}))};
+				if (nearest.distanceFrom(desiredWorld)>radius+1) { continue; }
 				Optional<Vec3> closest; Vec2 tangent{0,0}; double best=maximum;
 				// Leave room around the original collector junctions; existing nodes remain candidates.
 				for (float arc=18;arc<curve.totalLength-18;arc+=4)

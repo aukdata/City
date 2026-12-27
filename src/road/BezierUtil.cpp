@@ -20,6 +20,24 @@ namespace
 		}
 	};
 	constexpr SampleWeights kSampleWeights;
+
+	/// @brief 曲線全体の曲率を調べる標本ごとの、速度と加速度の重み。
+	struct CurvatureWeights
+	{
+		static constexpr int kSamples = 130; ///< 0〜1 を 128 等分した 129 点。2 点ずつ計算するため最後の点を重ねる。
+		alignas(16) double velocity[3][kSamples], acceleration[2][kSamples];
+
+		constexpr CurvatureWeights() : velocity{}, acceleration{}
+		{
+			for (int i = 0; i < kSamples; ++i)
+			{
+				const double t = (i < 128 ? i : 128) / 128.0, u = 1 - t;
+				velocity[0][i] = 3 * u * u; velocity[1][i] = 6 * u * t; velocity[2][i] = 3 * t * t;
+				acceleration[0][i] = 6 * u; acceleration[1][i] = 6 * t;
+			}
+		}
+	};
+	constexpr CurvatureWeights kCurvatureWeights;
 }
 
 CubicBezier::CubicBezier(Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3)
@@ -141,6 +159,34 @@ float CubicBezier::tFromArcLength(float s) const
 double CubicBezier::minimumHorizontalRadius(double from,double to) const
 	{
 		double maximumCurvature = 0;
+		if (from == 0 && to == 1)
+		{
+			// 道の経路探索で最も多く呼ばれる。下の一般の場合と同じ計算を 2 標本ずつ行い、結果は変えない。
+			const Vec3 v0 = p1-p0, v1 = p2-p1, v2 = p3-p2, a0 = p2-p1*2+p0, a1 = p3-p2*2+p1;
+			const auto velocity = [](double x, double y, double z, int i)
+			{
+				return _mm_add_pd(_mm_add_pd(_mm_mul_pd(_mm_set1_pd(x), _mm_load_pd(kCurvatureWeights.velocity[0] + i)),
+					_mm_mul_pd(_mm_set1_pd(y), _mm_load_pd(kCurvatureWeights.velocity[1] + i))), _mm_mul_pd(_mm_set1_pd(z), _mm_load_pd(kCurvatureWeights.velocity[2] + i)));
+			};
+			const auto acceleration = [](double x, double y, int i)
+			{
+				return _mm_add_pd(_mm_mul_pd(_mm_set1_pd(x), _mm_load_pd(kCurvatureWeights.acceleration[0] + i)),
+					_mm_mul_pd(_mm_set1_pd(y), _mm_load_pd(kCurvatureWeights.acceleration[1] + i)));
+			};
+			__m128d highest = _mm_setzero_pd(), slowest = _mm_set1_pd(Math::Inf);
+			for (int i = 0; i < CurvatureWeights::kSamples; i += 2)
+			{
+				const __m128d vx = velocity(v0.x, v1.x, v2.x, i), vz = velocity(v0.z, v1.z, v2.z, i);
+				const __m128d ax = acceleration(a0.x, a1.x, i), az = acceleration(a0.z, a1.z, i);
+				const __m128d speed = _mm_sqrt_pd(_mm_add_pd(_mm_mul_pd(vx, vx), _mm_mul_pd(vz, vz)));
+				const __m128d cross = _mm_andnot_pd(_mm_set1_pd(-0.0), _mm_sub_pd(_mm_mul_pd(vx, az), _mm_mul_pd(vz, ax)));
+				slowest = _mm_min_pd(slowest, speed);
+				highest = _mm_max_pd(highest, _mm_div_pd(cross, _mm_mul_pd(_mm_mul_pd(speed, speed), speed)));
+			}
+			if (_mm_movemask_pd(_mm_cmplt_pd(slowest, _mm_set1_pd(1e-8)))) { return 0; }
+			maximumCurvature = Max(_mm_cvtsd_f64(highest), _mm_cvtsd_f64(_mm_unpackhi_pd(highest, highest)));
+			return maximumCurvature > 1e-10 ? 1/maximumCurvature : Math::Inf;
+		}
 		for (int index = 0; index <= 128; ++index)
 		{
 			const double t = Math::Lerp(from,to,index / 128.0), u = 1-t;

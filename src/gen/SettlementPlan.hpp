@@ -274,6 +274,17 @@ namespace UrbanMorphology
 		return inCore(plan,point,margin) || fringeDistance(plan,point)<=GenerationSettings::get().settlements_fringeWidth+margin;
 	}
 
+	/// @brief contains() が真になり得る、町の中心からの最大距離。
+	inline double containmentRadius(const Plan& plan, double margin)
+	{
+		double radius=plan.halfExtent.length()+Abs(margin)*Math::Sqrt2;
+		for (const auto& street : plan.fringeStreets)
+		{
+			radius=Max(radius,Max(street.begin.length(),street.end.length())+GenerationSettings::get().settlements_fringeWidth+Abs(margin));
+		}
+		return radius;
+	}
+
 	/// @brief 市の中心から外周へ連続的に弱める密度。計画住宅地・農村・工業地は別の町割りを保つ。
 	inline double downtownIntensity(const Plan& plan, Vec2 point)
 	{

@@ -172,7 +172,9 @@ namespace RoadHierarchy
 				for (size_t j = low; j < chain.size() && middle[j] - middle[i] <= kWindow; ++j) { sum += items[chain[j]].relief * items[chain[j]].length; weight += items[chain[j]].length; }
 				const double mean = sum / weight;
 				samples << std::pair{mean, items[chain[i]].arterial ? items[chain[i]].length : 0.0};
-				items[chain[i]].ground = mean >= kMountainRelief && items[chain[i]].remote ? Ground::Mountain : mean >= kHillRelief ? Ground::Hill : Ground::Flat;
+				// 町から遠い三桁の国道は谷底を通り、400m四方では起伏が小さく出る。丘陵なみの起伏があれば山あいとみなす。
+				const bool valley = items[chain[i]].national && !items[chain[i]].trunk;
+				items[chain[i]].ground = mean >= (valley ? kHillRelief : kMountainRelief) && items[chain[i]].remote ? Ground::Mountain : mean >= kHillRelief ? Ground::Hill : Ground::Flat;
 			}
 			// 短い区間だけ断面が変わらないよう、山地とそれ以外の短い並びは前後に合わせる。
 			for (size_t start = 0; start < chain.size();)

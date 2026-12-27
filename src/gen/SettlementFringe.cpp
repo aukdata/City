@@ -31,9 +31,14 @@ namespace SettlementFringe
 		/// @brief 未分割の交差や近接した平行道路を作らない。共有する始終点だけを許す。
 		bool clearOfRoads(const RoadNetwork& network, Line proposed, int startNode, int endNode)
 		{
+			// 計画した道に近づき得ない道は、曲線を作る前に外接矩形で除く。
+			const double reach=GenerationSettings::get().fringe_roadClearance+1;
+			const RectF nearby=RectF::FromPoints(proposed.begin,proposed.end).stretched(reach);
 			for (const auto& edge : network.edges())
 			{
 				if (edge.id<0) { continue; }
+				const RectF bounds=network.getControlBounds(edge);
+				if (bounds.x>nearby.x+nearby.w || bounds.x+bounds.w<nearby.x || bounds.y>nearby.y+nearby.h || bounds.y+bounds.h<nearby.y) { continue; }
 				const auto curve=network.getBezier(edge.id);
 				if (!curve) { continue; }
 				const int steps=Max(2,static_cast<int>(Ceil(curve->totalLength/GenerationSettings::get().fringe_terrainStep)));

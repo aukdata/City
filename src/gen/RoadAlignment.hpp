@@ -29,4 +29,8 @@ namespace RoadAlignment
 	Optional<Result> meander(const World& world, const Array<CubicBezier>& curves, RoadType type);
 	/// @brief 曲線全体の勾配・曲率を検証する。
 	bool respectsLimits(const CubicBezier& curve, RoadType type, TransportMode mode = TransportMode::Road);
+	/// @brief 平面線形の曲線半径だけを調べる。
+	bool respectsRadius(const CubicBezier& curve, RoadType type, TransportMode mode = TransportMode::Road);
+	/// @brief 縦断勾配だけを調べる。
+	bool respectsGrade(const CubicBezier& curve, RoadType type, TransportMode mode = TransportMode::Road);
 }

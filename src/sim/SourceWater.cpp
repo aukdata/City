@@ -276,6 +276,7 @@ SourceWater::Sample SourceWater::sample(double x,double z,double terrainHeight) 
 		ChannelHead state{terrainHeight};
 		for (auto [i,last]=nearbyChannels(x,z);i!=last;++i)
 		{
+			if (!channelReaches(*i,x,z,std::min(kDryBankSupport,state.nearest))) { continue; }
 			const auto candidate=channelGeometry(*i,x,z);
 			if (candidate.distance>candidate.halfWidth+kDryBankSupport) { continue; }
 			applyChannel(candidate,state);
@@ -302,6 +303,16 @@ SourceWater::Sample SourceWater::sample(double x,double z,double terrainHeight) 
 	return {head,head-terrainHeight,false};
 }
 
+bool SourceWater::channelReaches(std::size_t index,double x,double z,double support) const
+{
+	const auto& c=m_channels[index];const double dx=c.x1-c.x0,dz=c.z1-c.z0;
+	const double t=std::clamp(((x-c.x0)*dx+(z-c.z0)*dz)/(dx*dx+dz*dz),0.0,1.0);
+	const double ex=x-c.x0-dx*t,ez=z-c.z0-dz*t;
+	// 丸め誤差で届く川を落とさないよう、わずかに広く取る。負の範囲は平方で比べられないので通す。
+	const double reach=(c.width0+(c.width1-c.width0)*t)*.5+support+1e-6;
+	return reach<0 || ex*ex+ez*ez<=reach*reach;
+}
+
 SourceWater::ChannelCandidate SourceWater::channelGeometry(std::size_t index,double x,double z) const
 {
 	const auto& c=m_channels[index];const double dx=c.x1-c.x0,dz=c.z1-c.z0;
@@ -326,6 +337,7 @@ void SourceWater::channelCandidates(double x,double z,std::vector<ChannelCandida
 	if (m_channels.empty() || x < 0.0 || z < 0.0 || x > m_width || z > m_height) { return; }
 	for (auto [i,last]=nearbyChannels(x,z);i!=last;++i)
 	{
+		if (!channelReaches(*i,x,z,kDryBankSupport)) { continue; }
 		const auto candidate=channelGeometry(*i,x,z);
 		if (candidate.distance<=candidate.halfWidth+kDryBankSupport) { out.push_back(candidate); }
 	}

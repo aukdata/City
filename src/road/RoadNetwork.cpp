@@ -321,6 +321,16 @@ Optional<CubicBezier> RoadNetwork::getBezier(int edgeId) const
 	return CubicBezier{ nA->position, e->ctrlA, e->ctrlB, nB->position };
 }
 
+RectF RoadNetwork::getControlBounds(const RoadEdge& edge) const
+{
+	const RoadNode* nA = getNode(edge.nodeA);
+	const RoadNode* nB = getNode(edge.nodeB);
+	if (!nA || !nB) { return RectF{edge.ctrlA.x, edge.ctrlA.z, 0, 0}; }
+	const double left = Min({nA->position.x, edge.ctrlA.x, edge.ctrlB.x, nB->position.x}), right = Max({nA->position.x, edge.ctrlA.x, edge.ctrlB.x, nB->position.x});
+	const double top = Min({nA->position.z, edge.ctrlA.z, edge.ctrlB.z, nB->position.z}), bottom = Max({nA->position.z, edge.ctrlA.z, edge.ctrlB.z, nB->position.z});
+	return RectF{left, top, right - left, bottom - top};
+}
+
 int RoadNetwork::edgeIndex(int id) const
 {
 	const auto it = m_edgeIdToIdx.find(id);

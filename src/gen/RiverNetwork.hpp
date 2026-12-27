@@ -54,7 +54,15 @@ public:
 	double waterLevel(Vec2 point) const
 	{
 		// 川から離れた升では、最寄りの川を調べるまでもなく水面の外にある。
-		if (const int cell=fineCell(point); cell>=0 && m_fineClearance[cell]>GenerationSettings::get().rivers_waterEdgeMargin) { return 0; }
+		if (const int cell=fineCell(point); cell>=0)
+		{
+			const double margin=GenerationSettings::get().rivers_waterEdgeMargin;
+			if (m_fineClearance[cell]>margin) { return 0; }
+			// 水際の余裕幅より遠い川は答えを変えないので、平方根を取る前に除く。
+			Sample sample;
+			for (uint32 i=m_fineOffsets[cell]; i<m_fineOffsets[cell+1]; ++i) { consider(m_fineIds[i],point,sample,margin); }
+			return sample.distance<=sample.halfWidth+margin ? sample.surface : 0;
+		}
 		const auto sample=nearest(point); return sample.distance<=sample.halfWidth+GenerationSettings::get().rivers_waterEdgeMargin ? sample.surface : 0;
 	}
 	double carveHeight(Vec2 point,double original) const
@@ -108,12 +116,14 @@ public:
 private:
 	static int64 key(int x,int z) { return static_cast<int64>(x)*0x100000000LL+static_cast<uint32>(z); }
 	/// @brief 川1本と点の関係を求め、水際までの距離が最も近ければ結果を差し替える。
-	void consider(int id,Vec2 point,Sample& result) const
+	/// @param limit 水際からこれより遠い川を除く [m]。
+	void consider(int id,Vec2 point,Sample& result,double limit=Math::Inf) const
 	{
 		const auto& reach=reaches[id]; const Vec2 a{reach.start.x,reach.start.z},b{reach.end.x,reach.end.z},delta=b-a;
 		const double t=Clamp((point-a).dot(delta)/Max(.01,delta.lengthSq()),0.0,1.0); const Vec2 center=a+delta*t;
-		const double distance=point.distanceFrom(center);
 		const double width=Math::Lerp(reach.halfWidth,reach.endHalfWidth,t);
+		if (const double outer=width+Min(limit,result.distance-result.halfWidth)+1e-6; outer>=0 && point.distanceFromSq(center)>outer*outer) { return; }
+		const double distance=point.distanceFrom(center);
 		if (distance-width<result.distance-result.halfWidth) { result={center,distance,Math::Lerp(reach.start.y,reach.end.y,t),width,id}; }
 	}
 	static constexpr double kFineCell=64;

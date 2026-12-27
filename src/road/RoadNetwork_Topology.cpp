@@ -696,7 +696,8 @@ bool RoadNetwork::removeDuplicateEdges(uint64 seed)
 		{
 			// Curves with different control-handle lengths do not reach the same
 			// physical place at the same parameter. Compare nearest corridor points.
-			const double tolerance=Min(8.0,Min(w1,w2)*0.5-0.15);
+			// 細い道の中心が太い道の路面の中にあれば、同じ場所に2本の道が重なっている。
+			const double tolerance=Min(8.0,Max(w1,w2)*0.5-0.15);
 			const auto followsCorridor=[&](const CubicBezier& source,const CubicBezier& target)
 			{
 				for (int sample=0;sample<=12;++sample)
