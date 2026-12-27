@@ -73,7 +73,7 @@ void registerCoreRefactoringTests(TestRunner& runner)
 	{
 		auto roads = fixture();
 		roads.getNode(1)->type = NodeType::Diverge;
-		context.expect(RoadBinary::write(U"TestResults/core_chunk.bin", 2, 3, roads.nodes(), roads.edges()), U"Chunk writes");
+		context.expect(RoadBinary::write(U"TestResults/core_chunk.bin", 2, 3, roads.nodes().toArray(), roads.edges().toArray()), U"Chunk writes");
 		Array<RoadNode> nodes; Array<RoadEdge> edges;
 		context.expect(RoadBinary::read(U"TestResults/core_chunk.bin", nodes, edges), U"Chunk reads");
 		context.expectEqual(nodes.size(), 3, U"All nodes restored");

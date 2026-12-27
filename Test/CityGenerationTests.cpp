@@ -433,9 +433,9 @@ void registerCityGenerationTests(TestRunner& runner)
 			for (int view = 0; view < 2; ++view)
 			{
 				const BasicCamera3D camera{ size, 40_deg, target + (view == 0 ? Vec3{ 0, 55, -55 } : Vec3{ 0, 150, -0.1 }), target };
-				const RenderTexture target{ size, TextureFormat::R8G8B8A8_Unorm_SRGB, HasDepth::Yes };
+				const RenderTexture image{ size, TextureFormat::R8G8B8A8_Unorm_SRGB, HasDepth::Yes };
 				{
-					const ScopedRenderTarget3D renderTarget{ target.clear(ColorF{ 0.05, 0.35, 0.7 }) };
+					const ScopedRenderTarget3D renderTarget{ image.clear(ColorF{ 0.05, 0.35, 0.7 }) };
 					const ScopedRenderStates3D state{ DepthStencilState::DepthTestWrite };
 					Graphics3D::SetCameraTransform(camera);
 					Graphics3D::SetSunDirection(Vec3{ 1, 2, -1 }.normalized());
@@ -445,7 +445,7 @@ void registerCityGenerationTests(TestRunner& runner)
 				}
 				Graphics3D::Flush();
 				Image screenshot;
-				target.readAsImage(screenshot);
+				image.readAsImage(screenshot);
 				context.expect(screenshot.save(testDirectory + U"Screenshot/acute_junction_{}_{}.png"_fmt(scenario, view)), U"Save acute junction review");
 			}
 		}

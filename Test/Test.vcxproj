@@ -190,6 +190,7 @@
     <ClCompile Include="..\src\render\RoadRenderer_Construction.cpp" />
     <ClCompile Include="..\src\render\RoadRenderer_Streaming.cpp" />
     <ClCompile Include="..\src\render\RoadRenderer_Async.cpp" />
+    <ClCompile Include="..\src\render\RoadRenderer_Clusters.cpp" />
     <ClCompile Include="..\src\gen\RoadAutoPlace.cpp" />
     <ClCompile Include="..\src\gen\RoadAlignment.cpp" />
     <ClCompile Include="..\src\ui\RoadPlanToolbar.cpp" />
