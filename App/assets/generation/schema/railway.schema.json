@@ -18,15 +18,14 @@
     "smoothingPasses",
     "profileHeightStep",
     "gradeCost",
-    "stationBaseElevation",
-    "stationRoadMargin",
-    "stationRoadClearance",
-    "stationSurveyRadius0",
-    "stationSurveyRadius1",
-    "stationSurveyRadius2",
-    "stationSurveyRoadMargin",
-    "stationApproachGrade",
-    "stationMaximumElevation",
+    "stationPlatformScale",
+    "stationClimbCost",
+    "stationHeightCostSquared",
+    "stationTerminalDemand",
+    "stationOverTrackCost",
+    "stationConcourseHeight",
+    "stationApproachLength",
+    "stationHeightReach",
     "stationStraightLead",
     "corridorMargin",
     "wideCorridorMargin",
@@ -123,47 +122,42 @@
       "minimum": 0.0,
       "maximum": 1000.0
     },
-    "stationBaseElevation": {
+    "stationPlatformScale": {
       "type": "number",
       "minimum": 0.0,
       "maximum": 10000.0
     },
-    "stationRoadMargin": {
+    "stationClimbCost": {
       "type": "number",
       "minimum": 0.0,
       "maximum": 10000.0
     },
-    "stationRoadClearance": {
+    "stationHeightCostSquared": {
       "type": "number",
       "minimum": 0.0,
       "maximum": 10000.0
     },
-    "stationSurveyRadius0": {
-      "type": "number",
-      "minimum": 1.0,
-      "maximum": 10000.0
-    },
-    "stationSurveyRadius1": {
-      "type": "number",
-      "minimum": 1.0,
-      "maximum": 10000.0
-    },
-    "stationSurveyRadius2": {
-      "type": "number",
-      "minimum": 1.0,
-      "maximum": 10000.0
-    },
-    "stationSurveyRoadMargin": {
+    "stationTerminalDemand": {
       "type": "number",
       "minimum": 0.0,
       "maximum": 10000.0
     },
-    "stationApproachGrade": {
+    "stationOverTrackCost": {
       "type": "number",
-      "minimum": 0.001,
-      "maximum": 0.1
+      "minimum": 0.0,
+      "maximum": 10000.0
     },
-    "stationMaximumElevation": {
+    "stationConcourseHeight": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 10000.0
+    },
+    "stationApproachLength": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 10000.0
+    },
+    "stationHeightReach": {
       "type": "number",
       "minimum": 0.0,
       "maximum": 10000.0

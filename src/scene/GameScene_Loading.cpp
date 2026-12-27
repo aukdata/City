@@ -101,6 +101,9 @@ void GameScene::initNewGame()
 		if (options.enabled(Element::Roads))
 		{
 			// 鉄道用地が決まってから、街路のない深い街区に路地を通す。
+			const auto plazaStreets = DistrictRoads::addPlazaStreets(m_world, m_network, m_trainNetwork);
+			if (!plazaStreets.empty()) { RoadTerrainFit::apply(m_network, m_world, plazaStreets); }
+			RailwaySite::extendForecourts(m_trainNetwork, m_world, m_network);
 			const auto lanes = DistrictRoads::subdivideDeepBlocks(m_districts, m_world, m_network, m_trainNetwork);
 			if (!lanes.empty()) { RoadTerrainFit::apply(m_network, m_world, lanes); }
 		}

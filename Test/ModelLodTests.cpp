@@ -1,6 +1,7 @@
 ﻿#include "TestCases.hpp"
 #include "TestRunner.hpp"
 #include "src/render/ModelBatch.hpp"
+#include "src/zone/Building.hpp"
 #include "src/render/BuildingLod.hpp"
 #include "src/render/VehicleRenderer.hpp"
 #include "src/render/GpuFrameTimer.hpp"
@@ -127,6 +128,20 @@ void registerModelLodTests(TestRunner& runner)
 				context.expectNear(backs, 0, .01, U"No unlit window backs behind the glass: " + path);
 				context.expectNear(undersides, 0, .01, U"No unlit slab underside against the paving: " + path);
 			}
+		}
+	});
+
+	runner.add(U"ModelLod.TowerShapes", [](TestContext& context)
+	{
+		AppDirectory directory;
+		for (size_t variant = 0; variant < kOfficeTowerShapes.size(); ++variant)
+		{
+			String stem;
+			context.expect(tryGetBuildingModelStemForVariant(BuildingType::OfficeTower, static_cast<uint8>(variant), stem), U"Every tower shape has a model");
+			const Box bounds = Model{U"assets/buildings/commercial/" + stem + U".obj"}.boundingBox();
+			context.expectNear(bounds.size.y, kOfficeTowerShapes[variant].height, .1, U"The height used for the economics is the drawn height: " + stem);
+			const double ratio = kOfficeTowerShapes[variant].floorArea / (bounds.size.x * bounds.size.z * bounds.size.y / 3.6);
+			context.expect(ratio > .5 && ratio < 1, U"The floor area fits the drawn volume: {} {:.2f}"_fmt(stem, ratio));
 		}
 	});
 

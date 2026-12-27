@@ -1790,5 +1790,101 @@
         "triangles": 48
       }
     ]
+  },
+  {
+    "source": "buildings/commercial/office_tower_003.obj",
+    "sourceTriangles": 7894,
+    "levels": [
+      {
+        "level": 1,
+        "path": "lod/buildings/commercial/office_tower_003.lod1.obj",
+        "triangles": 1239
+      },
+      {
+        "level": 2,
+        "path": "lod/buildings/commercial/office_tower_003.lod2.obj",
+        "triangles": 1239
+      }
+    ]
+  },
+  {
+    "source": "buildings/commercial/office_tower_004.obj",
+    "sourceTriangles": 9460,
+    "levels": [
+      {
+        "level": 1,
+        "path": "lod/buildings/commercial/office_tower_004.lod1.obj",
+        "triangles": 1522
+      },
+      {
+        "level": 2,
+        "path": "lod/buildings/commercial/office_tower_004.lod2.obj",
+        "triangles": 1522
+      }
+    ]
+  },
+  {
+    "source": "buildings/commercial/office_tower_005.obj",
+    "sourceTriangles": 7782,
+    "levels": [
+      {
+        "level": 1,
+        "path": "lod/buildings/commercial/office_tower_005.lod1.obj",
+        "triangles": 1239
+      },
+      {
+        "level": 2,
+        "path": "lod/buildings/commercial/office_tower_005.lod2.obj",
+        "triangles": 1239
+      }
+    ]
+  },
+  {
+    "source": "buildings/commercial/office_tower_006.obj",
+    "sourceTriangles": 9684,
+    "levels": [
+      {
+        "level": 1,
+        "path": "lod/buildings/commercial/office_tower_006.lod1.obj",
+        "triangles": 1522
+      },
+      {
+        "level": 2,
+        "path": "lod/buildings/commercial/office_tower_006.lod2.obj",
+        "triangles": 1522
+      }
+    ]
+  },
+  {
+    "source": "buildings/commercial/office_tower_007.obj",
+    "sourceTriangles": 8062,
+    "levels": [
+      {
+        "level": 1,
+        "path": "lod/buildings/commercial/office_tower_007.lod1.obj",
+        "triangles": 1239
+      },
+      {
+        "level": 2,
+        "path": "lod/buildings/commercial/office_tower_007.lod2.obj",
+        "triangles": 1239
+      }
+    ]
+  },
+  {
+    "source": "buildings/commercial/office_tower_008.obj",
+    "sourceTriangles": 9572,
+    "levels": [
+      {
+        "level": 1,
+        "path": "lod/buildings/commercial/office_tower_008.lod1.obj",
+        "triangles": 1522
+      },
+      {
+        "level": 2,
+        "path": "lod/buildings/commercial/office_tower_008.lod2.obj",
+        "triangles": 1522
+      }
+    ]
   }
 ]

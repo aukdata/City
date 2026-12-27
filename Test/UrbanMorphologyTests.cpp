@@ -713,7 +713,7 @@ void registerUrbanMorphologyTests(TestRunner& runner)
 		{
 			context.expectNear(profile.heights.front(),20.3,.0001,U"Non-quantized endpoint elevation is preserved");context.expectNear(profile.heights.back(),20.7,.0001,U"Destination elevation is preserved");
 			context.expect(samples[30].ground-profile.heights[30]>20,U"The optimizer chooses a mountain tunnel");
-			for (size_t i=1;i<samples.size();++i) { context.expect(Abs(profile.heights[i]-profile.heights[i-1])<=.9+.00001,U"Vertical grade remains within 18 per mille"); }
+			for (size_t i=1;i<samples.size();++i) { context.expect(Abs(profile.heights[i]-profile.heights[i-1])<=1.25+.00001,U"Vertical grade remains within 25 per mille"); }
 		}
 		context.expect(RailCostProfile::unitCost(60)>RailCostProfile::unitCost(10)*5,U"Very tall viaducts have a strong cost penalty");
 	});

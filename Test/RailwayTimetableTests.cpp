@@ -6,6 +6,7 @@
 #include "src/railway/RailDepotBuilder.hpp"
 #include "src/railway/TrainConsist.hpp"
 #include "src/pedestrian/PedestrianNetwork.hpp"
+#include "src/gen/RailwayAlignment.hpp"
 
 namespace
 {
@@ -228,6 +229,67 @@ void registerRailwayTimetableTests(TestRunner& runner)
 			context.expect(forecourt && RailwaySite::hasTransitCircle(*forecourt),U"The main station gets a plaza with a bus and taxi circle");
 			if (forecourt) { context.expect(!ParcelRoadIndex{roads,false,false}.overlaps(RailwaySite::forecourtFootprint(frame,*forecourt)),U"No street remains under the plaza"); }
 		}
+	});
+	runner.add(U"Railway.StationHeightIsOptimised", [](TestContext& context)
+	{
+		// 駅の先の縦断の費用は、道路をまたぐ必要がなければ低いほど安く、またぐなら道路の上に必要な高さで最も安い。
+		const auto cheapest = [](bool street)
+		{
+			Array<RailCostProfile::Sample> samples;
+			for (int i = 0; i <= 30; ++i)
+			{
+				RailCostProfile::Sample sample{{i * 20.0,0},10,i <= 5 ? 10.5 : -40,60};
+				if (street && i == 3) { sample.roadClearance = 17.6; sample.underpass = 0; }
+				samples << sample;
+			}
+			const auto costs = RailCostProfile::costsByStartHeight(samples,6,none,.02);
+			return *std::min_element(costs.begin(),costs.end(),[](const auto& a,const auto& b) { return a.second < b.second; });
+		};
+		context.expect(cheapest(false).first <= 11,U"Without anything to cross the station stays on the ground");
+		const double over = cheapest(true).first;
+		context.expect(over >= 17.6 && over <= 18.5,U"A street under the platform raises the station only as far as it must");
+		World world; world.reserveChunks(); world.setGenerationParams(42,WORLD_SIZE,WORLD_SIZE);
+		for (int z = 0; z < 12; ++z) { for (int x = 0; x < 12; ++x) { world.installChunkDirect({x,z},{Grid<float>(65,65,10),10,10}); } }
+		const auto town = [](Vec2 center,StringView name)
+		{
+			MapGenerator::Settlement result; result.center = center; result.name = name; result.gridAxisX = {1,0}; result.gridAxisZ = {0,1};
+			result.plan = UrbanMorphology::makePlan(UrbanMorphology::Origin::Castle,0,{},42,true); return result;
+		};
+		TrainNetwork network; RailwayAlignment::generate(network,world,{town({3000,6000},U"西"),town({9000,6000},U"東")});
+		int stations = 0;
+		for (const auto& node : network.nodes())
+		{
+			if (!node.isPassengerStation() || node.stationKind == StationKind::Underground) { continue; }
+			++stations; context.expect(node.position.y >= 10 && node.position.y < 20,U"No station is raised without a reason: {:.1f}"_fmt(node.position.y));
+		}
+		context.expect(stations >= 2,U"Both towns have stations");
+	});
+	runner.add(U"Railway.ConcourseUnderTracks", [](TestContext& context)
+	{
+		World world; world.reserveChunks(); world.setGenerationParams(42,WORLD_SIZE,WORLD_SIZE);
+		world.installChunkDirect({0,0},{Grid<float>(65,65,10),10,10});
+		auto network = sampleNetwork(); network.getNode(0)->stationKind = StationKind::Terminal;
+		const auto frame = *RailwaySite::stationFrame(network,0);
+		context.expect(frame.origin.y - 10 >= 6,U"The fixture is an elevated station");
+		RoadNetwork roads;
+		Vec3 a = frame.point(-60,0,40), b = frame.point(60,0,40); a.y = b.y = 10;
+		const int street = *roads.addEdge(roads.addNode(a),roads.addNode(b),a.lerp(b,1.0/3),a.lerp(b,2.0/3),RoadType::LocalRoad,2);
+		roads.getEdge(street)->edgeState = EdgeState::Existing;
+		context.expect(RailwaySite::prepareConcourses(network,world,roads) >= 1 && network.getNode(0)->concourse,U"The space under the platforms becomes the station building");
+		if (!network.getNode(0)->concourse) { return; }
+		const auto& concourse = *network.getNode(0)->concourse;
+		const ParcelRoadIndex streets{roads,false,false};
+		context.expect(concourse.spans.size() == 2,U"The building is split where a street passes under the station");
+		for (const Vec2 span : concourse.spans)
+		{
+			context.expect(!streets.overlaps(RailwaySite::rectangle(frame,concourse.left,concourse.right,span.x,span.y)),U"The street stays open");
+		}
+		double highest = -Math::Inf;
+		for (const auto& part : RailFacilities::station(network,world,0).parts) { for (const auto& vertex : part.vertices) { highest = Max(highest,static_cast<double>(vertex.pos.y)); } }
+		context.expect(highest < frame.origin.y + 6,U"Nothing is stacked above the platform roofs");
+		TrainNetwork restored;
+		context.expect(restored.restoreState(network.saveState()) && restored.getNode(0)->concourse && restored.getNode(0)->concourse->spans == concourse.spans
+			&& restored.getNode(0)->concourse->yards == concourse.yards,U"The station building is saved with the station");
 	});
 	runner.add(U"Railway.BuildingsAboveDeepTunnel", [](TestContext& context)
 	{

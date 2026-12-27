@@ -22,11 +22,16 @@ namespace RailwaySite
 	Optional<Frame> depotFrame(const TrainNetwork& network, const RailDepot& depot);
 	ParcelGeometry::Quad rectangle(const Frame& frame, double left, double right, double start, double end);
 	Array<ParcelGeometry::Quad> footprints(const TrainNetwork& network);
+	/// @brief ホームが改札階の収まる高さにある駅で、線路の下に駅ビルを置く範囲を決める。
+	/// @return 駅ビルを置いた駅の数
+	int prepareConcourses(TrainNetwork& network,const World& world,const RoadNetwork& roads);
 	/// @brief 主要駅の駅前広場になる場所から、通り抜けに要らない細い街路を先に取り除く。
 	/// @return 広場の場所を空けた駅の数
 	int reserveForecourts(const TrainNetwork& network,const World& world,RoadNetwork& roads);
 	/// @brief 建物配置前に、駅舎の階段下へ接道する地表の広場を確保する。
 	void prepareForecourts(TrainNetwork& network,const World& world,const RoadNetwork& roads);
+	/// @brief 駅前広場と周りの街路のあいだに半端な空き地が残らないよう、街路の歩道際まで広場を広げる。
+	void extendForecourts(TrainNetwork& network,const World& world,const RoadNetwork& roads);
 	/// @brief バス・タクシーの回転広場の幅と、街路から入る車道の幅 [m]。
 	inline constexpr double kTransitCircleWidth = 27;
 	inline constexpr double kTransitApproachWidth = 7;

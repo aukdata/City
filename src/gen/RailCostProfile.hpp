@@ -17,6 +17,38 @@ namespace RailCostProfile
 		if (difference<=GenerationSettings::get().railway_maximumFill) { return 1.0+Square(difference)*GenerationSettings::get().railway_fillCostSquared; }
 		return (GenerationSettings::get().railway_viaductBaseCost+difference*GenerationSettings::get().railway_viaductHeightCost+Square(difference)*GenerationSettings::get().railway_viaductHeightSquaredCost)*viaductScale;
 	}
+	/// @brief 始点（駅）の高さごとに、その先の縦断で最も安い費用を一度に求める。
+	/// @param levelCount 始点と同じ高さに保つ先頭の標本数（ホームの区間）
+	/// @param end 終点の高さ。none なら終点の高さも自由に選ぶ
+	/// @return 成立する始点の高さと費用の組
+	inline Array<std::pair<double,double>> costsByStartHeight(const Array<Sample>& samples,size_t levelCount,const Optional<double>& end,double grade)
+	{
+		Array<std::pair<double,double>> result; if (samples.size()<2) { return result; }
+		constexpr double kSearchDepth=40;
+		const double step=GenerationSettings::get().railway_profileHeightStep*.5,gradeCost=GenerationSettings::get().railway_gradeCost;
+		double low=end.value_or(Math::Inf),high=end.value_or(-Math::Inf);
+		for (const auto& sample : samples) { low=Min(low,Max(sample.minimum,sample.ground-kSearchDepth)); high=Max(high,sample.maximum); }
+		const int origin=static_cast<int>(std::floor(low/step)),count=static_cast<int>(std::ceil(high/step))-origin+1;
+		const auto allowed=[&](const Sample& sample,double height) { return height>=sample.minimum && height<=sample.maximum && (height>=sample.roadClearance || height<=sample.underpass); };
+		Array<double> next(count,Math::Inf),current(count,Math::Inf);
+		if (end) { next[Clamp(static_cast<int>(std::round(*end/step))-origin,0,count-1)]=0; }
+		else { for (int level=0;level<count;++level) { if (allowed(samples.back(),(origin+level)*step)) { next[level]=0; } } }
+		for (size_t i=samples.size()-1;i-->0;)
+		{
+			current.fill(Math::Inf); const double run=Max(.01,samples[i].position.distanceFrom(samples[i+1].position));
+			const int delta=i+1<levelCount ? 0 : static_cast<int>(std::floor(run*grade/step+1e-6));
+			for (int level=0;level<count;++level)
+			{
+				const double height=(origin+level)*step; if (!allowed(samples[i],height)) { continue; }
+				double best=Math::Inf;
+				for (int to=Max(0,level-delta);to<=Min(count-1,level+delta);++to) { best=Min(best,next[to]+run*gradeCost*Square((to-level)*step/run/grade)); }
+				if (std::isfinite(best)) { current[level]=best+run*unitCost(height-samples[i].ground); }
+			}
+			current.swap(next);
+		}
+		for (int level=0;level<count;++level) { if (std::isfinite(next[level])) { result << std::pair{(origin+level)*step,next[level]}; } }
+		return result;
+	}
 	using ConstructionCost = std::function<double(const Sample&, double)>;
 	inline Result solve(const Array<Sample>& samples,double start,double end,double grade=GenerationSettings::get().railway_maximumGrade,
 		const ConstructionCost& constructionCost = {},double tunnelScale=1.0,double viaductScale=1.0)

@@ -144,12 +144,18 @@ inline bool isPairedBuilding(BuildingType type, int gx, int gz)
 	return (buildingLayoutHash(gx, gz) % 1000u) < static_cast<uint32>(ratio * 1000.0f);
 }
 
+/// @brief 高層オフィスの模型ごとの高さ [m] と延べ床面積 [m²]。どの場所にどれを建てるかの採算計算に使う。
+struct OfficeTowerShape { double height, floorArea; };
+inline constexpr std::array<OfficeTowerShape, 8> kOfficeTowerShapes{{
+	{103, 24000}, {147, 35500}, {49, 6300}, {64.2, 9300}, {41.8, 6200}, {78.6, 11200}, {59.8, 8600}, {71.4, 10300}
+}};
+
 /// @brief 建物タイプ + グローバルセル座標から OBJ バリエーション番号を返す
 inline uint8 buildingModelVariant(BuildingType t, int gx, int gz)
 {
 	const uint32 h = (static_cast<uint32>(gx) * 73856093u)
 	               ^ (static_cast<uint32>(gz) * 19349663u);
-	if (t == BuildingType::OfficeTower) { return static_cast<uint8>(h % GenerationSettings::get().landmarks_towerVariants); }
+	if (t == BuildingType::OfficeTower) { return static_cast<uint8>(buildingLayoutHash(gx, gz) % kOfficeTowerShapes.size()); }
 	if (t == BuildingType::RuralHouse || t == BuildingType::VillageHouse) { return static_cast<uint8>(h % GenerationSettings::get().buildings_ruralHouseVariants); }
 	if (t == BuildingType::UrbanHousePair) { return static_cast<uint8>(h % GenerationSettings::get().buildings_urbanHouseVariants); }
 	if (isResidentialBuildingType(t)) { return residentialModelIndex(t, gx, gz); }

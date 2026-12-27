@@ -35,6 +35,76 @@ namespace RailwayAlignment
 			}
 			return builtStations[candidate];
 		};
+		// 地点の地表と、道路・水面をまたぐかくぐるために空ける高さ。
+		const auto clearanceAt=[&](Vec2 position,double margin)
+		{
+			const auto& settings=GenerationSettings::get();
+			RailCostProfile::Sample sample{position,world.sampleHeight(static_cast<float>(position.x),static_cast<float>(position.y))};
+			for (int dz=-1;dz<=1;++dz) for (int dx=-1;dx<=1;++dx)
+			{
+				const Vec2 around=position+Vec2{dx*settings.railway_crossingSideSample,dz*settings.railway_crossingSideSample};
+				const double terrain=world.sampleHeight(static_cast<float>(around.x),static_cast<float>(around.y)),water=world.waterPlanningHeight(around.x,around.y);
+				const auto corridor=crossings.interval(around,margin);
+				sample.roadClearance=Max(sample.roadClearance,corridor.second+settings.railway_crossingExtraClearance);
+				sample.underpass=Min(sample.underpass,corridor.first-settings.railway_crossingExtraClearance);
+				if (terrain<water+1) { sample.roadClearance=Max(sample.roadClearance,water+settings.railway_waterClearance); sample.underpass=Min(sample.underpass,terrain-settings.railway_waterTunnelCover); }
+			}
+			return sample;
+		};
+		const double kPlatformLevel=RailwaySite::kPlatformLength+GenerationSettings::get().railway_platformLevelMargin;
+		// 駅の高さは決め打ちにせず、高さごとの費用を比べて選ぶ。own は駅そのもの（広い高架、乗客の上り下り、町への圧迫、改札階）の費用、
+		// total は両側の線路を合わせた費用。上限値は設けず、高いほど急に増える費用で低い駅が選ばれるようにする。
+		struct StationLevel { double height=0,own=0,total=0; };
+		const auto stationCosts=[&](Vec2 point,Vec2 axis,StationKind kind)
+		{
+			const auto& settings=GenerationSettings::get();
+			constexpr double kPlatformStep=10,kLineStep=35;
+			std::array<Array<RailCostProfile::Sample>,2> legs; size_t levelCount=0;
+			for (size_t side=0;side<legs.size();++side)
+			{
+				for (double distance=0;distance<=settings.railway_stationApproachLength;)
+				{
+					const Vec2 position=point+axis*(side==0 ? distance : -distance);
+					if (position.x<0 || position.y<0 || position.x>=WORLD_SIZE || position.y>=WORLD_SIZE) { break; }
+					const bool platform=distance<=kPlatformLevel;
+					auto sample=clearanceAt(position,platform ? kPlatformStep*.5 : settings.railway_crossingMargin);
+					sample.minimum=platform ? sample.ground+.5 : sample.ground-settings.railway_maximumTunnelDepth;
+					sample.maximum=sample.ground+settings.railway_maximumViaductHeight+(platform ? 30.0 : 0.0);
+					legs[side] << sample; levelCount=Max(levelCount,platform ? legs[side].size() : size_t{0});
+					distance+=platform ? kPlatformStep : kLineStep;
+				}
+			}
+			const double ground=legs.front().front().ground,demand=kind==StationKind::Terminal ? settings.railway_stationTerminalDemand : 1.0;
+			HashTable<int,std::pair<int,double>> lines;
+			const auto keyOf=[&](double height) { return static_cast<int>(std::round(height/settings.railway_profileHeightStep)); };
+			for (const auto& leg : legs)
+			{
+				for (const auto& [height,cost] : RailCostProfile::costsByStartHeight(leg,Min(levelCount,leg.size()),none,settings.railway_maximumGrade*.97))
+				{
+					auto& entry=lines[keyOf(height)]; ++entry.first; entry.second+=cost;
+				}
+			}
+			Array<StationLevel> levels;
+			for (const auto& [key,line] : lines)
+			{
+				if (line.first<2) { continue; }
+				const double height=key*settings.railway_profileHeightStep,rise=height-ground;
+				const double structure=RailCostProfile::unitCost(rise)*RailwaySite::kPlatformLength*2*settings.railway_stationPlatformScale;
+				const double access=demand*(settings.railway_stationClimbCost*Abs(rise)+settings.railway_stationHeightCostSquared*Square(rise));
+				// 高架下に改札階を収められない高さでは、線路の上に橋上駅舎を載せる費用がかかる。
+				const double overTrack=kind==StationKind::Terminal && rise<settings.railway_stationConcourseHeight ? demand*settings.railway_stationOverTrackCost : 0.0;
+				const double own=structure+access+overTrack;
+				levels << StationLevel{height,own,own+line.second};
+			}
+			if (levels.isEmpty())
+			{
+				const auto required=clearanceAt(point,settings.railway_crossingMargin).roadClearance;
+				levels << StationLevel{std::ceil(Max(required,ground+1)/settings.railway_profileHeightStep)*settings.railway_profileHeightStep,0,0};
+			}
+			levels.sort_by([](const auto& a,const auto& b) { return a.height<b.height; });
+			return levels;
+		};
+		Array<Array<StationLevel>> stationLevels;
 		Array<Array<int>> townStations; HashTable<int,int> townOf;
 		for (const auto& town : towns)
 		{
@@ -44,16 +114,11 @@ namespace RailwayAlignment
 			{
 				const Vec2 local=positions[stationIndex];
 				const Vec2 point=town.center+town.gridAxisX*local.x+town.gridAxisZ*local.y;
-				double required=Max(world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.y))+GenerationSettings::get().railway_stationBaseElevation,crossings.minimumRailHeight(point,GenerationSettings::get().railway_stationRoadMargin)+GenerationSettings::get().railway_stationRoadClearance);
-				for (int i=0;i<16;++i) for (const double distance : {GenerationSettings::get().railway_stationSurveyRadius0,GenerationSettings::get().railway_stationSurveyRadius1,GenerationSettings::get().railway_stationSurveyRadius2})
-				{
-					const Vec2 around=point+Vec2{Cos(i*Math::TwoPi/16),Sin(i*Math::TwoPi/16)}*distance;
-					required=Max(required,crossings.minimumRailHeight(around,GenerationSettings::get().railway_stationSurveyRoadMargin)+GenerationSettings::get().railway_stationRoadClearance-distance*GenerationSettings::get().railway_stationApproachGrade);
-				}
-				required=Min(required,world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.y))+GenerationSettings::get().railway_stationMaximumElevation);
-				const double elevation=std::ceil(required/.5)*.5;
+				const StationKind kind=town.plan.scale==0 && stationIndex==0 ? StationKind::Terminal : StationKind::Local;
+				stationLevels << stationCosts(point,town.gridAxisX,kind);
+				const double elevation=std::min_element(stationLevels.back().begin(),stationLevels.back().end(),[](const auto& a,const auto& b) { return a.total<b.total; })->height;
 				const int id=static_cast<int>(candidates.size());
-				candidates << StationCandidate{{point.x,elevation,point.y},stationIndex==0 ? town.name : U"{}第{}地区"_fmt(town.name,stationIndex+1),town.plan.scale==0 && stationIndex==0 ? StationKind::Terminal : StationKind::Local};
+				candidates << StationCandidate{{point.x,elevation,point.y},stationIndex==0 ? town.name : U"{}第{}地区"_fmt(town.name,stationIndex+1),kind};
 				stations << id; axes[id]={town.gridAxisX.x,0,town.gridAxisX.y}; townOf[id]=static_cast<int>(townStations.size()-1); townStations.back() << id;
 			}
 		}
@@ -78,10 +143,32 @@ namespace RailwayAlignment
 		const double kReversalPenalty=Math::Pi*GenerationSettings::get().railway_minimumRadius*2+GenerationSettings::get().railway_stationStraightLead*2;
 		int turnarounds=0,reversingJunctions=0,insertions=0;
 		// 駅間の線形計画。網へ敷設する前に、途中駅の挿入で計画を差し替えられるようにする。
-		struct Plan { int from=-1,to=-1,fromEnd=0,toEnd=0; Array<Vec3> points; bool turnaround=false; int variant=-1; double cost=0; };
+		struct Plan { int from=-1,to=-1,fromEnd=0,toEnd=0; Array<Vec3> points; bool turnaround=false; int variant=-1; double cost=0; Array<RailCostProfile::Sample> samples; };
 		Array<Plan> plans; Array<bool> livePlans;
 		bool lastProfileFeasible=false; ///< 直前の計画で、縦断勾配が成立する候補が 1 つでもあったか（平面線形だけの不成立か）
 		const auto recordPlan=[&](const Plan& plan,int sign) { endUse[plan.from][plan.fromEnd]+=sign; endUse[plan.to][plan.toEnd]+=sign; };
+		// 駅の高さを変え、つながる線路の縦断をすべて引き直す。どれかが成立しなければ none。
+		const auto restation=[&](int station,double height) -> Optional<Array<std::pair<size_t,Plan>>>
+		{
+			Array<std::pair<size_t,Plan>> changed; const Vec2 center{candidates[station].position.x,candidates[station].position.z};
+			for (size_t k=0;k<plans.size();++k)
+			{
+				if (!livePlans[k] || (plans[k].from!=station && plans[k].to!=station)) { continue; }
+				auto plan=plans[k];
+				for (auto& sample : plan.samples) { if (sample.position.distanceFrom(center)<=kPlatformLevel) { sample.minimum=sample.maximum=height; } }
+				const auto profile=RailCostProfile::solve(plan.samples,plan.from==station ? height : plan.points.front().y,plan.to==station ? height : plan.points.back().y,GenerationSettings::get().railway_maximumGrade*.97);
+				if (!profile.feasible) { return none; }
+				for (size_t i=0;i<plan.points.size();++i) { plan.points[i].y=profile.heights[i]; }
+				if (!RoadAlignment::fit(plan.points).all([](const CubicBezier& curve) { return RoadAlignment::respectsLimits(curve,RoadType::LocalRoad,TransportMode::Rail); })) { return none; }
+				plan.cost=profile.cost; changed << std::pair{k,std::move(plan)};
+			}
+			return changed;
+		};
+		const auto setStationHeight=[&](int station,double height,Array<std::pair<size_t,Plan>> changed)
+		{
+			for (auto& [k,plan] : changed) { plans[k]=std::move(plan); }
+			candidates[station].position.y=height;
+		};
 		// 2 つの候補を fromEnd・toEnd の駅端で結ぶ線形を比較して計画する。成立しなければ none。
 		const auto planEnds=[&](int from,int to,int fromEnd,int toEnd,bool turnToTarget=false) -> Optional<Plan>
 		{
@@ -141,15 +228,16 @@ namespace RailwayAlignment
 					if (toTurnaround && point.distanceFrom({end.x,end.z})<kTurnaroundRadius) { cost+=60; }
 					return cost;
 				};
-				Array<Vec3> bestPoints; Array<double> bestHeights; double bestCost=Math::Inf; int chosen=-1;
+				Array<Vec3> bestPoints; Array<double> bestHeights; Array<RailCostProfile::Sample> bestSamples; double bestCost=Math::Inf; int chosen=-1;
 				lastProfileFeasible=false;
 				// 5通りの線形は互いに独立しているので並列に求め、採否はこれまでどおり順に決める。
 				constexpr int kAlternatives=5;
-				struct Alternative { Array<Vec3> points; RailCostProfile::Result profile; bool planned=false; };
+				struct Alternative { Array<Vec3> points; RailCostProfile::Result profile; bool planned=false; Array<RailCostProfile::Sample> samples; };
 				Array<Alternative> planned(kAlternatives);
+				const auto onPlatform=[&](Vec2 position,Vec3 station) { return position.distanceFrom({station.x,station.z})<=kPlatformLevel; };
 				ParallelJobs::run(kAlternatives,[&](int alternative)
 				{
-					auto& [points,profile,finished]=planned[alternative];
+					auto& [points,profile,finished,samples]=planned[alternative];
 					points=startLead;
 					// 解析曲線候補は探索経路を使わないため、破棄されていた5回目の探索を省く。
 					if (alternative < 4)
@@ -259,22 +347,15 @@ namespace RailwayAlignment
 						return point.x<0 || point.z<0 || point.x>=WORLD_SIZE || point.z>=WORLD_SIZE
 							|| !world.getChunk({static_cast<int>(point.x)/CHUNK_SIZE,static_cast<int>(point.z)/CHUNK_SIZE});
 					})) { return; }
-					Array<RailCostProfile::Sample> samples;
 					for (size_t i=0;i<points.size();++i)
 					{
 						const auto& point=points[i]; const Vec2 position{point.x,point.z};
-						const double ground=world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.z));
-						double minimum=Max(GenerationSettings::get().railway_minimumAltitude,ground-GenerationSettings::get().railway_maximumTunnelDepth*(portalEnd ? 1000.0 : 1.0)),maximum=ground+GenerationSettings::get().railway_maximumViaductHeight,roadClearance=-1e9,underpass=1e9;
-						for (int dz=-1;dz<=1;++dz) for (int dx=-1;dx<=1;++dx)
-						{
-							const Vec2 around=position+Vec2{dx*GenerationSettings::get().railway_crossingSideSample,dz*GenerationSettings::get().railway_crossingSideSample}; const double terrain=world.sampleHeight(static_cast<float>(around.x),static_cast<float>(around.y)),water=world.waterPlanningHeight(around.x,around.y);
-							const auto corridor=crossings.interval(around,GenerationSettings::get().railway_crossingMargin);
-							roadClearance=Max(roadClearance,corridor.second+GenerationSettings::get().railway_crossingExtraClearance); underpass=Min(underpass,corridor.first-GenerationSettings::get().railway_crossingExtraClearance);
-							if (terrain<water+1) { roadClearance=Max(roadClearance,water+GenerationSettings::get().railway_waterClearance); underpass=Min(underpass,terrain-GenerationSettings::get().railway_waterTunnelCover); }
-						}
-						if (Vec2{point.x-start.x,point.z-start.z}.length()<=RailwaySite::kPlatformLength+GenerationSettings::get().railway_platformLevelMargin) { minimum=maximum=start.y; }
-						if (!portalEnd && Vec2{point.x-end.x,point.z-end.z}.length()<=RailwaySite::kPlatformLength+GenerationSettings::get().railway_platformLevelMargin) { minimum=maximum=end.y; }
-						samples << RailCostProfile::Sample{position,ground,minimum,maximum,roadClearance,underpass};
+						auto sample=clearanceAt(position,GenerationSettings::get().railway_crossingMargin);
+						sample.minimum=Max(GenerationSettings::get().railway_minimumAltitude,sample.ground-GenerationSettings::get().railway_maximumTunnelDepth*(portalEnd ? 1000.0 : 1.0));
+						sample.maximum=sample.ground+GenerationSettings::get().railway_maximumViaductHeight;
+						// ホームの下の道路は、駅の高さを選ぶときに細かく調べてある。
+						if (onPlatform(position,start) || (!portalEnd && onPlatform(position,end))) { sample.roadClearance=-1e9; sample.underpass=1e9; }
+						samples << sample;
 					}
 					// 外部接続は山地の地図端へもトンネルで抜けられるよう土被りの上限を外す（上の minimum）。
 					// 外部接続の端点（ホームを持たない）は高さを固定せず、地図端で取れる高さから最も安い縦断を選ぶ。
@@ -285,16 +366,37 @@ namespace RailwayAlignment
 						for (int k=0;k<=8;++k) { endHeights << Math::Lerp(Max(last.minimum,last.roadClearance),Min(last.maximum,last.underpass),k/8.0); }
 						endHeights << Clamp(start.y,last.minimum,last.maximum);
 					}
+					const auto attempt=[&](double startHeight,double endHeight)
+					{
+						for (auto& sample : samples)
+						{
+							if (onPlatform(sample.position,start)) { sample.minimum=sample.maximum=startHeight; }
+							if (!portalEnd && onPlatform(sample.position,end)) { sample.minimum=sample.maximum=endHeight; }
+						}
+						return RailCostProfile::solve(samples,startHeight,endHeight,GenerationSettings::get().railway_maximumGrade*.97);
+					};
 					for (const double endHeight : endHeights)
 					{
-						auto attempt=RailCostProfile::solve(samples,start.y,endHeight,GenerationSettings::get().railway_maximumGrade*.97);
-						if (attempt.feasible && (!profile.feasible || attempt.cost<profile.cost)) { profile=std::move(attempt); }
+						auto result=attempt(start.y,endHeight);
+						if (result.feasible && (!profile.feasible || result.cost<profile.cost)) { profile=std::move(result); }
+					}
+					// 駅の先の地形や道路と高さが合わないときは、駅の費用が安い順に高さを選び直す。敷設済みの駅は動かさない。
+					constexpr size_t kMaximumHeights=10,kHeightStride=2;
+					for (const bool atEnd : {true,false})
+					{
+						const int station=atEnd ? to : from;
+						if (profile.feasible || (atEnd && portalEnd) || builtStations.contains(station)) { continue; }
+						auto levels=stationLevels[station]; levels.sort_by([](const auto& a,const auto& b) { return a.total<b.total; });
+						for (size_t k=0;k<levels.size() && k<kMaximumHeights*kHeightStride && !profile.feasible;k+=kHeightStride)
+						{
+							profile=atEnd ? attempt(start.y,levels[k].height) : attempt(levels[k].height,end.y);
+						}
 					}
 					finished=true;
 				});
 				for (int alternative=0;alternative<kAlternatives;++alternative)
 				{
-					auto& [points,profile,finished]=planned[alternative];
+					auto& [points,profile,finished,samples]=planned[alternative];
 					if (!finished) { continue; }
 					if (audit) { audit->candidates << CandidateAudit{alternative,profile.feasible,Math::Inf,0}; }
 					DBG_LOG(U"[RailCostCandidate] line={} variant={} feasible={} cost={:.0f} points={}"_fmt(lines,alternative,profile.feasible,profile.cost,points.size()));
@@ -328,7 +430,7 @@ namespace RailwayAlignment
 						}
 						// 線路中心だけでなく、内側軌道にも最小半径の余裕を確保する。
 						for (const auto& curve : curves) { legal &= curve.minimumHorizontalRadius()+.001 >= GenerationSettings::get().railway_minimumRadius+TransportCrossSection::kTrackSpacing*.5; }
-						if (legal) { bestCost=profile.cost; bestPoints=std::move(points); bestHeights=profile.heights; chosen=alternative; }
+						if (legal) { bestCost=profile.cost; bestPoints=std::move(points); bestSamples=std::move(samples); bestHeights=profile.heights; chosen=alternative; }
 						else
 						{
 							double radius=Math::Inf,grade=0; size_t worst=0;
@@ -344,8 +446,16 @@ namespace RailwayAlignment
 				if (bestPoints.isEmpty()) { DBG_LOG(U"[RailCostFailure] from={} to={}"_fmt(from,to)); return none; }
 				for (size_t i=0;i<bestPoints.size();++i) { bestPoints[i].y=bestHeights[i]; }
 				DBG_LOG(U"[RailCostPlanned] from={} to={} variant={} cost={:.0f} sections={} turnaround={}"_fmt(candidates[from].name,candidates[to].name,chosen,bestCost,bestPoints.size()-1,fromTurnaround || toTurnaround));
+				// 高さを選び直した駅にすでに線路があるなら、その線路も新しい高さで成り立つことを確かめる。
+				for (const auto& [station,height] : {std::pair{from,bestPoints.front().y},std::pair{to,bestPoints.back().y}})
+				{
+					if (candidates[station].kind!=StationKind::Portal && height!=candidates[station].position.y && !restation(station,height))
+					{
+						DBG_LOG(U"[RailCostFailure] from={} to={} reason=station-height"_fmt(from,to)); return none;
+					}
+				}
 				const bool turnaround=fromEnd!=facingEnd(from,{end.x,end.z}) || (!portalEnd && toEnd!=facingEnd(to,{start.x,start.z}));
-				return Plan{from,to,fromEnd,toEnd,std::move(bestPoints),turnaround,chosen,bestCost};
+				return Plan{from,to,fromEnd,toEnd,std::move(bestPoints),turnaround,chosen,bestCost,std::move(bestSamples)};
 		};
 		// 計画した線形を網へ敷設し、両端の駅 ID を返す。
 		const auto commit=[&](const Plan& plan)
@@ -376,7 +486,16 @@ namespace RailwayAlignment
 			return std::pair{firstStation,lastStation};
 		};
 		const auto flatPosition=[&](int candidate) { return Vec2{candidates[candidate].position.x,candidates[candidate].position.z}; };
-		const auto add=[&](Plan plan) { recordPlan(plan,1); plans << std::move(plan); livePlans << true; };
+		const auto add=[&](Plan plan)
+		{
+			for (const auto& [station,height] : {std::pair{plan.from,plan.points.front().y},std::pair{plan.to,plan.points.back().y}})
+			{
+				if (candidates[station].position.y==height) { continue; }
+				if (auto changed=restation(station,height)) { setStationHeight(station,height,std::move(*changed)); }
+			}
+			recordPlan(plan,1);
+			plans << std::move(plan); livePlans << true;
+		};
 		// station の end 端を使う計画のうち、target がその線の途中（両端の駅の間）にあるもの。target を途中駅として挿入できる。
 		const auto insertionCandidates=[&](int station,int end,int target)
 		{
@@ -534,6 +653,43 @@ namespace RailwayAlignment
 			strictFailures=0;
 			join(to);
 		}
+		// 線路の平面が決まったら、つながる線路の実際の縦断と合わせて駅の高さを選び直す。隣の駅の高さが変わると最適な高さも変わるので繰り返す。
+		{
+			constexpr int kPasses=2,kMaximumTrials=6;
+			const double reach=GenerationSettings::get().railway_stationHeightReach,grade=GenerationSettings::get().railway_maximumGrade*.97;
+			for (int pass=0;pass<kPasses;++pass) for (const int station : stations)
+			{
+				Array<size_t> lines; for (size_t k=0;k<plans.size();++k) { if (livePlans[k] && (plans[k].from==station || plans[k].to==station)) { lines << k; } }
+				if (lines.isEmpty()) { continue; }
+				const Vec2 center=flatPosition(station);
+				auto levels=stationLevels[station];
+				for (const size_t k : lines)
+				{
+					auto samples=plans[k].samples; auto points=plans[k].points;
+					if (plans[k].from!=station) { samples.reverse(); points.reverse(); }
+					size_t count=1,level=1; double travelled=0;
+					for (;count<samples.size() && travelled<reach;++count) { travelled+=samples[count].position.distanceFrom(samples[count-1].position); }
+					while (level<count && samples[level].position.distanceFrom(center)<=kPlatformLevel) { ++level; }
+					samples.resize(count);
+					for (size_t i=0;i<level;++i) { samples[i].minimum=samples[i].ground+.5; samples[i].maximum=Math::Inf; }
+					double highest=points[count-1].y; for (const auto& entry : levels) { highest=Max(highest,entry.height); }
+					for (size_t i=0;i<level;++i) { samples[i].maximum=highest+1; }
+					HashTable<int,double> costs; const auto keyOf=[](double height) { return static_cast<int>(std::round(height*100)); };
+					for (const auto& [height,cost] : RailCostProfile::costsByStartHeight(samples,level,points[count-1].y,grade)) { costs[keyOf(height)]=cost; }
+					levels.remove_if([&](const StationLevel& entry) { return !costs.contains(keyOf(entry.height)); });
+					for (auto& entry : levels) { entry.own+=costs[keyOf(entry.height)]; }
+				}
+				levels.sort_by([](const auto& a,const auto& b) { return a.own<b.own; });
+				const double before=candidates[station].position.y;
+				for (size_t trial=0;trial<Min<size_t>(levels.size(),kMaximumTrials);++trial)
+				{
+					const double height=levels[trial].height; if (height==before) { break; }
+					if (auto changed=restation(station,height)) { setStationHeight(station,height,std::move(*changed)); break; }
+				}
+				const double ground=world.sampleHeight(static_cast<float>(center.x),static_cast<float>(center.y));
+				DBG_LOG(U"[StationHeight] pass={} station={} ground={:.1f} before={:.1f} height={:.1f} options={}"_fmt(pass,candidates[station].name,ground,before-ground,candidates[station].position.y-ground,levels.size()));
+			}
+		}
 		for (size_t k=0;k<plans.size();++k)
 		{
 			if (!livePlans[k]) { continue; }
@@ -625,7 +781,7 @@ namespace RailwayAlignment
 					const double toWest=point.x,toEast=WORLD_SIZE-point.x,toNorth=point.y,toSouth=WORLD_SIZE-point.y,nearest=Min({toWest,toEast,toNorth,toSouth});
 					const String compass=nearest==toEast ? U"東" : nearest==toWest ? U"西" : nearest==toSouth ? U"南" : U"北";
 					const double ground=world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.y));
-					candidates[id]=StationCandidate{{point.x,ground+settings.railway_stationBaseElevation,point.y},U"{}方面"_fmt(compass),StationKind::Portal};
+					candidates[id]=StationCandidate{{point.x,ground,point.y},U"{}方面"_fmt(compass),StationKind::Portal};
 					axes[id]=Vec3{turned.x,0,turned.y};
 					if (connect(from,id,!allowReversal ? Reversal::Avoid : index<2 ? Reversal::Only : Reversal::Allow)) { link=commit(plans.back()); }
 					if (link) { break; }

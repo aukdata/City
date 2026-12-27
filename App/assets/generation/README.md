@@ -97,7 +97,21 @@
 
 ## 都市の拠点施設
 
-`landmarks.json` に高層オフィス、市役所、モール、病院、学校、地下線、ターミナル駅の調整値をまとめます。`footprint_*` / `height_*` はモデルの占有幅・高さ[m]、`*Count*` は都市あたり上限。`mallMinimumRadius` / `mallMaximumRadius` は都市半幅に対する郊外帯、`maximumRelief` は敷地内部の標高差上限[m]です。地下線は `subwayDepth` の土被りと `subwayMaximumDepth` を両方満たす場合に限ります。`towerVariants` は配布済みの1～2種に制限します。[仕様](../../../plan/32_urban_facilities.md)。
+`landmarks.json` に高層オフィス、市役所、モール、病院、学校、地下線、ターミナル駅の調整値をまとめます。`footprint_*` / `height_*` はモデルの占有幅・高さ[m]、`*Count*` は都市あたり上限。`mallMinimumRadius` / `mallMaximumRadius` は都市半幅に対する郊外帯、`maximumRelief` は敷地内部の標高差上限[m]です。地下線は `subwayDepth` の土被りと `subwayMaximumDepth` を両方満たす場合に限ります。高層オフィスは上限の数を持たず、採算が合う形と棟数だけ建ちます。1棟の利益は「賃料 − 建設費」で、賃料は `towerRent` ×（中心からの近さ）²×（人口 / `towerRentPopulation`）の `towerRentPopulationPower` 乗を、供給した床が `towerFloorPerPerson`[m²/人]に近づくほど下げた値、建設費は 1 +（高さ / `towerCostHeight`）² です。人口は `townPopulationDensity`[人/km²]で市街地の広さから見積もります。形と高さの一覧は `Building.hpp` の `kOfficeTowerShapes` です。[仕様](../../../plan/32_urban_facilities.md)。
+
+## 駅の高さ
+
+駅の高さに上限はありません。`RailwayAlignment` が高さごとの費用を合計し、駅につながる全路線の縦断の費用も含めて、最も安い高さを選びます。
+
+| 設定 | 意味 |
+|---|---|
+| stationClimbCost | 乗客が1m上り下りする負担。主要駅は `stationTerminalDemand` 倍 |
+| stationHeightCostSquared | 高さの2乗に比例する負担。高くするほど1mあたりが重くなる |
+| stationPlatformScale | ホーム部分の広い高架の費用。1線の高架に対する割合を長さに掛ける |
+| stationConcourseHeight | レールの下に駅の建物を入れるのに必要な高さ[m] |
+| stationOverTrackCost | 下に建物が入らず、線路の上に改札を建てる場合の追加費用 |
+| stationApproachLength / stationHeightReach | 駅の前後で高さを調べる長さ、路線の費用を計算し直す範囲[m] |
+| maximumGrade | 線路の最大勾配。0.025は普通鉄道の基準（1000分の25） |
 
 ## 河川の蛇行
 

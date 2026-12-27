@@ -23,6 +23,14 @@ struct StationForecourt
 	Vec3 streetAccess; ///< 接道する歩道の地表位置。
 };
 
+/// @brief 高架下の駅ビル。改札・コンコース・店を線路の下に収める。位置は駅フレームの座標 [m]。
+struct StationConcourse
+{
+	double left = 0, right = 0; ///< 建物の両側の壁。
+	Array<Vec2> spans; ///< 下を通る道路を避けた、線路方向の始点と終点。
+	Array<Vec2> yards; ///< 建物のない高架下。舗装して駐輪場・駐車場に使う。
+};
+
 /// @brief 線路ノード（交差点・駅・端点）
 struct TrackNode
 {
@@ -34,6 +42,7 @@ struct TrackNode
 
 	StationKind stationKind = StationKind::Local;
 	Optional<Vec3> entrance; ///< 地上の徒歩入口。ホームとの上下移動を徒歩リンクで接続する。
+	Optional<StationConcourse> concourse; ///< ホームが十分高い駅の、線路の下の駅ビル。
 	Optional<StationForecourt> forecourt; ///< 地形・道路と干渉しない駅前広場。旧セーブでは未設定。
 
 	/// @brief 有効なノードか

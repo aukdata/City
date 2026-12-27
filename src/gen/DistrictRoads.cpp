@@ -2462,6 +2462,114 @@ namespace DistrictRoads
 		return lanesAdded;
 	}
 
+	HashSet<int> addPlazaStreets(const World& world, RoadNetwork& network, TrainNetwork& railway)
+	{
+		constexpr double kReach = 170, kSearchRadius = 320, kGap = .6, kMaximumGrade = .10, kEndpointSnap = 10, kMinimumCrossing = .35;
+		const auto profile = GeneratedStreet::describe(GeneratedStreet::Role::ResidentialWalkways);
+		const double halfWidth = profile.lanes * profile.laneWidth * .5 + Max(profile.walkwayLeft, profile.walkwayRight) + profile.shoulder;
+		HashSet<int> added;
+		Array<int> stations;
+		for (const auto& node : railway.nodes())
+		{
+			if (node.isPassengerStation() && node.forecourt && RailwaySite::hasTransitCircle(*node.forecourt)) { stations << node.id; }
+		}
+		if (stations.isEmpty()) { return added; }
+		const ParcelRoadIndex occupied{network, true, false};
+		for (const int id : stations)
+		{
+			const auto frame = RailwaySite::stationFrame(railway, id); if (!frame) { continue; }
+			auto& site = *railway.getNode(id)->forecourt;
+			const auto footprint = RailwaySite::forecourtFootprint(*frame, site);
+			// 広場の線路と反対側の辺に平行な、通りの中心線。
+			const Vec2 along{frame->along.x, frame->along.z}, right{frame->right.x, frame->right.z};
+			// 広場のすぐ脇を別の道が横切るときは、店1軒ぶんまで離して試す。
+			for (const double shift : {0.0, 8.0, 16.0, 24.0})
+			{
+				const Vec2 middle = (footprint[0] + footprint[3]) * .5 - right * (halfWidth + kGap + shift);
+				struct End { int edgeId = -1; float parameter = 0; Vec2 point{}; double distance = Math::Inf; };
+				std::array<End, 2> ends;
+				for (const auto& edge : network.edges())
+				{
+					if (edge.id < 0 || !edge.hasRoadLanes() || edge.useElevation || edge.tunnel || edge.roadType == RoadType::Expressway) { continue; }
+					const Vec3 a = network.getNode(edge.nodeA)->position, b = network.getNode(edge.nodeB)->position;
+					if (Min(middle.distanceFrom({a.x, a.z}), middle.distanceFrom({b.x, b.z})) > kSearchRadius) { continue; }
+					const auto curve = network.getBezier(edge.id); if (!curve || curve->totalLength < 1) { continue; }
+					const int samples = Max(4, static_cast<int>(Ceil(curve->totalLength / 4)));
+					Vec3 previous = curve->evaluate(0);
+					for (int i = 1; i <= samples; ++i)
+					{
+						const Vec3 next = curve->evaluate(static_cast<float>(i) / samples);
+						const Vec2 from = Vec2{previous.x, previous.z} - middle, to = Vec2{next.x, next.z} - middle;
+						previous = next;
+						const double before = from.dot(right), after = to.dot(right);
+						if ((before > 0) == (after > 0) || Abs(after - before) < kMinimumCrossing * from.distanceFrom(to)) { continue; }
+						const double t = before / (before - after); const Vec2 hit = from.lerp(to, t);
+						const double z = hit.dot(along); auto& end = ends[z > 0 ? 1 : 0];
+						if (Abs(z) < end.distance) { end = End{edge.id, static_cast<float>((i - 1 + t) / samples), middle + hit, Abs(z)}; }
+					}
+				}
+				const auto reject = [&](StringView reason) { DBG_LOG(U"[PlazaStreet] station={} shift={} rejected={} ends={:.0f},{:.0f}"_fmt(railway.getNode(id)->name, shift, reason, ends[0].distance, ends[1].distance)); };
+				if (ends[0].distance > kReach || ends[1].distance > kReach || ends[0].edgeId == ends[1].edgeId) { reject(U"no-street"); continue; }
+				// 広場をつくるときに途中で切れた道があれば、行き止まりにせず、その先端を通りの途中につなぐ。
+				Optional<int> spur; double spurOffset = 0;
+				for (const auto& node : network.nodes())
+				{
+					if (node.id < 0 || node.attachments.size() != 1) { continue; }
+					const Vec2 delta = Vec2{node.position.x, node.position.z} - middle;
+					if (Abs(delta.dot(right) + 7) > 9 || delta.dot(along) < -ends[0].distance + 16 || delta.dot(along) > ends[1].distance - 16) { continue; }
+					spur = node.id; spurOffset = ends[0].distance + delta.dot(along);
+				}
+				const double length = ends[0].point.distanceFrom(ends[1].point);
+				bool clear = true, gentle = true;
+				for (double distance = 12; distance + 16 < length && clear; distance += 4)
+				{
+					const Vec2 a = ends[0].point + along * distance, b = a + along * 4;
+					const ParcelGeometry::Quad ribbon{a - right * halfWidth, b - right * halfWidth, b + right * halfWidth, a + right * halfWidth};
+					clear = (spur && Abs(distance + 2 - spurOffset) < 14) || !occupied.overlaps(ribbon);
+				}
+				double previous = world.sampleHeight(static_cast<float>(ends[0].point.x), static_cast<float>(ends[0].point.y));
+				for (double distance = 8; distance <= length && gentle; distance += 8)
+				{
+					const Vec2 point = ends[0].point + along * distance;
+					const double height = world.sampleHeight(static_cast<float>(point.x), static_cast<float>(point.y));
+					gentle = Abs(height - previous) / 8 <= kMaximumGrade && height > world.waterPlanningHeight(point.x, point.y) + 1;
+					previous = height;
+				}
+				if (!clear || !gentle) { reject(clear ? U"terrain" : U"occupied"); continue; }
+				std::array<int, 2> nodes{-1, -1};
+				for (size_t side = 0; side < 2; ++side)
+				{
+					const auto& end = ends[side]; const auto* edge = network.getEdge(end.edgeId);
+					for (const int nodeId : {edge->nodeA, edge->nodeB})
+					{
+						const Vec3 node = network.getNode(nodeId)->position;
+						if (Vec2{node.x, node.z}.distanceFrom(end.point) < kEndpointSnap) { nodes[side] = nodeId; }
+					}
+					if (nodes[side] < 0) { nodes[side] = network.splitEdgeAtParameter(end.edgeId, end.parameter); }
+				}
+				if (nodes[0] < 0 || nodes[1] < 0 || nodes[0] == nodes[1]) { reject(U"attach"); continue; }
+				Array<int> stops{nodes[0]};
+				if (spur) { stops << *spur; }
+				stops << nodes[1];
+				for (size_t i = 0; i + 1 < stops.size(); ++i)
+				{
+					const Vec3 start = network.getNode(stops[i])->position, end = network.getNode(stops[i + 1])->position;
+					const auto lane = network.addEdge(stops[i], stops[i + 1], start + (end - start) / 3, end - (end - start) / 3, RoadType::LocalRoad, 2);
+					if (!lane) { continue; }
+					GeneratedStreet::apply(*network.getEdge(*lane), profile);
+					network.getEdge(*lane)->edgeState = EdgeState::Open;
+					added.insert(*lane);
+				}
+				// 回転広場の出入口を、新しい通りの側へ付け替える。
+				const Vec2 access = (footprint[0] + footprint[3]) * .5 - right * (kGap + shift + .5);
+				site.streetAccess = Vec3{access.x, world.sampleHeight(static_cast<float>(access.x), static_cast<float>(access.y)), access.y};
+				DBG_LOG(U"[PlazaStreet] station={} shift={} spur={} length={:.0f}"_fmt(railway.getNode(id)->name, shift, spur.has_value(), length));
+				break;
+			}
+		}
+		return added;
+	}
+
 	void generateCastleTown(uint64 seed,int index,MapGenerator::Settlement& settlement,const KaidoSegment& kaido,const World& world,RoadNetwork& network)
 	{
 		generateSettlement(seed,index,settlement,kaido,world,network);

@@ -51,8 +51,10 @@ namespace TerrainMaterials
 		if (zone!=ZoneType::Residential && zone!=ZoneType::LowResidential && zone!=ZoneType::Commercial && zone!=ZoneType::Industrial) { return natural; }
 		const auto own = chunk.buildingGrid[{x,z}].type;
 		if (own==BuildingType::ParkBuilding) { return kTendedGreen; }
+		// 商業地は周り2区画まで見る。高架下や駅前のように、建物が少し離れた場所も草地にしない。
+		const int reach = zone==ZoneType::Commercial ? 2 : 1;
 		int built = 0;
-		for (int dz=-1;dz<=1;++dz) for (int dx=-1;dx<=1;++dx)
+		for (int dz=-reach;dz<=reach;++dz) for (int dx=-reach;dx<=reach;++dx)
 		{
 			const int nx=x+dx,nz=z+dz;
 			if (nx<0 || nz<0 || nx>=ZONE_CELLS || nz>=ZONE_CELLS) { continue; }

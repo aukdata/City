@@ -23,6 +23,12 @@ JSON TrainNetwork::saveState() const
 		JSON item; item[U"id"] = node.id; item[U"type"] = static_cast<int>(node.type); item[U"name"] = node.name;
 		item[U"stationKind"] = static_cast<int>(node.stationKind);
 		if (node.entrance) { item[U"entrance"] = vectorJson(*node.entrance); }
+		if (node.concourse)
+		{
+			Array<double> values{node.concourse->left,node.concourse->right,static_cast<double>(node.concourse->spans.size())};
+			for (const auto* spans : {&node.concourse->spans,&node.concourse->yards}) { for (const Vec2 span : *spans) { values << span.x << span.y; } }
+			item[U"concourse"] = values;
+		}
 		if (node.forecourt)
 		{
 			item[U"forecourt"][U"origin"] = vectorJson(node.forecourt->origin);
@@ -106,6 +112,15 @@ bool TrainNetwork::restoreState(const JSON& state)
 				const Vec3 entrance=readVector(item[U"entrance"]);
 				if (!finite(entrance)) { return false; }
 				node->entrance=entrance;
+			}
+			if (item.contains(U"concourse"))
+			{
+				Array<double> values;
+				for (const auto& value : item[U"concourse"].arrayView()) { values << value.get<double>(); }
+				if (values.size()<5 || values.size()%2==0 || values[2]<1 || values.size()<3+values[2]*2 || values.any([](double value) { return !std::isfinite(value) || Abs(value)>200; })) { return false; }
+				StationConcourse concourse{values[0],values[1],{},{}};
+				for (size_t i=3;i<values.size();i+=2) { (concourse.spans.size()<values[2] ? concourse.spans : concourse.yards) << Vec2{values[i],values[i+1]}; }
+				node->concourse=std::move(concourse);
 			}
 			if (item.contains(U"forecourt"))
 			{

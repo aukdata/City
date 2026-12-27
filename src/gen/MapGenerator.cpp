@@ -1044,6 +1044,7 @@ void MapGenerator::setupTrain(TrainNetwork& trainNet, World& world,
 	RailwayAlignment::generate(trainNet,world,districts,roads);
 	if (roads)
 	{
+		RailwaySite::prepareConcourses(trainNet,world,*roads);
 		RailwaySite::reserveForecourts(trainNet,world,*roads);
 		RailwaySite::prepareForecourts(trainNet,world,*roads);
 	}

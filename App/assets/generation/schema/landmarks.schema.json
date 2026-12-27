@@ -14,10 +14,12 @@
     "height_ShoppingMall",
     "height_Hospital",
     "height_School",
-    "towerVariants",
-    "towerCountMetropolitan",
-    "towerCountCoastal",
-    "towerCountRegional",
+    "towerRent",
+    "towerRentPopulation",
+    "towerRentPopulationPower",
+    "towerFloorPerPerson",
+    "towerCostHeight",
+    "townPopulationDensity",
     "cityHallCount",
     "hospitalCount",
     "schoolCount",
@@ -92,25 +94,35 @@
       "minimum": 0.0001,
       "maximum": 2000.0
     },
-    "towerVariants": {
-      "type": "integer",
-      "minimum": 1.0,
-      "maximum": 2.0
+    "towerRent": {
+      "type": "number",
+      "minimum": 0.0001,
+      "maximum": 10000000.0
     },
-    "towerCountMetropolitan": {
-      "type": "integer",
-      "minimum": 0.0,
-      "maximum": 32.0
+    "towerRentPopulation": {
+      "type": "number",
+      "minimum": 0.0001,
+      "maximum": 10000000.0
     },
-    "towerCountCoastal": {
-      "type": "integer",
-      "minimum": 0.0,
-      "maximum": 32.0
+    "towerRentPopulationPower": {
+      "type": "number",
+      "minimum": 0.0001,
+      "maximum": 10000000.0
     },
-    "towerCountRegional": {
-      "type": "integer",
-      "minimum": 0.0,
-      "maximum": 32.0
+    "towerFloorPerPerson": {
+      "type": "number",
+      "minimum": 0.0001,
+      "maximum": 10000000.0
+    },
+    "towerCostHeight": {
+      "type": "number",
+      "minimum": 0.0001,
+      "maximum": 10000000.0
+    },
+    "townPopulationDensity": {
+      "type": "number",
+      "minimum": 0.0001,
+      "maximum": 10000000.0
     },
     "cityHallCount": {
       "type": "integer",

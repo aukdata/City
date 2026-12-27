@@ -21,6 +21,8 @@ namespace UrbanFacilities
 			Building building;
 			Vec2 center;
 			double score;
+			double intensity = 0;
+			OfficeTowerShape shape{};
 		};
 		Vec2 local(const MapGenerator::Settlement& town, Vec2 point)
 		{
@@ -53,21 +55,22 @@ namespace UrbanFacilities
 			}
 			return false;
 		}
-		int towerCount(UrbanStructure::Type type)
+		/// @brief 高層ビル1棟の採算。床の賃料から、高いほど1床あたりが急に高くなる工事費を引く。
+		/// 高さや棟数の上限は決めず、街の人口と場所の便利さに見合う高さのビルだけが黒字になる。
+		/// @param population 街の人口
+		/// @param supplied すでに建てた高層ビルの延べ床面積 [m²]。供給が増えるほど賃料が下がる
+		double towerProfit(const OfficeTowerShape& shape, double intensity, double population, double supplied)
 		{
 			const auto& settings = GenerationSettings::get();
-			switch (type)
-			{
-			case UrbanStructure::Type::Metropolitan:
-				return settings.landmarks_towerCountMetropolitan;
-			case UrbanStructure::Type::CoastalHubs:
-				return settings.landmarks_towerCountCoastal;
-			case UrbanStructure::Type::HistoricGrid:
-			case UrbanStructure::Type::ConstrainedLinear:
-				return 0;
-			default:
-				return settings.landmarks_towerCountRegional;
-			}
+			const double rent = settings.landmarks_towerRent * Square(intensity)
+				* std::pow(population / settings.landmarks_towerRentPopulation, settings.landmarks_towerRentPopulationPower)
+				* (1 - (supplied + shape.floorArea * .5) / (population * settings.landmarks_towerFloorPerPerson));
+			const double cost = 1 + Square(shape.height / settings.landmarks_towerCostHeight);
+			return shape.floorArea * (rent - cost);
+		}
+		double townPopulation(const MapGenerator::Settlement& town)
+		{
+			return town.plan.halfExtent.x * town.plan.halfExtent.y * 4 / 1'000'000 * GenerationSettings::get().landmarks_townPopulationDensity;
 		}
 	} // namespace
 	Result generate(World& world, const RoadNetwork& roads, const TrainNetwork& trains,
@@ -114,12 +117,13 @@ namespace UrbanFacilities
 				continue;
 			}
 			const Vec2 civic = town.plan.civic ? town.plan.civic->center() : town.plan.oldCore;
+			constexpr int kMaximumTowers = 200; // 棟数は採算で決まる。これは繰り返しの歯止め
 			const std::array<std::pair<BuildingType, int>, 5> requests{
 				{{BuildingType::CityHall, satelliteTown ? 0 : settings.landmarks_cityHallCount},
 					{BuildingType::ShoppingMall, satelliteTown ? 0 : settings.landmarks_mallCount},
 					{BuildingType::Hospital, satelliteTown ? 0 : settings.landmarks_hospitalCount},
 					{BuildingType::School, satelliteTown ? 1 : settings.landmarks_schoolCount},
-					{BuildingType::OfficeTower, satelliteTown ? 0 : towerCount(town.plan.structure)}}};
+					{BuildingType::OfficeTower, satelliteTown ? 0 : kMaximumTowers}}};
 			for (const auto [type, wanted] : requests)
 			{
 				if (wanted <= 0)
@@ -193,10 +197,6 @@ namespace UrbanFacilities
 							{
 								score = Abs(radius - 1.18) * 1000;
 							}
-							if (type == BuildingType::OfficeTower)
-							{
-								score = (1 - intensity) * 1000;
-							}
 							score += static_cast<double>(UrbanMorphology::mix(seed + static_cast<uint64>(edge.id) * 31 +
 																			  static_cast<uint64>(arc)) %
 														 100) *
@@ -206,24 +206,27 @@ namespace UrbanFacilities
 							building.edgeId = edge.id;
 							building.edgeT = curve->tFromArcLength(static_cast<float>(arc));
 							building.angle = static_cast<float>(Atan2(-normal.x, normal.y));
-							candidates << Candidate{building, center, score};
+							OfficeTowerShape shape{};
+							if (type == BuildingType::OfficeTower)
+							{
+								Point coord;
+								int col = 0, row = 0;
+								ZoneGrid::worldToZoneCell(static_cast<float>(center.x), static_cast<float>(center.y), coord, col, row);
+								shape = kOfficeTowerShapes[buildingModelVariant(type, coord.x * ZONE_CELLS + col, coord.y * ZONE_CELLS + row)];
+							}
+							candidates << Candidate{building, center, score, intensity, shape};
 						}
 					}
 				}
-				candidates.stable_sort_by([](const Candidate& a, const Candidate& b) { return a.score < b.score; });
-				for (auto candidate : candidates)
+				const auto place = [&](Candidate candidate)
 				{
-					if (static_cast<int>(selected.size()) >= wanted)
-					{
-						break;
-					}
 					const auto footprint =
 						ParcelGeometry::footprint(candidate.center, half + .5, candidate.building.angle);
 					const double separation = type == BuildingType::School ? settings.landmarks_schoolSeparation
 																		   : settings.landmarks_siteSeparation;
 					if (selected.any([&](Vec2 point) { return point.distanceFrom(candidate.center) < separation; }))
 					{
-						continue;
+						return false;
 					}
 					if (roadSpace.overlaps(footprint) ||
 						districts.any([&](const auto& other) { return reserved(other, footprint); }) ||
@@ -234,7 +237,7 @@ namespace UrbanFacilities
 					}))
 					{
 						++result.rejected;
-						continue;
+						return false;
 					}
 					// 四隅だけでは見落とす池や小さな丘も、敷地内部を走査して避ける。
 					bool dry = true;
@@ -266,7 +269,7 @@ namespace UrbanFacilities
 					if (!dry || high - low > settings.landmarks_maximumRelief)
 					{
 						++result.rejected;
-						continue;
+						return false;
 					}
 					Point coord;
 					int col = 0, row = 0;
@@ -275,7 +278,7 @@ namespace UrbanFacilities
 					auto* chunk = world.getChunk(coord);
 					if (!chunk || chunk->buildingGrid[{col, row}].type != BuildingType::None)
 					{
-						continue;
+						return false;
 					}
 					const Vec2 offset = candidate.center - ZoneGrid::cellCenterXZ(coord, col, row);
 					candidate.building.offsetX = static_cast<float>(offset.x);
@@ -289,6 +292,40 @@ namespace UrbanFacilities
 					selected << candidate.center;
 					occupied << Site{candidate.center, candidate.building.angle, (half + .5) * 1.415, footprint};
 					++result.placed;
+					return true;
+				};
+				if (type == BuildingType::OfficeTower)
+				{
+					const double population = townPopulation(town);
+					double supplied = 0;
+					Array<double> heights;
+					while (static_cast<int>(selected.size()) < wanted)
+					{
+						// 1棟建つと賃料が下がるので、残りの敷地の採算を計算し直す。
+						for (auto& candidate : candidates)
+						{
+							candidate.score = -towerProfit(candidate.shape, candidate.intensity, population, supplied);
+						}
+						candidates.remove_if([](const Candidate& candidate) { return candidate.score >= 0; });
+						candidates.stable_sort_by([](const Candidate& a, const Candidate& b) { return a.score < b.score; });
+						size_t tried = 0;
+						while (tried < candidates.size() && !place(candidates[tried])) { ++tried; }
+						if (tried == candidates.size()) { break; }
+						supplied += candidates[tried].shape.floorArea;
+						heights << candidates[tried].shape.height;
+						// 建てられなかった敷地は、次の回も建てられない。
+						candidates.erase(candidates.begin(), candidates.begin() + tried + 1);
+					}
+					DBG_LOG(U"[OfficeTowers] town={} population={:.0f} heights={}"_fmt(town.name, population, heights));
+				}
+				else
+				{
+					candidates.stable_sort_by([](const Candidate& a, const Candidate& b) { return a.score < b.score; });
+					for (const auto& candidate : candidates)
+					{
+						if (static_cast<int>(selected.size()) >= wanted) { break; }
+						place(candidate);
+					}
 				}
 				DBG_LOG(U"[UrbanFacility] town={} type={} requested={} placed={} candidates={}"_fmt(
 					town.name, static_cast<int>(type), wanted, selected.size(), candidates.size()));

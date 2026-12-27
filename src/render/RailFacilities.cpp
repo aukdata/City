@@ -127,6 +127,9 @@ namespace RailFacilities
 			region(Tactile,{canopyLeft,canopyZ - .15,canopyRight - canopyLeft,.3},.135);
 			// 歩行者の広場。植え込みと高木、腰掛け、駐輪場、時計、照明。
 			const double middle = (walkLeft + 5.0 + right) * .5;
+			// 広い広場では、木と腰掛けの列を2列にする。
+			const Array<double> rows = right - walkLeft > 38 ? Array<double>{walkLeft + 13.0,right - 9.0} : Array<double>{middle};
+			for (const double middle : rows)
 			for (double z = 11; z < depth - 9; z += 8.5)
 			{
 				furniture(Concrete,{middle,.30,z},{3.0,.60,3.6}); furniture(Greenery,{middle,.68,z},{2.6,.28,3.2}); plant(middle,z,6.0);
@@ -254,6 +257,107 @@ namespace RailFacilities
 			}
 		}
 	}
+	namespace
+	{
+		/// @brief 高架下の駅ビル。改札とコンコースの入口、通りに面した店、上の階の窓を並べる。
+		void concourse(Geometry& geometry,const World& world,const TrackNode& node,const RailwaySite::Frame& base)
+		{
+			constexpr double kBay = 6, kUnderDeck = -.45, kStoreyHeight = 4.4, kApron = 2.5, kFoundation = .8;
+			static const std::array<StringView,8> kShops{U"ベーカリー",U"そば・うどん",U"書店",U"くすり",U"カフェ",U"おみやげ",U"弁当・惣菜",U"生花"};
+			const auto& site = *node.concourse;
+			const double width = site.right - site.left, middleX = (site.left + site.right) * .5;
+			int shop = node.id;
+			for (const Vec2 span : site.spans)
+			{
+				const double length = span.y - span.x, middleZ = (span.x + span.y) * .5;
+				double low = Math::Inf, high = -Math::Inf;
+				for (double z = span.x; z <= span.y; z += 2)
+				{
+					for (const double x : {site.left,site.right}) { const double ground = groundAt(world,base.point(x,0,z)) - base.origin.y; low = Min(low,ground); high = Max(high,ground); }
+				}
+				box(geometry.parts[Concrete],base,{middleX,(low - kFoundation + kUnderDeck) * .5,middleZ},{width,kUnderDeck - low + kFoundation,length});
+				const int storeys = Max(1,static_cast<int>((kUnderDeck - high) / kStoreyHeight + .35));
+				const double storey = (kUnderDeck - high) / storeys;
+				const int bays = Max(1,static_cast<int>(length / kBay + .5)); const double bay = length / bays;
+				for (const double side : {-1.0,1.0})
+				{
+					const double wall = side < 0 ? site.left : site.right; const Vec3 along = base.along * -side;
+					const auto facade = [&](Material material,double z,double y,double depth,double tall,double wide)
+					{
+						box(geometry.parts[material],base,{wall + side * depth * .5,y,z},{depth,tall,wide});
+					};
+					for (int index = 0; index <= bays; ++index) { facade(Concrete,Clamp(span.x + bay * index,span.x + .25,span.y - .25),(high + kUnderDeck) * .5,.35,kUnderDeck - high,.5); }
+					for (int index = 0; index < bays; ++index)
+					{
+						const double z = span.x + bay * (index + .5);
+						const bool gate = side < 0 && span == site.spans.front() && index == 0;
+						const double opening = gate ? 3.0 : 2.7;
+						facade(Glass,z,high + .15 + opening * .5,.06,opening,bay - .6);
+						for (const double offset : {-.25,0.0,.25}) { facade(Steel,z + offset * bay,high + .15 + opening * .5,.12,opening,.07); }
+						// 店の看板を掲げる帯と、歩道に張り出す日よけ。
+						facade(Light,z,high + 3.45,.16,.62,bay - .7);
+						facade(Roof,z,high + 3.05,gate ? 3.2 : 1.3,.14,bay - .5);
+						if (gate)
+						{
+							geometry.signs << Sign{base.point(wall + side * .22,high + 3.45,z),along,U"改札口",2.6};
+							for (const double post : {-1.0,1.0}) { box(geometry.parts[Steel],base,{wall + side * 3.0,high + 1.5,z + post * (bay * .5 - .5)},{.14,3.0,.14}); }
+						}
+						else { geometry.signs << Sign{base.point(wall + side * .22,high + 3.45,z),along,String{kShops[static_cast<size_t>(shop++) % kShops.size()]},2.8}; }
+						for (int floor = 1; floor < storeys; ++floor)
+						{
+							const double y = high + storey * floor + storey * .5 + .15;
+							facade(Glass,z,y,.06,1.7,bay - 1.4); facade(Steel,z,y,.10,1.7,.07);
+						}
+					}
+					facade(Concrete,middleZ,kUnderDeck - .25,.45,.5,length);
+					for (double z = span.x; z < span.y - .01; z += 4)
+					{
+						const double from = side < 0 ? site.left - kApron : site.right;
+						groundTile(geometry.parts[Paving],world,base,from,from + kApron,z,Min(z + 4,span.y),.09);
+					}
+				}
+				// 妻側は道路に面するので、上の階と同じ窓を付ける。
+				for (const double z : {span.x,span.y})
+				{
+					for (int floor = 0; floor < storeys; ++floor)
+					{
+						box(geometry.parts[Glass],base,{middleX,high + storey * floor + storey * .5 + .1,z},{width * .62,1.7,.12});
+					}
+				}
+				geometry.signs << Sign{base.point(site.left - .5,kUnderDeck + .65,middleZ),base.along,node.name + U"駅",Min(9.0,length * .6)};
+				geometry.signs << Sign{base.point(site.right + .5,kUnderDeck + .65,middleZ),base.along * -1,node.name + U"駅",Min(9.0,length * .6)};
+			}
+			// 建物のない高架下は草地にせず、舗装して駐輪場と駐車場にする。
+			for (const Vec2 yard : site.yards)
+			{
+				for (double z = yard.x; z < yard.y - .01; z += 4)
+				{
+					for (double x = site.left; x < site.right - .01; x += 4) { groundTile(geometry.parts[Asphalt],world,base,x,Min(x + 4,site.right),z,Min(z + 4,yard.y),.05); }
+				}
+				const auto put = [&](Material material,Vec3 position,Vec3 size)
+				{
+					position.y += groundAt(world,base.point(position.x,0,position.z)) - base.origin.y; box(geometry.parts[material],base,position,size);
+				};
+				for (const double x : {site.left + .15,site.right - .15})
+				{
+					for (double z = yard.x + 1; z < yard.y - .5; z += 2) { put(Steel,{x,.55,z},{.06,1.1,.06}); }
+				}
+				const double middle = middleX;
+				if (yard.y - yard.x < 14)
+				{
+					for (double z = yard.x + 1.5; z < yard.y - 1; z += .7) { for (const double x : {middle - 4,middle + 4}) { put(Steel,{x,.45,z},{1.6,.7,.05}); } }
+					continue;
+				}
+				for (double z = yard.x + 1.5; z < yard.y - 1; z += 2.6)
+				{
+					for (const double side : {-1.0,1.0})
+					{
+						for (double x = 2.6; x < 7.2; x += 1.15) { put(WhiteLine,{middle + side * (x + .57),.065,z},{1.15,.03,.12}); }
+					}
+				}
+			}
+		}
+	}
 	ColorF color(size_t material)
 	{
 		const std::array<ColorF,Count> palette={ColorF{.60,.59,.54},ColorF{.50,.53,.54},ColorF{.38,.42,.43},ColorF{.23,.38,.43},
@@ -311,6 +415,7 @@ namespace RailFacilities
 					for (const double z : {.8,3.6}) { box(geometry.parts[Steel],local,{-5.2,2.1,z},{.075,2.2,.075}); }
 					nextBench = distance+34;
 				}
+				if (node->concourse) { distance += length; continue; }
 				const Vec3 column = local.point(-4.8,0,0); const double ground = groundAt(world,column)-local.origin.y;
 				if (ground<-.8 && i%3==0) { box(geometry.parts[Concrete],local,{-4.8,(ground-.3)*.5,0},{.6,-ground-.3,.6}); }
 				distance += length;
@@ -355,6 +460,12 @@ namespace RailFacilities
 				box(geometry.parts[Concrete], surface, {-.6, -step * .18, -3.5 + step * .42}, {3.5, .18, .43});
 			}
 			box(geometry.parts[Light], surface, {-.6, 2.9, 0}, {.25, .1, 5.8});
+			return geometry;
+		}
+		if (node->concourse)
+		{
+			concourse(geometry,world,*node,base);
+			if (node->forecourt) { forecourt(geometry,world,base,*node->forecourt,node->entrance); }
 			return geometry;
 		}
 		box(geometry.parts[Concrete],base,{-11, .45,14},{9,1.2,17});

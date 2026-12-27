@@ -51,6 +51,10 @@ namespace DistrictRoads
 	HashSet<int> subdivideDeepBlocks(const Array<MapGenerator::Settlement>& settlements, const World& world,
 		RoadNetwork& network, const TrainNetwork& railway);
 
+	/// @brief 駅前広場の外側に、広場と向き合う店が並ぶ通りを通し、両端を近くの街路へつなぐ。
+	/// @return 追加した通りのエッジ id。地形への摺り付けは呼び出し側で行う。
+	HashSet<int> addPlazaStreets(const World& world, RoadNetwork& network, TrainNetwork& railway);
+
 	void straightenCastleTownRoads(
 		const Array<MapGenerator::Settlement>& settlements,
 		const World& world,
