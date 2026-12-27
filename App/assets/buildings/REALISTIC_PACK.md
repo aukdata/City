@@ -27,6 +27,7 @@
 - 店舗・事務所・マンションの外壁と日よけの色は、設置位置で決まる32通りをシェーダー（`buildingVariant`）が塗る。
 - 遠景用は `App/assets/lod/`。`build_model_lods.py` に対象パスを渡して中距離用（lod1）を作り、続けて `chore/build_far_facades.py` で最遠景用（lod2）を作る。lod2 は全建物を100〜300面の閉じた外形にし、五面の絵を `far_facades_diffuse.png` 1枚にまとめる。
 - 高層オフィス（office_tower）の窓は `chore/repaint_tower_glass.py` が1枚ずつ塗り直した。
+- 箱を重ねて作った建物（高層オフィス、市役所、病院、学校、商業施設、コンビニ、給油所、公共施設、工場、農家）は、部材に押し付けられて見えない面を `python chore/remove_hidden_faces.py` で除く。残すと遠目に窓の裏が黒い破線になって透ける。敷地の板張りの絵も同じスクリプトが舗装に描き直す。近景か `build_model_lods.py` のLODを作り直したら、もう一度実行する。
 - 名称・看板は架空。実在のブランドは使っていない。
 
 ## リアル調の街並みモデル（2026-09-11）

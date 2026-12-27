@@ -99,6 +99,35 @@ void registerModelLodTests(TestRunner& runner)
 		report.save(directory.previous+U"TestResults/building_lod_quality.json");
 	});
 
+	runner.add(U"ModelLod.TowersHaveNoWindowBacks", [](TestContext& context)
+	{
+		// 建物は裏面も描く。窓帯の裏が残ると、窓とほぼ同じ深度で日の当たらない面がちらつき、黒い破線に見える。
+		AppDirectory directory;
+		for (const String stem : {U"office_tower_001", U"office_tower_002"})
+		{
+			const FilePath source = U"assets/buildings/commercial/" + stem + U".obj";
+			for (const FilePath& path : {source, modelLodPath(source, 1)})
+			{
+				const Model model{path};
+				context.expect(!model.isEmpty(), U"Tower loads: " + path);
+				double backs = 0;
+				for (const auto& part : loadModelMeshSource(path, model))
+				{
+					const auto& vertices = part.geometry.vertices;
+					for (const auto& triangle : part.geometry.indices)
+					{
+						const Vec3 a{vertices[triangle.i0].pos}, b{vertices[triangle.i1].pos}, c{vertices[triangle.i2].pos};
+						const Vec3 centre = (a + b + c) / 3, area = (b - a).cross(c - a) / 2;
+						// 塔屋と低層部を除いた胴体は z = 1 を軸に立つ。
+						if (Min({a.y, b.y, c.y}) < 9.5 || Max({a.y, b.y, c.y}) > model.boundingBox().size.y - 7.5 || area.length() < 5) { continue; }
+						if (area.dot(Vec3{centre.x, 0, centre.z - 1}) < 0) { backs += area.length(); }
+					}
+				}
+				context.expectNear(backs, 0, .01, U"No unlit window backs behind the glass: " + path);
+			}
+		}
+	});
+
 	runner.add(U"ModelLod.AllAssets", [](TestContext& context)
 	{
 		AppDirectory directory;
