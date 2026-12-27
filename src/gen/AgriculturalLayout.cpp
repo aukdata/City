@@ -1671,6 +1671,167 @@ namespace AgriculturalLayout
 		stats.homes=prepareHomes(world,roads,seed,railway,frames);stats.drains=stats.tracks*2;return stats;
 	}
 
+	/// @brief 向きの違う田畑の間に残る、くさび形や帯状の草地を埋める。
+	/// @details 平野の田畑は畦だけをはさんで隣り合う。田畑の辺を外へ平行に動かし、隣の田・水路・道・家の手前まで広げる。
+	///   チャンクを4組に分けて順に処理するので、同時に処理するチャンクどうしは互いの田畑に触れない。
+	/// @return 広げた辺の数
+	static int closeFieldGaps(World& world,const RoadNetwork& roads,const TrainNetwork* railway,const Sites& sites,const Array<Frame>& frames)
+	{
+		constexpr double kReach=30,kBund=1.0,kMargin=64,kBucket=64;
+		constexpr std::array<double,6> kSteps{3,30,20,13,8,5}; ///< 最初の1つは、広げる余地があるかを軽く確かめるため
+		const double cornerTurn=Math::ToRadians(25.0);
+		const auto& config=GenerationSettings::get();
+		ParcelRoadIndex occupied{roads,true};if (railway) { occupied.addRailway(*railway); }
+		std::atomic<int> widened=0;
+		const auto isField=[](const LandPatch& patch) { return (patch.type==LandPatchType::FarmField || patch.type==LandPatchType::PaddyField) && patch.polygon.size()>=3; };
+		const auto overlaps=[](const ParcelGeometry::Quad& strip,const Array<Vec2>& other)
+		{
+			const auto separates=[&](Vec2 a,Vec2 b)
+			{
+				const Vec2 axis{a.y-b.y,b.x-a.x};if (axis.lengthSq()<1e-10) { return false; }
+				double minA=Math::Inf,maxA=-Math::Inf,minB=Math::Inf,maxB=-Math::Inf;
+				for (const Vec2 point:strip) { const double d=point.dot(axis);minA=Min(minA,d);maxA=Max(maxA,d); }
+				for (const Vec2 point:other) { const double d=point.dot(axis);minB=Min(minB,d);maxB=Max(maxB,d); }
+				return maxA<=minB || maxB<=minA;
+			};
+			for (size_t i=0;i<strip.size();++i) { if (separates(strip[i],strip[(i+1)%strip.size()])) { return false; } }
+			for (size_t i=0;i<other.size();++i) { if (separates(other[i],other[(i+1)%other.size()])) { return false; } }
+			return true;
+		};
+		const auto process=[&](Point coord)
+		{
+			auto* chunk=world.getChunk(coord);
+			if (!chunk || chunk->landPatches.none(isField)) { return; }
+			const Vec2 origin=Vec2{coord}*CHUNK_SIZE-Vec2{kMargin,kMargin}*2;
+			constexpr int kCells=static_cast<int>((CHUNK_SIZE+kMargin*4)/kBucket);
+			struct Neighbor { const LandPatch* patch; RectF bounds; };
+			Grid<Array<Neighbor>> buckets(kCells,kCells);
+			const auto add=[&](const LandPatch& patch)
+			{
+				const RectF bounds=Geometry2D::BoundingRect(patch.polygon);
+				const int left=static_cast<int>(Floor((bounds.x-origin.x)/kBucket)),right=static_cast<int>(Floor((bounds.x+bounds.w-origin.x)/kBucket));
+				const int top=static_cast<int>(Floor((bounds.y-origin.y)/kBucket)),bottom=static_cast<int>(Floor((bounds.y+bounds.h-origin.y)/kBucket));
+				for (int z=Max(0,top);z<=Min(kCells-1,bottom);++z) { for (int x=Max(0,left);x<=Min(kCells-1,right);++x) { buckets[{x,z}] << Neighbor{&patch,bounds}; } }
+			};
+			for (int dz=-1;dz<=1;++dz) { for (int dx=-1;dx<=1;++dx)
+			{
+				const auto* near=world.getChunk(coord+Point{dx,dz});if (!near) { continue; }
+				for (const auto& patch:near->landPatches) { if (patch.polygon.size()>=3 && (isField(patch) || patch.type==LandPatchType::IrrigationDitch)) { add(patch); } }
+			} }
+			const auto free=[&](const ParcelGeometry::Quad& strip,const LandPatch& self)
+			{
+				Vec2 low=strip[0],high=strip[0];
+				for (const Vec2 point:strip) { low={Min(low.x,point.x),Min(low.y,point.y)};high={Max(high.x,point.x),Max(high.y,point.y)}; }
+				const RectF bounds{low,high-low};
+				for (int z=Max(0,static_cast<int>(Floor((low.y-origin.y)/kBucket)));z<=Min(kCells-1,static_cast<int>(Floor((high.y-origin.y)/kBucket)));++z)
+				{
+					for (int x=Max(0,static_cast<int>(Floor((low.x-origin.x)/kBucket)));x<=Min(kCells-1,static_cast<int>(Floor((high.x-origin.x)/kBucket)));++x)
+					{
+						for (const auto& neighbor:buckets[{x,z}])
+						{
+							if (neighbor.patch!=&self && neighbor.bounds.intersects(bounds) && overlaps(strip,neighbor.patch->polygon)) { return false; }
+						}
+					}
+				}
+				return !occupied.overlaps(strip) && !sites.occupied.overlaps(strip);
+			};
+			bool changed=false;
+			for (auto& patch:chunk->landPatches)
+			{
+				if (!isField(patch)) { continue; }
+				auto& polygon=patch.polygon;const int count=static_cast<int>(polygon.size());
+				double area=0;Vec2 center{0,0};
+				for (int i=0;i<count;++i) { area+=polygon[i].cross(polygon[(i+1)%count]);center+=polygon[i]; }
+				center/=count;const double winding=area>0 ? 1.0 : -1.0;
+				// 奥の畦のわずかな折れは1つの辺とみなし、角だけで辺を区切る。
+				Array<int> corners;
+				for (int i=0;i<count;++i)
+				{
+					const Vec2 before=polygon[i]-polygon[(i+count-1)%count],after=polygon[(i+1)%count]-polygon[i];
+					if (Abs(std::atan2(before.cross(after),before.dot(after)))>cornerTurn) { corners << i; }
+				}
+				if (corners.size()<3) { continue; }
+				double low=groundPoint(world,center).y,high=low;
+				for (const Vec2 vertex:polygon) { const double height=groundPoint(world,vertex).y;low=Min(low,height);high=Max(high,height); }
+				constexpr double kGridHomeDistanceRatio=2.4;
+				const double homeLimit=config.agriculture_homeMaximumDistance*(sites.served(polygon,config.agriculture_homeMaximumDistance) ? 1.0 : kGridHomeDistanceRatio);
+				const double relief=patch.type==LandPatchType::PaddyField ? config.agriculture_paddyRelief : config.agriculture_maximumFieldRelief;
+				for (size_t side=0;side<corners.size();++side)
+				{
+					const int first=corners[side],last=corners[(side+1)%corners.size()];
+					const int length=(last-first+count)%count;
+					const Vec2 chord=polygon[last]-polygon[first];if (chord.length()<4) { continue; }
+					const Vec2 normal=Vec2{chord.y,-chord.x}.normalized()*winding;
+					// 両端の角は、隣の辺の延長の上を動かす。となりの辺と揃ったまま、形も凸に保たれる。
+					const Vec2 slideFirst=(polygon[first]-polygon[(first+count-1)%count]).normalized(),slideLast=(polygon[last]-polygon[(last+1)%count]).normalized();
+					constexpr double kMinimumSlope=.6;
+					if (slideFirst.dot(normal)<kMinimumSlope || slideLast.dot(normal)<kMinimumSlope) { continue; }
+					// 辺の両端を別々の幅だけ動かした位置。片方だけ動かすと、くさび形の隙間に沿って辺が傾く。
+					const auto moved=[&](int step,double atFirst,double atLast)
+					{
+						const Vec2 point=polygon[(first+step)%count];
+						if (step==0) { return point+slideFirst*(atFirst/slideFirst.dot(normal)); }
+						if (step==length) { return point+slideLast*(atLast/slideLast.dot(normal)); }
+						return point+normal*Math::Lerp(atFirst,atLast,static_cast<double>(step)/length);
+					};
+					const auto fits=[&](double atFirst,double atLast)
+					{
+						// 両脇の辺が先すぼまりの田では、伸ばすと辺が裏返る。元の向きのまま、十分な長さが残る所までにする。
+						const Vec2 a=moved(0,atFirst,atLast),b=moved(length,atFirst,atLast);
+						if ((b-a).dot(chord.normalized())<Max(6.0,chord.length()*.35)) { return false; }
+						const double distance=Max(atFirst,atLast),outerFirst=atFirst>0 ? atFirst+kBund : 0,outerLast=atLast>0 ? atLast+kBund : 0;
+						// 隣との間に畦の幅を残すため、広げる幅より少し先まで空いていることを確かめる。
+						for (int step=0;step<length;++step)
+						{
+							if (!free({polygon[(first+step)%count],polygon[(first+step+1)%count],moved(step+1,outerFirst,outerLast),moved(step,outerFirst,outerLast)},patch)) { return false; }
+						}
+						double newLow=low,newHigh=high;
+						const int samples=Max(1,static_cast<int>(Ceil(a.distanceFrom(b)/(config.agriculture_sampleStep*2))));
+						const int rows=distance>config.agriculture_sampleStep ? 2 : 1;
+						for (int row=1;row<=rows;++row) { for (int i=0;i<=samples;++i)
+						{
+							const Vec2 edge=polygon[first].lerp(polygon[last],static_cast<double>(i)/samples),point=edge.lerp(a.lerp(b,static_cast<double>(i)/samples),static_cast<double>(row)/rows);
+							if (!agricultural(world,point) || insidePlannedTown(point,frames)) { return false; }
+							const double height=groundPoint(world,point).y;
+							if (height<=world.waterPlanningHeight(point.x,point.y)+config.agriculture_minimumFreeboard) { return false; }
+							newLow=Min(newLow,height);newHigh=Max(newHigh,height);
+							if (newHigh-newLow>Max(relief,high-low)) { return false; }
+						} }
+						// 農家から通える距離の条件は、広げたあとも守る。
+						Array<Vec2> widenedShape=polygon;
+						for (int step=0;step<=length;++step) { widenedShape[(first+step)%count]=moved(step,atFirst,atLast); }
+						if (!sites.served(widenedShape,homeLimit)) { return false; }
+						low=newLow;high=newHigh;
+						return true;
+					};
+					// 平行に広げたあと、片端だけをさらに伸ばす。鋭くとがった田にはしないよう、伸ばす量は辺の長さの半分までにする。
+					const double taper=polygon[first].distanceFrom(polygon[last])*.5;
+					for (const Vec2 mode:{Vec2{1,1},Vec2{1,0},Vec2{0,1}})
+					{
+						const double limit=mode.x==mode.y ? kReach : Min(kReach,taper);
+						if (limit<kSteps[0] || !fits(mode.x*kSteps[0],mode.y*kSteps[0])) { continue; }
+						double distance=kSteps[0];
+						for (size_t step=1;step<kSteps.size();++step)
+						{
+							if (kSteps[step]<=limit && fits(mode.x*kSteps[step],mode.y*kSteps[step])) { distance=kSteps[step];break; }
+						}
+						Array<Vec2> positions;for (int step=0;step<=length;++step) { positions << moved(step,mode.x*distance,mode.y*distance); }
+						for (int step=0;step<=length;++step) { polygon[(first+step)%count]=positions[step]; }
+						add(patch);changed=true;++widened;
+					}
+				}
+			}
+			if (changed) { chunk->markMeshDirty(); }
+		};
+		static_assert(kReach<kMargin);
+		for (int phase=0;phase<4;++phase)
+		{
+			Array<Point> coords;
+			for (int z=phase/2;z<WORLD_CHUNKS;z+=2) { for (int x=phase%2;x<WORLD_CHUNKS;x+=2) { coords << Point{x,z}; } }
+			parallelFor(coords.size(),[&](size_t index) { process(coords[index]); },4);
+		}
+		return widened;
+	}
 	Stats generate(World& world,RoadNetwork& roads,uint64 seed,const Array<Frame>& inputFrames,bool prepareAccess,const TrainNetwork* railway)
 	{
 		Stats stats=prepareAccess ? prepare(world,roads,seed,inputFrames,railway) : Stats{};
@@ -2153,6 +2314,12 @@ namespace AgriculturalLayout
 		// 高速道路（本線・ランプ）を平面で横切る農道・畦道は取り除く。高速道路の舗装の上に土の帯が透けて見える。
 		const int expresswayCrossings=removeExpresswayCrossings(roads);
 		if (expresswayCrossings>0) { DBG_LOG(U"[AgriculturalExpressway] removedCrossings={}"_fmt(expresswayCrossings)); }
+
+		{
+			const Stopwatch gapTimer{StartImmediately::Yes};
+			const int widened=closeFieldGaps(world,roads,railway,sites,frames);
+			DBG_LOG(U"[AgriculturalGaps] widenedSides={} ms={:.0f}"_fmt(widened,gapTimer.msF()));
+		}
 
 		DBG_LOG(U"[AgriculturalGrid] placed={} crowded={} blocked={} uneven={} ditches={} roads={} roadRejected={}"_fmt(infillGrid[0],infillGrid[1],infillGrid[2],infillGrid[3],gridDitches,gridRoads.size(),gridRoadRejected));
 		DBG_LOG(U"[AgriculturalFields] fields={} infill={} infillMs={:.0f} sparse={} unsuitable={} crowded={} blocked={} uneven={} disconnected={}"_fmt(

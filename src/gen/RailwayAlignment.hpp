@@ -659,11 +659,11 @@ namespace RailwayAlignment
 			const double reach=GenerationSettings::get().railway_stationHeightReach,grade=GenerationSettings::get().railway_maximumGrade*.97;
 			for (int pass=0;pass<kPasses;++pass) for (const int station : stations)
 			{
-				Array<size_t> connected; for (size_t k=0;k<plans.size();++k) { if (livePlans[k] && (plans[k].from==station || plans[k].to==station)) { connected << k; } }
-				if (connected.isEmpty()) { continue; }
+				Array<size_t> stationLines; for (size_t k=0;k<plans.size();++k) { if (livePlans[k] && (plans[k].from==station || plans[k].to==station)) { stationLines << k; } }
+				if (stationLines.isEmpty()) { continue; }
 				const Vec2 center=flatPosition(station);
 				auto levels=stationLevels[station];
-				for (const size_t k : connected)
+				for (const size_t k : stationLines)
 				{
 					auto samples=plans[k].samples; auto points=plans[k].points;
 					if (plans[k].from!=station) { samples.reverse(); points.reverse(); }

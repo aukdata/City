@@ -506,7 +506,7 @@ void GameScene::processPlaytestCommand()
 	}
 	else if (action==U"dump_city")
 	{
-		// 街の配置を CSV に書き出す（配置の統計と地図の検証用）。S: 地区、E: 道路、B: 建物、R: 駅、P: 農地以外の敷地、Z: 用途だけ決まった空きマス。
+		// 街の配置を CSV に書き出す（配置の統計と地図の検証用）。S: 地区、E: 道路、B: 建物、R: 駅、P: 農地以外の敷地、Z: 用途だけ決まった空きマス、F: 田畑。
 		TextWriter csv{command[U"path"].getOr<String>(U"city_dump.csv")};
 		for (const auto& town : m_districts)
 		{
@@ -549,8 +549,9 @@ void GameScene::processPlaytestCommand()
 			}
 			for (const auto& patch : chunk->landPatches)
 			{
-				if (patch.type>LandPatchType::GardenSoil) { continue; }
-				String line=U"P,{}"_fmt(static_cast<int>(patch.type));
+				const bool field=patch.type==LandPatchType::FarmField || patch.type==LandPatchType::PaddyField;
+				if (patch.type>LandPatchType::GardenSoil && !field) { continue; }
+				String line=U"{},{}"_fmt(field ? U'F' : U'P',static_cast<int>(patch.type));
 				for (const auto& point : patch.polygon) { line+=U",{:.0f},{:.0f}"_fmt(point.x,point.y); }
 				csv.writeln(line);
 			}
