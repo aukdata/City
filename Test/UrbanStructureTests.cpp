@@ -1335,6 +1335,37 @@ void registerUrbanStructureTests(TestRunner& runner)
 		chunk->buildingGrid[{2, 2}].type = BuildingType::UrbanHousePair;
 		context.expect(development.validateGeneratedCityConstraints().summary.contains(U"buildingOverlap=0"), U"The two dwellings within one authored rowhouse site are not a collision");
 	});
+	runner.add(U"UrbanStructure.OneDominantCenter", [](TestContext& context)
+	{
+		for (int index = 1; index <= 7; ++index)
+		{
+			auto plan = UrbanMorphology::makePlan(UrbanMorphology::Origin::Market, 0, {}, 42, true);
+			apply(plan, static_cast<Type>(index));
+			int strongest = 0;
+			for (const auto& center : plan.centers) { strongest += center.strength >= 1; }
+			context.expectEqual(strongest, 1, U"A city has exactly one main centre: type={}"_fmt(index));
+			for (const auto& center : plan.centers)
+			{
+				if (isPrimary(center)) { continue; }
+				context.expect(UrbanStructure::sample(plan, center.position).district == UrbanMorphology::District::OldTown,
+					U"A secondary centre is a local shopping street, not another high-rise station district");
+			}
+			// 街路を曲げても、隣り合う交差点の順序と間隔は保つ。
+			const auto x = UrbanStructure::streetCoordinates(plan, false), z = UrbanStructure::streetCoordinates(plan, true);
+			double largest = 0, narrowest = Math::Inf;
+			for (size_t row = 0; row < z.size(); ++row) for (size_t col = 0; col + 1 < x.size(); ++col)
+			{
+				const Vec2 a{x[col], z[row]}, b{x[col + 1], z[row]};
+				const Vec2 bendA = streetBend(plan, a), bendB = streetBend(plan, b);
+				largest = Max(largest, bendA.length());
+				narrowest = Min(narrowest, (b + bendB - a - bendA).x / (b.x - a.x));
+			}
+			context.expect(narrowest > .55, U"Bent streets keep buildable blocks: type={} ratio={}"_fmt(index, narrowest));
+			context.expect(streetBend(plan, *plan.station).length() < .01, U"Streets around the main station stay regular");
+			context.expect(static_cast<Type>(index) == Type::PlannedGrid ? largest < .01 : largest > 8,
+				U"Residential streets bend except in a planned grid: type={} bend={}"_fmt(index, largest));
+		}
+	});
 	runner.add(U"UrbanStructure.CollectorFrontage", [](TestContext& context)
 	{
 		int checked = 0, mismatches = 0;
@@ -1359,6 +1390,8 @@ void registerUrbanStructureTests(TestRunner& runner)
 				const double ribbon = GenerationSettings::get().settlements_stationStreetRadius;
 				for (const auto& center : plan.centers)
 				{
+					// 周辺の核は、市の中心まで続く商店街を持たない。
+					if (!isPrimary(center)) { continue; }
 					const Vec2 end{nearest(x, center.position.x), nearest(z, center.position.y)};
 					const Vec2 corner{end.x, start.y};
 					for (const auto segment : {Line{start, corner}, Line{corner, end}})

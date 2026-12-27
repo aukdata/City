@@ -192,6 +192,8 @@ Array<int> MapGenerator::findMSTDiameter(
 namespace
 {
 	// グローバル占有セルのキー（ワールド座標を粗いグリッドに量子化）
+	/// @brief 旧道を曲げたときに許す建設費の増加。
+	constexpr double kMeanderCostLimit = 1.25;
 	const float kOccupyCellSize = GenerationSettings::get().network_occupiedCell;
 	int64 occupyKey(float wx, float wz)
 	{
@@ -274,6 +276,11 @@ void MapGenerator::buildRoadSegment(
 	{
 		DBG_LOG(U"[RoadGeneration] no legal alignment from={} to={} distance={}"_fmt(startNodeId,endNodeId,distance));
 		return;
+	}
+	if (roadType==RoadType::LocalRoad)
+	{
+		if (const auto natural=RoadAlignment::meander(world,selected->curves,roadType);
+			natural && natural->cost<selected->cost*kMeanderCostLimit && RoadAlignment::maximumClearance(world,natural->curves)<=maximumHeight) { selected=natural; }
 	}
 	int previous=startNodeId;
 	for (size_t i=0; i<selected->curves.size(); ++i)

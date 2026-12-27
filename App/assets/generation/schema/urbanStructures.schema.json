@@ -35,7 +35,12 @@
         "edgeFadeWidth",
         "shoppingOfficeRatio",
         "centers",
-        "greenAreas"
+        "greenAreas",
+        "corePatchSize",
+        "housingPatchSize",
+        "mixedPlotShare",
+        "oldTownBend",
+        "suburbBend"
       ],
       "properties": {
         "name": {
@@ -189,7 +194,8 @@
               "z",
               "radius",
               "role",
-              "rail"
+              "rail",
+              "strength"
             ],
             "properties": {
               "x": {
@@ -214,6 +220,11 @@
               },
               "rail": {
                 "type": "boolean"
+              },
+              "strength": {
+                "type": "number",
+                "minimum": 0.1,
+                "maximum": 1.0
               }
             }
           }
@@ -253,6 +264,31 @@
               }
             }
           }
+        },
+        "corePatchSize": {
+          "type": "number",
+          "minimum": 16.0,
+          "maximum": 400.0
+        },
+        "housingPatchSize": {
+          "type": "number",
+          "minimum": 16.0,
+          "maximum": 400.0
+        },
+        "mixedPlotShare": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "oldTownBend": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 30.0
+        },
+        "suburbBend": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 60.0
         }
       }
     }

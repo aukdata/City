@@ -450,8 +450,12 @@ namespace VillageConnections
 				searches << std::async(std::launch::async, [&world, &config, from, to, roadType = road.roadType]() -> Optional<RoadAlignment::Result>
 				{
 					if (from.position.distanceFrom(to.position) < kMinimumDistance) { return none; }
-					return RoadAlignment::find(world, from.position, to.position, roadType,
+					const auto direct = RoadAlignment::find(world, from.position, to.position, roadType,
 						config.routing_generatedExpansionLimit, TransportMode::Road, config.roads_maximumGeneratedViaductHeight);
+					if (!direct) { return direct; }
+					constexpr double kMeanderCostLimit = 1.25;
+					const auto natural = RoadAlignment::meander(world, direct->curves, roadType);
+					return natural && natural->cost < direct->cost * kMeanderCostLimit ? natural : direct;
 				});
 			}
 			for (size_t attempt = 0; attempt < attempts; ++attempt)

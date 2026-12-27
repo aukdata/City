@@ -300,6 +300,53 @@ static Optional<RoadAlignment::Result> fitTerrainCorridor(const World& world, co
 	return best;
 }
 
+Optional<RoadAlignment::Result> RoadAlignment::meander(const World& world, const Array<CubicBezier>& curves, RoadType type)
+{
+	constexpr double kStep=60, kEndFade=240, kMinimumLength=420;
+	double length=0; for (const auto& curve : curves) { length+=curve.totalLength; }
+	if (length<kMinimumLength) { return none; }
+	const int count=static_cast<int>(Ceil(length/kStep));
+	Array<Vec3> points; Array<Vec2> normals;
+	size_t index=0; double passed=0;
+	for (int i=0;i<=count;++i)
+	{
+		const double along=length*i/count;
+		while (index+1<curves.size() && along>passed+curves[index].totalLength) { passed+=curves[index].totalLength; ++index; }
+		const float arc=static_cast<float>(Clamp(along-passed,0.0,static_cast<double>(curves[index].totalLength)));
+		const Vec3 tangent=curves[index].tangentAt(arc);
+		points << curves[index].positionAt(arc);
+		normals << Vec2{-tangent.z,tangent.x}.normalized();
+	}
+	// 波の位置は端点から決める。同じ道は何度生成しても同じ形になる。
+	const auto phase=[&](double scale) { return std::fmod(Abs(points.front().x*scale+points.back().z*scale*1.7),Math::TwoPi); };
+	const double first=phase(.013),second=phase(.031);
+	Array<double> weights(points.size(),0.0);
+	Array<double> shifts(points.size(),0.0);
+	for (int i=1;i<count;++i)
+	{
+		const double along=length*i/count;
+		shifts[i]=42*Sin(along/112+first)+15*Sin(along/47+second);
+		const Vec2 moved=horizontal(points[i])+normals[i]*shifts[i];
+		const double before=world.sampleHeight(static_cast<float>(points[i].x),static_cast<float>(points[i].z)),after=world.sampleHeight(static_cast<float>(moved.x),static_cast<float>(moved.y));
+		const double freeboard=GenerationSettings::get().crossings_waterBankMargin+1;
+		const bool dry=before>world.waterPlanningHeight(points[i].x,points[i].z)+freeboard && after>world.waterPlanningHeight(moved.x,moved.y)+freeboard;
+		constexpr double kLevelDifference=2.5;
+		weights[i]=dry && Abs(points[i].y-before)<1.5 && Abs(after-before)<kLevelDifference ? Min({1.0,along/kEndFade,(length-along)/kEndFade}) : 0;
+	}
+	// 川や坂の手前から徐々に元の線形へ戻す。
+	constexpr double kWeightStep=.25;
+	for (size_t i=1;i<weights.size();++i) { weights[i]=Min(weights[i],weights[i-1]+kWeightStep); }
+	for (size_t i=weights.size()-1;i-->0;) { weights[i]=Min(weights[i],weights[i+1]+kWeightStep); }
+	bool changed=false;
+	for (int i=1;i<count;++i)
+	{
+		if (weights[i]<=0) { continue; }
+		const Vec2 moved=horizontal(points[i])+normals[i]*(shifts[i]*weights[i]);
+		points[i]=Vec3{moved.x,world.sampleHeight(static_cast<float>(moved.x),static_cast<float>(moved.y)),moved.y}; changed=true;
+	}
+	return changed ? fitTerrain(world,points,type) : none;
+}
+
 Optional<RoadAlignment::Result> RoadAlignment::fitTerrain(const World& world, const Array<Vec3>& input, RoadType type, TransportMode mode)
 {
 	const Stopwatch timer{StartImmediately::Yes};

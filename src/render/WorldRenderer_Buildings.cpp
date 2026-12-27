@@ -914,28 +914,31 @@ namespace
 			const uint32 use=hash%100u;
 			// 半分弱は雑草地のまま残す。
 			constexpr uint32 kGardenShare=40, kParkingShare=18;
-			if (use>=kGardenShare+kParkingShare) { continue; }
+			// 商業地の空き地は、草地や畑ではなく時間貸し駐車場にする。
+			const bool commercial=zone==ZoneType::Commercial;
+			const bool garden=!commercial && use<kGardenShare;
+			if (!commercial && use>=kGardenShare+kParkingShare) { continue; }
 			// 家に囲まれた町なかの空き地だけを使う。郊外の原野に駐車場を点在させない。
 			Optional<float> angle;int neighbors=0;
 			for (int dz=-1;dz<=1;++dz) for (int dx=-1;dx<=1;++dx)
 			{
 				const Building& neighbor=chunk.buildingGrid[{col+dx,row+dz}];
-				if (!isResidentialBuildingType(neighbor.type) && neighbor.type!=BuildingType::Shop) { continue; }
+				if (!isResidentialBuildingType(neighbor.type) && neighbor.type!=BuildingType::Shop && neighbor.type!=BuildingType::Office) { continue; }
 				++neighbors;
 				if (!angle) { angle=neighbor.angle; }
 			}
-			constexpr int kMinimumNeighbors=3;
+			const int kMinimumNeighbors=commercial ? 1 : 3;
 			if (!angle || neighbors<kMinimumNeighbors) { continue; }
 			const Vec2 center=chunkOrigin+Vec2{(col+.5)*16,(row+.5)*16};
 			const Vec2 along{Cos(*angle),Sin(*angle)},across{-along.y,along.x};
-			const double length=kLotHalf*(use<kGardenShare ? 1.0 : 1.15),width=kLotHalf*(use<kGardenShare ? .72 : 1.0);
+			const double length=kLotHalf*(garden ? 1.0 : 1.15),width=kLotHalf*(garden ? .72 : 1.0);
 			Array<Vec2> outline{center-along*length-across*width,center+along*length-across*width,center+along*length+across*width,center-along*length+across*width};
 			if (!clearOfPatches({outline[0],outline[1],outline[2],outline[3],center})) { continue; }
 			bool clearOfRoads=true;
 			for (const auto& road:roadMasks) { if (clearOfRoads && Circle{center,kLotHalf*.6}.intersects(road.shape)) { clearOfRoads=false; } }
 			if (!clearOfRoads) { continue; }
 			LandPatch lot;lot.polygon=std::move(outline);lot.materialVariant=hash;lot.elevationOffset=.03f;
-			if (use<kGardenShare)
+			if (garden)
 			{
 				lot.type=LandPatchType::FarmField;
 				appendLandPatchSurface(groups[landPatchMaterialKey(lot.type,lot.materialVariant)],world,lot,roadMasks);
@@ -944,7 +947,7 @@ namespace
 			lot.type=LandPatchType::ParcelGravel;
 			appendLandPatchSurface(groups[landPatchMaterialKey(lot.type,lot.materialVariant)],world,lot,roadMasks);
 			// 月極駐車場には数台が停まっている。
-			const int cars=static_cast<int>((hash>>8)%4u);
+			const int cars=static_cast<int>((hash>>8)%(commercial ? 5u : 4u));
 			for (int car=0;car<cars;++car)
 			{
 				const Vec2 position=center+along*((car-1.5)*2.6)+across*(((hash>>(12+car))&1u) ? 2.6 : -2.6);
