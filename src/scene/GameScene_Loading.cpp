@@ -80,9 +80,8 @@ void GameScene::initNewGame()
 			if (!widened.empty())
 			{
 				// 盛土が届く範囲の道もまとめて整地し、広げた道の地面が隣の道にかぶらないようにする。
-				constexpr double kReach = 100;
 				HashSet<Point> cells;
-				const auto cellOf = [&](const RoadEdge& edge) { const Vec3 p = m_network.getNode(edge.nodeA)->position.lerp(m_network.getNode(edge.nodeB)->position, .5); return Point{static_cast<int>(p.x / kReach), static_cast<int>(p.z / kReach)}; };
+				const auto cellOf = [&](const RoadEdge& edge) { constexpr double kReach = 100; const Vec3 p = m_network.getNode(edge.nodeA)->position.lerp(m_network.getNode(edge.nodeB)->position, .5); return Point{static_cast<int>(p.x / kReach), static_cast<int>(p.z / kReach)}; };
 				for (const int id : widened) { cells.insert(cellOf(*m_network.getEdge(id))); }
 				for (const auto& edge : m_network.edges())
 				{
