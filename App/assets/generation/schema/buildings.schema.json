@@ -232,7 +232,7 @@
     "shopVariants": {
       "type": "integer",
       "minimum": 1.0,
-      "maximum": 3.0
+      "maximum": 8.0
     },
     "factoryVariants": {
       "type": "integer",
@@ -257,7 +257,7 @@
     "officeVariants": {
       "type": "integer",
       "minimum": 1.0,
-      "maximum": 3.0
+      "maximum": 6.0
     },
     "urbanHouseVariants": {
       "type": "integer",
