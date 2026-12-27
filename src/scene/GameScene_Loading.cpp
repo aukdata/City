@@ -1,5 +1,6 @@
 ﻿#include <exception>
 #include "../debug/DebugLog.hpp"
+#include "../debug/WorldDigest.hpp"
 #include "GameScene.hpp"
 #include "../gen/DistrictRoads.hpp"
 #include "../render/VegetationProfile.hpp"
@@ -49,32 +50,43 @@ void GameScene::initNewGame()
 	{
 		using Element = GenerationOptions::Element;
 		const auto& options = getData().generation;
+		// どの段階に時間がかかったかを毎回残す。
+		Stopwatch stageTimer{StartImmediately::Yes};
+		const auto stage=[&](StringView name) { DBG_LOG(U"[GenerationStage] {} ms={:.0f}"_fmt(name,stageTimer.msF()));stageTimer.restart(); };
 		m_world.generateSourceWater(options.enabled(Element::Rivers));
 		generateAllTerrain();
+		stage(U"terrain");
 		if (options.enabled(Element::Settlements))
 		{
 			placeAllSettlements();
 		}
+		stage(U"settlements");
 		if (options.enabled(Element::Roads))
 		{
 			generateAllRoads();
+			stage(U"globalRoads");
 			generateDistrictRoads();
+			stage(U"districtRoads");
 			postProcessRoads();
+			stage(U"postProcess");
 		}
 		if (options.enabled(Element::Expressway))
 		{
 			generateExpressways();
 		}
+		stage(U"expressway");
 		if (options.enabled(Element::Railway))
 		{
 			MapGenerator::setupTrain(m_trainNetwork, m_world, m_districts, &m_network);
 		}
+		stage(U"railway");
 		if (options.enabled(Element::Roads))
 		{
 			// 鉄道用地が決まってから、街路のない深い街区に路地を通す。
 			const auto lanes = DistrictRoads::subdivideDeepBlocks(m_districts, m_world, m_network, m_trainNetwork);
 			if (!lanes.empty()) { RoadTerrainFit::apply(m_network, m_world, lanes); }
 		}
+		stage(U"deepBlockLanes");
 		m_districtHierarchy.generate(m_world,m_districts);
 		m_network.recomputeAllAutoSigns();
 		m_roadRenderer.setMunicipalityLookup([this](Vec2 point)
@@ -83,18 +95,31 @@ void GameScene::initNewGame()
 			return id >= 0 ? m_districtHierarchy.areas[id].name : U"";
 		});
 		m_trainNetwork.synchronize();
+		{
+			// 地図に出る地名の字形は、生成の残りを待つ間に描画スレッドが用意する。
+			String glyphs = placeNameGlyphs();
+			const std::lock_guard lock(m_loadingTextMutex);
+			m_loadingGlyphs = std::move(glyphs);
+		}
+		stage(U"names and signs");
 		// 建物は計画水位だけでなく、実際に流した初期の川の水面も避けて配置・検証する。
 		setLoadingStatus(U"川の流れを準備中...");
 		m_world.prepareSourceWaterForNewGame();
+		stage(U"sourceWater");
 		if (options.enabled(Element::Buildings))
 		{
 			applyZonesGlobal();
+			stage(U"zones");
 			placeInitialBuildings();
 		}
+		stage(U"buildings");
 		// 送電線は建物の配置後に、道路・建物・水面を避けて鉄塔を立てる。
 		setLoadingStatus(U"送電線を配置中...");
 		m_powerLines = PowerLines::generate(getData().seed, m_world, m_network, m_districts);
 		publishForestCover();
+		stage(U"power lines and forest");
+		WorldDigest::print(m_world, m_network);
+		stage(U"digest");
 	});
 	DebugLog::print(U"[Loading] {} チャンク生成開始"_fmt(m_totalInitChunks));
 }
@@ -139,6 +164,46 @@ void GameScene::startLoadingPhase(LoadingTask task, StringView title, StringView
 	m_phase = GamePhase::Loading;
 }
 
+String GameScene::placeNameGlyphs() const
+{
+	String glyphs=U"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz .,-()";
+	for(const auto& town:m_districts) { glyphs+=SettlementNames::name(town)+SettlementNames::reading(town); }
+	for(const auto& area:m_districtHierarchy.areas) { glyphs+=area.name+area.reading; }
+	return glyphs;
+}
+
+bool GameScene::prepareNextLoadingAsset()
+{
+	// 街の内容に依存しない素材。1回に1つずつ進め、読み込み画面の更新を長く止めない。
+	switch (m_nextLoadingAsset++)
+	{
+	case 0:
+		for (const auto name : {Asset::Grass, Asset::Ground, Asset::Gravel, Asset::SparseGrass, Asset::Sand, Asset::CoastSand, Asset::Asphalt, Asset::Concrete})
+		{
+			(void)TextureAsset{name}.size();
+		}
+		return true;
+	case 1: (void)m_cityLighting.initialize(); return true;
+	case 2: m_vehicleRenderer.preload(); return true;
+	case 3: m_pedestrianRenderer.preload(); return true;
+	case 4: m_trainRenderer.prepareFacilityTextures(); return true;
+	case 5:
+		FontAsset(Asset::Small16).preload(U"街の情報交通通知停止再開操作速度人口資金周辺地図混雑平均最大住宅充足率月次収支幸福度道路工事中同じタブを押すと閉じます0123456789×億円年月日時分−＋?…/.: ");
+		return true;
+	default: break;
+	}
+	--m_nextLoadingAsset;
+	String glyphs;
+	{
+		const std::lock_guard lock(m_loadingTextMutex);
+		std::swap(glyphs, m_loadingGlyphs);
+	}
+	if (glyphs.isEmpty()) { return false; }
+	FontAsset(Asset::CJK24).preload(glyphs);
+	FontAsset(Asset::CJK14).preload(glyphs);
+	return true;
+}
+
 void GameScene::updateLoading()
 {
 	// Only consumed futures may leave this scene: the pipeline captures this.
@@ -162,6 +227,7 @@ void GameScene::updateLoading()
 			m_worldRenderer.preloadBuildingModels();
 			m_buildingModelsPreloaded = true;
 		}
+		else if (m_generationFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) { prepareNextLoadingAsset(); }
 		if (m_generationFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
 		{
 			const auto failLoading = [this](const String& reason)
@@ -230,8 +296,12 @@ void GameScene::updateLoading()
 				m_camera.setFocus(cameraFocus);
 				m_world.update(m_camera.focusPoint());
 
-				startSimThread();
-
+			}
+			// 交通の初期化は画面の準備と別のデータを使うので、同時に進める。
+			std::future<void> simulation;
+			if (m_loadingTask == LoadingTask::NewGame)
+			{
+				simulation = std::async(std::launch::async, [this] { startSimThread(); });
 			}
 
 			// Apply an explicitly supplied initial benchmark view before preparing its assets.
@@ -240,6 +310,7 @@ void GameScene::updateLoading()
 				const JSON command = JSON::Load(getData().playtestCommands);
 				if (command && command.contains(U"action") && command[U"action"].getOr<String>(U"") == U"benchmark_view")
 				{
+					if (simulation.valid()) { simulation.get(); }
 					processPlaytestCommand(); m_world.update(m_camera.focusPoint());
 				}
 			}
@@ -251,33 +322,24 @@ void GameScene::updateLoading()
 			m_minimapRenderer.buildTerrainTexture(m_world);
 			m_minimapRenderer.updateRoadOverlay(m_network, m_world);
 
-			for (const auto name : {Asset::Grass, Asset::Ground, Asset::Gravel, Asset::SparseGrass, Asset::Sand, Asset::CoastSand, Asset::Asphalt, Asset::Concrete})
-			{
-				(void)TextureAsset{name}.size();
-			}
+			while (prepareNextLoadingAsset()) {}
 			if (!m_buildingModelsPreloaded) { m_worldRenderer.preloadBuildingModels(); m_buildingModelsPreloaded = true; }
 			m_worldRenderer.setTransportSites(m_trainNetwork, m_network, m_world);
 			m_worldRenderer.prepareWorld(m_world, m_network);
 			m_roadRenderer.preloadFallbacks(m_network,m_world,m_camera.focusPoint());
 			m_roadRenderer.preloadDetails(m_network,m_world,m_camera.eyePosition());
-			FontAsset(Asset::Small16).preload(U"街の情報交通通知停止再開操作速度人口資金周辺地図混雑平均最大住宅充足率月次収支幸福度道路工事中同じタブを押すと閉じます0123456789×億円年月日時分−＋?…/.: ");
-			String placeGlyphs=U"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz .,-()";
-			for(const auto& town:m_districts) { placeGlyphs+=SettlementNames::name(town)+SettlementNames::reading(town); }
-			for(const auto& area:m_districtHierarchy.areas) { placeGlyphs+=area.name+area.reading; }
+			const String placeGlyphs = placeNameGlyphs();
 			FontAsset(Asset::CJK24).preload(placeGlyphs);
 			FontAsset(Asset::CJK14).preload(placeGlyphs);
-			(void)m_cityLighting.initialize();
 			m_roadRenderer.prepareSignTextures();
 			m_roadRenderer.prepareGuideSignTextures(m_network);
 			m_trainRenderer.preloadGeometry(m_trainNetwork,m_world);
-			m_vehicleRenderer.preload();
-			m_pedestrianRenderer.preload();
 			m_minimapRenderer.preload(m_camera,m_network,m_trainNetwork,m_districts);
-			m_trainRenderer.prepareFacilityTextures();
 			String debugGlyphs = U"全体秒へ遷移ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789[]{}()=:_.,+-/<> ";
 			for (const auto& entry : DebugLog::entries()) { debugGlyphs += entry.text; }
 			FontAsset(Asset::Small16).preload(debugGlyphs);
 			m_housingCapacity.update(m_world,WORLD_CHUNKS*WORLD_CHUNKS);
+			if (simulation.valid()) { simulation.get(); }
 			if (m_loadingTask == LoadingTask::NewGame)
 			{
 				m_economy.initializeGeneratedCity(m_housingCapacity.capacity());

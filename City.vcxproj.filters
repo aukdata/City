@@ -1434,6 +1434,9 @@
     <ClCompile Include="src\render\RoadRenderer_Async.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\render\RoadRenderer_Clusters.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\ui\RoadPlanToolbar.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

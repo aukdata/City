@@ -3,6 +3,7 @@
 #include "../debug/DebugLog.hpp"
 #include <array>
 #include <cstring>
+#include "../sim/ParallelJobs.hpp"
 
 namespace SourceWaterGeometry
 {
@@ -12,20 +13,35 @@ namespace SourceWaterGeometry
 		const auto& water = *world.sourceWater();
 		if (mode==2 && step>16 && !water.channels().empty())
 		{
-			MeshData strips;
-			for (std::size_t index=0;index<water.channels().size();++index)
+			// 断面は水路ごとに独立しているので、並列に求めてから順に並べる。
+			const int count=static_cast<int>(water.channels().size());
+			Array<Optional<std::array<Vertex3D,4>>> sections(count);
+			constexpr int kBatch=128;
+			ParallelJobs::run((count+kBatch-1)/kBatch,[&](int batch)
 			{
-				if (water.channelDepth(index)<=.003) { continue; }
-				const auto& c=water.channels()[index];
-				const double speed=water.channelFlow(index)/Max(.01,(c.width0+c.width1)*.5*water.channelDepth(index));
-				const Vec2 delta{c.x1-c.x0,c.z1-c.z0};const Vec2 right{delta.y,-delta.x};const auto normal=right.normalized(),flow=delta.normalized();
-				const uint32 first=static_cast<uint32>(strips.vertices.size());
-				for (const bool end:{false,true}) { for (const int side:{-1,1})
+				for (int channel=batch*kBatch;channel<Min(count,(batch+1)*kBatch);++channel)
 				{
-					const Vec2 center=end ? Vec2{c.x1,c.z1} : Vec2{c.x0,c.z0};const auto p=center+normal*(end ? c.width1 : c.width0)*.5*side;
-					const auto sample=water.sample(p.x,p.y,world.waterBedHeight(p.x,p.y));
-					strips.vertices << Vertex3D{Float3{static_cast<float>(p.x),static_cast<float>(sample.head+.01),static_cast<float>(p.y)},Float3{static_cast<float>(flow.x),1+static_cast<float>(Clamp(speed,0.0,4.0)),static_cast<float>(flow.y)},Float2{static_cast<float>(sample.depth),8}};
-				} }
+					const auto index=static_cast<std::size_t>(channel);
+					if (water.channelDepth(index)<=.003) { continue; }
+					const auto& c=water.channels()[index];
+					const double speed=water.channelFlow(index)/Max(.01,(c.width0+c.width1)*.5*water.channelDepth(index));
+					const Vec2 delta{c.x1-c.x0,c.z1-c.z0};const Vec2 right{delta.y,-delta.x};const auto normal=right.normalized(),flow=delta.normalized();
+					std::array<Vertex3D,4> corners;size_t slot=0;
+					for (const bool end:{false,true}) { for (const int side:{-1,1})
+					{
+						const Vec2 center=end ? Vec2{c.x1,c.z1} : Vec2{c.x0,c.z0};const auto p=center+normal*(end ? c.width1 : c.width0)*.5*side;
+						const auto sample=water.sample(p.x,p.y,world.waterBedHeight(p.x,p.y));
+						corners[slot++]=Vertex3D{Float3{static_cast<float>(p.x),static_cast<float>(sample.head+.01),static_cast<float>(p.y)},Float3{static_cast<float>(flow.x),1+static_cast<float>(Clamp(speed,0.0,4.0)),static_cast<float>(flow.y)},Float2{static_cast<float>(sample.depth),8}};
+					} }
+					sections[index]=corners;
+				}
+			});
+			MeshData strips;
+			for (const auto& section:sections)
+			{
+				if (!section) { continue; }
+				const uint32 first=static_cast<uint32>(strips.vertices.size());
+				strips.vertices.insert(strips.vertices.end(),section->begin(),section->end());
 				strips.indices << TriangleIndex32{first,first+2,first+1} << TriangleIndex32{first+1,first+2,first+3};
 			}
 			return strips;
@@ -78,13 +94,16 @@ namespace SourceWaterGeometry
 			}
 			return vertex;
 		};
-		for (int z=0;z<=cells;++z)
+		const auto fillRow=[&](int z)
 		{
 			for (int x=0;x<=cells;++x)
 			{
 				data.vertices[static_cast<size_t>(z)*corners+x]=vertexAt(originX+x*step,originZ+z*step,2*x,2*z);
 			}
-		}
+		};
+		// 初回は水路の候補を1つの配列へ書き足すので、順に計算する。
+		if (cached && cache->candidates.empty()) { for (int z=0;z<=cells;++z) { fillRow(z); } }
+		else { ParallelJobs::run(corners,fillRow,8); }
 		for (int z=0; z<cells; ++z)
 		{
 			for (int x=0; x<cells; ++x)

@@ -3,9 +3,8 @@
 #include "RoadRenderDetail.hpp"
 #include "../road/RoadSign.hpp"
 #include "../debug/DebugLog.hpp"
+#include "../sim/ParallelJobs.hpp"
 #include <bit>
-#include <future>
-#include <thread>
 
 namespace
 {
@@ -24,40 +23,42 @@ void RoadRenderer::preloadFallbacks(const RoadNetwork& network,const World& worl
 	Array<int> edges,nodes;
 	for(const auto& edge:network.edges()) { if(edge.id>=0 && edge.isRoadbedBuilt() && !m_fallbackEdges.contains(edge.id)) { edges << edge.id; } }
 	for(const auto& node:network.nodes()) { if(node.id>=0 && !node.attachments.isEmpty() && !m_fallbackNodes.contains(node.id)) { nodes << node.id; } }
-	constexpr size_t kMaximumWorkers=8;
-	const size_t workers=Max<size_t>(1,Min<size_t>(kMaximumWorkers,std::thread::hardware_concurrency()));
-	Array<FallbackEdgeData> edgeData(edges.size());Array<FallbackNodeData> nodeData(nodes.size());
+	Array<FallbackEdgeEntries> edgeData(edges.size());Array<FallbackNodeEntry> nodeData(nodes.size());
+	Array<EdgeBounds> bounds(edges.size());
+	ParallelJobs::run(static_cast<int>(edges.size()),[&](int i)
 	{
-		Array<std::future<void>> jobs;
-		for(size_t worker=0;worker<workers;++worker)
-		{
-			jobs << std::async(std::launch::async,[&,worker]
-			{
-				for(size_t i=worker;i<edges.size();i+=workers) { edgeData[i]=buildFallbackEdgeData(*network.getEdge(edges[i]),network,world); }
-				for(size_t i=worker;i<nodes.size();i+=workers) { nodeData[i]=buildFallbackNodeData(nodes[i],network,world); }
-			});
-		}
-		for(auto& job:jobs) { job.get(); }
-	}
+		edgeData[i]=makeFallbackEdgeEntries(buildFallbackEdgeData(*network.getEdge(edges[i]),network,world));
+		bounds[i]=edgeBounds(network,edges[i]);
+	});
+	ParallelJobs::run(static_cast<int>(nodes.size()),[&](int i) { nodeData[i]=makeFallbackNodeEntry(buildFallbackNodeData(nodes[i],network,world)); });
+	Array<const Chunk*> chunks;
+	for(int z=0;z<WORLD_CHUNKS;++z) { for(int x=0;x<WORLD_CHUNKS;++x)
+	{
+		if(const auto* chunk=world.getChunk({x,z});chunk && !chunk->heightMap.isEmpty()) { chunks << chunk; }
+	} }
+	Array<uint64> signatures(chunks.size());
+	ParallelJobs::run(static_cast<int>(chunks.size()),[&](int i) { signatures[i]=terrainSignature(*chunks[i]); });
 	const double cpuMs=timer.msF();
 	// GPU メッシュの作成は1件ずつ重い。開始地点の周辺だけを先に作り、遠い道路は初めて描く時に作る。
-	constexpr double kEagerMeshRadius=3000;
+	constexpr double kEagerMeshRadius=1500;
 	const auto nearFocus=[&](Vec3 position) { return !focus || Vec2{position.x-focus->x,position.z-focus->z}.lengthSq()<kEagerMeshRadius*kEagerMeshRadius; };
+	m_overviewSources.reserve(m_overviewSources.size()+edges.size()+nodes.size());
+	m_fallbackEdges.reserve(m_fallbackEdges.size()+edges.size());m_fallbackNodes.reserve(m_fallbackNodes.size()+nodes.size());m_boundsCache.reserve(m_boundsCache.size()+edges.size());
 	for(size_t i=0;i<edges.size();++i)
 	{
 		const auto* edge=network.getEdge(edges[i]);
 		commitFallbackEdge(edges[i],std::move(edgeData[i]),nearFocus(network.getNode(edge->nodeA)->position));
 	}
-	for(const auto& edge:network.edges()) { if(edge.id>=0 && edge.isRoadbedBuilt()) { m_boundsCache[edge.id]=edgeBounds(network,edge.id); } }
+	for(size_t i=0;i<edges.size();++i) { m_boundsCache[edges[i]]=std::move(bounds[i]); }
 	for(size_t i=0;i<nodes.size();++i) { commitFallbackNode(nodes[i],std::move(nodeData[i]),nearFocus(network.getNode(nodes[i])->position)); }
-	for(int z=0;z<WORLD_CHUNKS;++z) { for(int x=0;x<WORLD_CHUNKS;++x)
-	{
-		if(const auto* chunk=world.getChunk({x,z});chunk && !chunk->heightMap.isEmpty()) { m_preloadedHeights[chunkCoordToKey(chunk->coord)]=terrainSignature(*chunk); }
-	} }
+	for(size_t i=0;i<chunks.size();++i) { m_preloadedHeights[chunkCoordToKey(chunks[i]->coord)]=signatures[i]; }
 	DBG_LOG(U"[RoadFallback] preload edges={} nodes={} cpuMs={:.2f} ms={:.2f}"_fmt(m_fallbackEdges.size(),m_fallbackNodes.size(),cpuMs,timer.msF()));
-	HashSet<int64> overviewKeys;
-	for (const auto& [owner, source] : m_overviewSources) { overviewKeys.insert(source.chunk); }
-	for (int64 key : overviewKeys) { rebuildOverview(key); }
+	const double commitMs=timer.msF();
+	const Array<int64> overviewKeys(m_overviewDirty.begin(),m_overviewDirty.end());
+	Array<Array<OverviewGroup>> overviews(overviewKeys.size());
+	ParallelJobs::run(static_cast<int>(overviewKeys.size()),[&](int i) { overviews[i]=mergeOverview(overviewKeys[i]); });
+	for(size_t i=0;i<overviewKeys.size();++i) { uploadOverview(overviewKeys[i],overviews[i]); overviews[i].clear(); }
+	DBG_LOG(U"[RoadFallback] overviewMs={:.2f}"_fmt(timer.msF()-commitMs));
 	DBG_LOG(U"[RoadOverview] batches={} sources={}"_fmt(m_overviewBatches.size(), m_overviewSources.size()));
 	synchronizeSpatialIndex(network);
 	m_cacheBuildStats={};
@@ -68,8 +69,11 @@ void RoadRenderer::render(const RoadNetwork& network, const World& world,
 {
 	// 可視判定・地形起因のキャッシュ失効・エッジ/ノード描画を 1 フレーム内でまとめて回す。
 	m_visibleEdges.clear();
+	m_plannedNearby = false;
 	m_cacheBuildStats = {};
 	uploadCompletedDetails();
+	updateClusters();
+	updateFarCells();
 	m_visibleRoads.clear();
 	const Size viewport = Scene::Size();
 	m_cableView->viewport = Float4{ static_cast<float>(viewport.x), static_cast<float>(viewport.y),
@@ -98,6 +102,7 @@ void RoadRenderer::render(const RoadNetwork& network, const World& world,
 	{
 		const auto* source=network.getEdge(id);if(!source) { continue; }const RoadEdge& edge=*source;
 		if (edge.id == -1) continue;
+		m_plannedNearby |= edge.edgeState == EdgeState::Planned;
 
 		// バウンディング情報をキャッシュから取得（なければ計算してキャッシュ）
 		auto boundsIt = m_boundsCache.find(edge.id);
@@ -115,8 +120,11 @@ void RoadRenderer::render(const RoadNetwork& network, const World& world,
 			if (frustum.intersects(Sphere{Vec3{bounds.center}, Sqrt(bounds.radiusSq)})) { m_visibleEdges.insert(edge.id); }
 			continue;
 		}
-		double distSq=Math::Inf;
-		for (size_t i=1;i<bounds.samples.size();++i)
+		// 外接球だけで近景・準備範囲のどちら側か決まる道路は、曲線に沿った距離を調べない。
+		const double farthest=Vec3{bounds.center}.distanceFrom(cameraPos)+Sqrt(bounds.radiusSq);
+		const bool decided=farthest<kLodDist || coarseDistance>=kPrepareDist;
+		double distSq=decided ? coarseDistance*coarseDistance : Math::Inf;
+		for (size_t i=1;!decided && i<bounds.samples.size();++i)
 		{
 			const Vec3 delta=bounds.samples[i]-bounds.samples[i-1];
 			const double t=Clamp((cameraPos-bounds.samples[i-1]).dot(delta)/Max(1e-9,delta.lengthSq()),0.0,1.0);
@@ -162,13 +170,42 @@ void RoadRenderer::render(const RoadNetwork& network, const World& world,
 		if (a.node != b.node) { return a.node < b.node; }
 		return a.id < b.id;
 	});
+	// 工事や撤去で状態が変わった道路は、束に残さず個別に描く。
 	for (const auto& visible : m_visibleRoads)
 	{
-		if (visible.node) { drawNodeCap(network, visible.id, world, visible.close); }
+		if (visible.node) { continue; }
+		const auto* edge = network.getEdge(visible.id);
+		if (edge && (edge->edgeState == EdgeState::Planned || edge->edgeState == EdgeState::UnderConstruction)) { releaseFromCluster(static_cast<int64>(visible.id) * 2); }
+	}
+	drawClusters(frustum);
+	size_t separate = 0, distant = 0;
+	for (const auto& visible : m_visibleRoads)
+	{
+		const int64 owner = static_cast<int64>(visible.id) * 2 + (visible.node ? 1 : 0);
+		bool clustered = drawnByCluster(owner);
+		if (!clustered && !visible.close && m_overviewEnabled)
+		{
+			if (const auto overview = m_overviewSources.find(owner); overview != m_overviewSources.end() && drawFarCell(overview->second.cell, frustum, cameraPos))
+			{
+				clustered = true;
+				if (visible.node && visible.distanceSquared < kPrepareDist * kPrepareDist)
+				{
+					const auto* node = network.getNode(visible.id);
+					if (node->attachments.size() >= 2) { (void)prepareNodeCap(network, visible.id, world); }
+				}
+				if (!visible.node && !visible.prepare && !network.getEdge(visible.id)->useElevation) { continue; }
+			}
+		}
+		if (!clustered) { ++(visible.close ? separate : distant); }
+		if (visible.node) { if (!clustered) { drawNodeCap(network, visible.id, world, visible.close); } }
 		else if (const auto* edge = network.getEdge(visible.id))
 		{
-			drawEdge(*edge, network, edgeMargin(*edge, edge->nodeA), edgeMargin(*edge, edge->nodeB), world, visible.close, visible.prepare);
+			drawEdge(*edge, network, edgeMargin(*edge, edge->nodeA), edgeMargin(*edge, edge->nodeB), world, visible.close, visible.prepare, clustered);
 		}
+	}
+	if (m_asyncDetails && m_clusterFrame % 300 == 1)
+	{
+		DBG_LOG(U"[RoadClusters] clusters={} draws={} overview={} separate={} distant={} farCells={} jobs={}"_fmt(m_clusters.size(), m_clusterDrawCalls, m_overviewDrawCalls, separate, distant, m_farDrawCalls, m_clusterJobs.size()));
 	}
 }
 
@@ -211,6 +248,7 @@ void RoadRenderer::renderShadowCasters(Vec3 focus, double radius)
 		for (const auto& detail : cache.details) detail.mesh.draw(ColorF{1});
 		for (const auto& [index,transform] : cache.machines) { m_constructionLodModels[index].draw(transform); }
 	}
+	renderClusterShadows(focus, radius);
 	for (const auto& [edgeId, entries] : m_partLodBatchCache)
 	{
 		const auto bounds = m_boundsCache.find(edgeId);
@@ -218,8 +256,10 @@ void RoadRenderer::renderShadowCasters(Vec3 focus, double radius)
 		const Vec3 delta = Vec3{ bounds->second.center } - focus;
 		const double reach = radius + Sqrt(bounds->second.radiusSq);
 		if (delta.x * delta.x + delta.z * delta.z > reach * reach) { continue; }
-		for (const auto& entry : entries) { entry.mesh.draw(ColorF{ 1 }); }
-		if (const auto furniture = m_streetFurnitureCache.find(edgeId); furniture != m_streetFurnitureCache.end())
+		const auto slot = m_clusterSlots.find(static_cast<int64>(edgeId) * 2);
+		const bool clustered = slot != m_clusterSlots.end() && slot->second.merged;
+		if (!clustered) { for (const auto& entry : entries) { entry.mesh.draw(ColorF{ 1 }); } }
+		if (const auto furniture = m_streetFurnitureCache.find(edgeId); !clustered && furniture != m_streetFurnitureCache.end())
 		{
 			for (const auto& batch : furniture->second)
 			{
@@ -260,6 +300,7 @@ void RoadRenderer::renderShadowCasters(Vec3 focus, double radius)
 void RoadRenderer::eraseEdgeCaches(int edgeId)
 {
 	++m_detailRevisions[edgeId];
+	releaseFromCluster(static_cast<int64>(edgeId) * 2);
 	m_dirtySpatialEdges.insert(edgeId);
 	invalidateOverview(static_cast<int64>(edgeId) * 2);
 	m_fallbackEdges.erase(edgeId);
@@ -287,6 +328,7 @@ void RoadRenderer::eraseEdgeCaches(int edgeId)
 void RoadRenderer::eraseNodeCaches(int nodeId)
 {
 	m_dirtySpatialNodes.insert(nodeId);
+	releaseFromCluster(static_cast<int64>(nodeId) * 2 + 1);
 	invalidateOverview(static_cast<int64>(nodeId) * 2 + 1);
 	if (m_nodeCapCache.contains(nodeId) || m_signalAttachGeomCache.contains(nodeId)) { ++m_geometryRevision; }
 	m_nodeCapCache.erase(nodeId);
@@ -322,6 +364,7 @@ void RoadRenderer::invalidateEdgeCache(int edgeId, int nodeA, int nodeB)
 		Array<int64> nodeOwners;
 		for (const auto& [owner, source] : m_overviewSources) { if (owner % 2 != 0) { nodeOwners << owner; } }
 		for (int64 owner : nodeOwners) { invalidateOverview(owner); }
+		clearClusters();
 		m_nodeCapCache.clear();
 		m_fallbackNodes.clear();
 		m_pendingFallbackNodes.clear();
@@ -335,12 +378,14 @@ void RoadRenderer::invalidateEdgeCache(int edgeId, int nodeA, int nodeB)
 void RoadRenderer::invalidateAllCaches()
 {
 	++m_detailEpoch;
+	clearClusters();
 	m_spatialNetwork=nullptr;m_indexedEdges=m_indexedNodes=0;
 	m_spatialEdges.clear();m_spatialNodes.clear();m_edgeCells.clear();m_nodeCells.clear();m_spatialHeights.clear();
 	m_dirtySpatialEdges.clear();m_dirtySpatialNodes.clear();
 	m_overviewOwners.clear();
 	m_overviewDirty.clear();
 	m_overviewSources.clear();
+	m_farCells.clear();m_farCellJobs.clear();
 	m_overviewBatches.clear();
 	m_overviewDrawn.clear();
 	m_preloadedHeights.clear();
@@ -458,7 +503,7 @@ void RoadRenderer::synchronizeSpatialIndex(const RoadNetwork& network)
 }
 Array<int> RoadRenderer::querySpatial(Vec3 eye,const ViewFrustum& frustum,bool nodes) const
 {
-	HashSet<int> selected;const auto& grid=nodes ? m_spatialNodes : m_spatialEdges;
+	Array<int> result;++m_queryStamp;const auto& grid=nodes ? m_spatialNodes : m_spatialEdges;
 	const int x0=static_cast<int>(Floor((eye.x-kDrawMaxDist)/CHUNK_SIZE)),x1=static_cast<int>(Floor((eye.x+kDrawMaxDist)/CHUNK_SIZE));
 	const int z0=static_cast<int>(Floor((eye.z-kDrawMaxDist)/CHUNK_SIZE)),z1=static_cast<int>(Floor((eye.z+kDrawMaxDist)/CHUNK_SIZE));
 	for(int z=z0;z<=z1;++z) for(int x=x0;x<=x1;++x)
@@ -467,9 +512,14 @@ Array<int> RoadRenderer::querySpatial(Vec3 eye,const ViewFrustum& frustum,bool n
 		const auto height=m_spatialHeights.at(key);const double halfHeight=(height.y-height.x)*.5;
 		const Sphere cell{Vec3{(x+.5)*CHUNK_SIZE,(height.x+height.y)*.5,(z+.5)*CHUNK_SIZE},Sqrt(CHUNK_SIZE*CHUNK_SIZE*.5+halfHeight*halfHeight)};
 		if(!frustum.intersects(cell)) { continue; }
-		for(int id:found->second) { selected.insert(id); }
+		for(int id:found->second)
+		{
+			if(static_cast<size_t>(id)>=m_queryStamps.size()) { m_queryStamps.resize(static_cast<size_t>(id)+1,0); }
+			if(m_queryStamps[id]==m_queryStamp) { continue; }
+			m_queryStamps[id]=m_queryStamp;result << id;
+		}
 	}
-	Array<int> result;result.reserve(selected.size());for(int id:selected) { result << id; }result.sort();return result;
+	return result;
 }
 
 /// @brief Signal passes also use the index; shadow and scene passes may have different eye positions.

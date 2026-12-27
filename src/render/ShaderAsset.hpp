@@ -34,6 +34,7 @@ namespace ShaderAsset
 			bindings << (entry == U"NearVS" ? ConstantBufferBinding{U"NearTreeInstances", 4} : ConstantBufferBinding{U"FarTreeInstances", 5});
 		}
 		else if (name == U"vehicle_instances") { bindings << ConstantBufferBinding{U"VehicleInstances", 4}; }
+		else if (name == U"building_instances") { bindings << ConstantBufferBinding{U"BuildingInstances", 4}; }
 		else if (name == U"city_cable")
 		{
 			bindings << ConstantBufferBinding{U"VSPerObject", 2} << ConstantBufferBinding{U"CableView", 4};

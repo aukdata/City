@@ -71,7 +71,7 @@ bool RoadRenderer::loadAssets()
 // ─────────────────────────────────────────────────────────────────────────────
 
 void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
-                             float marginA, float marginB, const World& world, bool isClose, bool prepareDetail)
+                             float marginA, float marginB, const World& world, bool isClose, bool prepareDetail, bool clustered)
 {
 	// エッジ単位で路面部品・車線線・標識・橋脚までの描画責務をまとめる。
 	if (edge.edgeState == EdgeState::Planned) return;
@@ -97,7 +97,7 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 	auto meshIt = m_partMeshCache.find(edge.id);
 	if (meshIt == m_partMeshCache.end())
 	{
-		if (!canBuildCache()) { drawFallbackEdge(edge, network, world); return; }
+		if (!canBuildCache()) { if (!clustered) { drawFallbackEdge(edge, network, world); } return; }
 		const auto bez = network.getBezier(edge.id);
 		if (!bez) return;
 		auto entries = buildPartMeshes(network, edge, *bez, world, marginA, marginB);
@@ -113,7 +113,8 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 	}
 
 	// ---- 部品ごとに描画 ----
-	if (isClose)
+	if (clustered) {}
+	else if (isClose)
 	{
 		for (const auto& entry : meshIt->second)
 		{
@@ -149,7 +150,7 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 			++m_cacheBuildStats.markings;
 		}
 
-		if (const auto markings = m_markingCacheByEdge.find(edge.id); isClose && markings != m_markingCacheByEdge.end())
+		if (const auto markings = m_markingCacheByEdge.find(edge.id); isClose && !clustered && markings != m_markingCacheByEdge.end())
 		{
 			for (const auto& batch : markings->second) { batch.mesh.draw(batch.color); }
 		}
@@ -174,6 +175,7 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 		{
 			for (const auto& b : furniture->second)
 			{
+				if (clustered && !b.cable) { continue; }
 				if (b.cable)
 				{
 					Graphics3D::SetVSConstantBuffer(4, m_cableView);
@@ -200,6 +202,14 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 		}
 		if(const auto found=m_signCache.find(edge.id);isClose && found!=m_signCache.end()) { drawSigns(found->second); }
 		if(const auto found=m_guideSignCache.find(edge.id);isClose && found!=m_guideSignCache.end()) { drawGuideSigns(found->second); }
+	}
+
+	if (isClose && !clustered && m_asyncDetails && m_markingCacheByEdge.contains(edge.id) && hasPublishedDetails(edge.id))
+	{
+		if (const auto bounds = m_boundsCache.find(edge.id); bounds != m_boundsCache.end())
+		{
+			markClusterReady(static_cast<int64>(edge.id) * 2, bounds->second.samples[bounds->second.samples.size() / 2]);
+		}
 	}
 
 	// ---- 橋脚描画 ----
@@ -250,23 +260,26 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 // ノードキャップ描画
 // ─────────────────────────────────────────────────────────────────────────────
 
+bool RoadRenderer::prepareNodeCap(const RoadNetwork& network, int nodeId, const World& world)
+{
+	if (m_nodeCapCache.contains(nodeId)) { return true; }
+	if (!canBuildCache()) { return false; }
+	const Stopwatch cacheTimer{StartImmediately::Yes};
+	auto entries = buildNodeCapParts(network, nodeId, world, 16);
+	++m_cacheBuildStats.nodes;
+	m_cacheBuildStats.nodesMs += cacheTimer.msF();
+	m_fallbackNodes.erase(nodeId);
+	m_pendingFallbackNodes.erase(nodeId);
+	++m_geometryRevision;
+	m_nodeCapCache[nodeId] = std::move(entries);
+	return true;
+}
+
 void RoadRenderer::drawNodeCap(const RoadNetwork& network, int nodeId, const World& world, bool isClose)
 {
 	const RoadNode* node = network.getNode(nodeId);
 	if (!node || node->attachments.size() < 2) return;
-
-	if (!m_nodeCapCache.contains(nodeId))
-	{
-		if (!canBuildCache()) { drawFallbackNode(nodeId, network, world); return; }
-		const Stopwatch cacheTimer{StartImmediately::Yes};
-		auto entries = buildNodeCapParts(network, nodeId, world, 16);
-		++m_cacheBuildStats.nodes;
-		m_cacheBuildStats.nodesMs += cacheTimer.msF();
-		m_fallbackNodes.erase(nodeId);
-		m_pendingFallbackNodes.erase(nodeId);
-		++m_geometryRevision;
-		m_nodeCapCache[nodeId] = std::move(entries);
-	}
+	if (!prepareNodeCap(network, nodeId, world)) { drawFallbackNode(nodeId, network, world); return; }
 
 	for (const auto& entry : m_nodeCapCache[nodeId])
 	{
@@ -286,6 +299,7 @@ void RoadRenderer::drawNodeCap(const RoadNetwork& network, int nodeId, const Wor
 	if (const auto markings = m_markingCacheByNode.find(nodeMarkingCacheKey); markings != m_markingCacheByNode.end())
 	{
 		for (const auto& batch : markings->second) { batch.mesh.draw(batch.color); }
+		if (isClose && m_asyncDetails) { markClusterReady(static_cast<int64>(nodeId) * 2 + 1, node->position); }
 	}
 }
 
@@ -528,8 +542,7 @@ void RoadRenderer::renderWireframes(const RoadNetwork& network, const World& wor
 {
 	synchronizeSpatialIndex(network);
 	// Only planned edges and their junctions draw a wireframe; most frames have none.
-	if (std::none_of(network.edges().begin(), network.edges().end(),
-		[](const RoadEdge& edge) { return edge.id >= 0 && edge.edgeState == EdgeState::Planned; }))
+	if (!m_plannedNearby)
 	{
 		return;
 	}
@@ -599,6 +612,7 @@ RoadRenderer::FallbackEdgeData RoadRenderer::buildFallbackEdgeData(const RoadEdg
 	{
 		const Vec3 middle = bezier->positionAt(bezier->totalLength * .5f);
 		result.chunk = chunkCoordToKey({static_cast<int>(Floor(middle.x / CHUNK_SIZE)), static_cast<int>(Floor(middle.z / CHUNK_SIZE))});
+		result.cell = clusterKey(middle);
 		StripRange range;
 		if (calcStripRange(bezier->totalLength, edge.cutoffA, edge.cutoffB, range))
 		{
@@ -617,24 +631,35 @@ RoadRenderer::FallbackEdgeData RoadRenderer::buildFallbackEdgeData(const RoadEdg
 	return result;
 }
 
-void RoadRenderer::commitFallbackEdge(int edgeId, FallbackEdgeData&& data, bool createMeshes)
+RoadRenderer::FallbackEdgeEntries RoadRenderer::makeFallbackEdgeEntries(FallbackEdgeData&& data) const
 {
-	Array<PartMeshEntry> entries;
-	Array<MeshData> pending;
-	OverviewSource overview{};
-	overview.nodeA = data.nodeA; overview.nodeB = data.nodeB; overview.chunk = data.chunk;
+	FallbackEdgeEntries result;
+	result.overview.nodeA = data.nodeA; result.overview.nodeB = data.nodeB; result.overview.chunk = data.chunk; result.overview.cell = data.cell;
 	for (auto& part : data.parts)
 	{
-		const Mesh mesh = createMeshes ? Mesh{part.data} : Mesh{};
-		if (!createMeshes) { pending << part.data; }
-		entries << PartMeshEntry{{mesh, mesh}, part.color, part.texture, part.type, part.asphalt};
-		overview.parts << OverviewPart{std::move(part.data), entries.back()};
+		const PartMeshEntry visual{{}, part.color, part.texture, part.type, part.asphalt};
+		result.entries << visual;
+		result.overview.parts << OverviewPart{std::make_shared<const MeshData>(std::move(part.data)), visual};
+	}
+	return result;
+}
+
+void RoadRenderer::commitFallbackEdge(int edgeId, FallbackEdgeEntries&& data, bool createMeshes)
+{
+	Array<std::shared_ptr<const MeshData>> pending;
+	for (size_t i = 0; i < data.entries.size(); ++i)
+	{
+		if (!createMeshes) { pending << data.overview.parts[i].data; continue; }
+		const Mesh mesh{*data.overview.parts[i].data};
+		data.entries[i].meshPair = {mesh, mesh};
 	}
 	if (!pending.isEmpty()) { m_pendingFallbackEdges[edgeId] = std::move(pending); }
-	m_overviewDirty.insert(overview.chunk);
-	m_overviewSources[static_cast<int64>(edgeId) * 2] = std::move(overview);
-	m_overviewOwners[m_overviewSources.at(static_cast<int64>(edgeId)*2).chunk].insert(static_cast<int64>(edgeId)*2);
-	m_fallbackEdges.emplace(edgeId, std::move(entries));
+	const int64 owner = static_cast<int64>(edgeId) * 2;
+	m_overviewDirty.insert(data.overview.chunk);
+	m_farCells.erase(data.overview.cell);
+	m_overviewOwners[data.overview.chunk].insert(owner);
+	m_overviewSources[owner] = std::move(data.overview);
+	m_fallbackEdges.emplace(edgeId, std::move(data.entries));
 	++m_geometryRevision;
 }
 
@@ -643,7 +668,7 @@ void RoadRenderer::prepareFallbackEdge(const RoadEdge& edge, const RoadNetwork& 
 	if (!m_fallbackEdges.contains(edge.id))
 	{
 		const Stopwatch timer{StartImmediately::Yes};
-		commitFallbackEdge(edge.id, buildFallbackEdgeData(edge, network, world));
+		commitFallbackEdge(edge.id, makeFallbackEdgeEntries(buildFallbackEdgeData(edge, network, world)));
 		m_cacheBuildStats.fallbackMs += timer.msF();
 	}
 }
@@ -656,7 +681,7 @@ void RoadRenderer::materializeFallbackEdge(int edgeId)
 	{
 		for (size_t i = 0; i < entries->second.size() && i < pending->second.size(); ++i)
 		{
-			const Mesh mesh{pending->second[i]};
+			const Mesh mesh{*pending->second[i]};
 			entries->second[i].meshPair = {mesh, mesh};
 		}
 	}
@@ -669,7 +694,7 @@ void RoadRenderer::materializeFallbackNode(int nodeId)
 	if (pending == m_pendingFallbackNodes.end()) { return; }
 	if (const auto entry = m_fallbackNodes.find(nodeId); entry != m_fallbackNodes.end())
 	{
-		const Mesh mesh{pending->second};
+		const Mesh mesh{*pending->second};
 		entry->second.meshPair = {mesh, mesh};
 	}
 	m_pendingFallbackNodes.erase(pending);
@@ -700,23 +725,36 @@ RoadRenderer::FallbackNodeData RoadRenderer::buildFallbackNodeData(int nodeId, c
 	{
 		result.valid = true;
 		result.chunk = chunkCoordToKey({static_cast<int>(Floor(node->position.x / CHUNK_SIZE)), static_cast<int>(Floor(node->position.z / CHUNK_SIZE))});
+		result.cell = clusterKey(node->position);
 	}
 	return result;
 }
 
-void RoadRenderer::commitFallbackNode(int nodeId, FallbackNodeData&& data, bool createMeshes)
+RoadRenderer::FallbackNodeEntry RoadRenderer::makeFallbackNodeEntry(FallbackNodeData&& data) const
 {
 	const auto& definition = m_partRegistry.get(data.roadbed);
-	const Mesh mesh = data.data.indices.isEmpty() || !createMeshes ? Mesh{} : Mesh{data.data};
-	if (!createMeshes && !data.data.indices.isEmpty()) { m_pendingFallbackNodes[nodeId] = data.data; }
-	m_fallbackNodes.emplace(nodeId, PartMeshEntry{{mesh, mesh}, data.roadbed == U"roadbed_asphalt" ? data.asphaltColor : definition.color.removeSRGBCurve(),
-		definition.texture ? &*definition.texture : nullptr, RoadPartType::Roadbed});
+	FallbackNodeEntry result;
+	result.valid = data.valid; result.chunk = data.chunk; result.cell = data.cell;
+	result.entry = PartMeshEntry{{}, data.roadbed == U"roadbed_asphalt" ? data.asphaltColor : definition.color.removeSRGBCurve(),
+		definition.texture ? &*definition.texture : nullptr, RoadPartType::Roadbed};
+	result.data = std::make_shared<const MeshData>(std::move(data.data));
+	return result;
+}
+
+void RoadRenderer::commitFallbackNode(int nodeId, FallbackNodeEntry&& data, bool createMeshes)
+{
+	const bool drawable = !data.data->indices.isEmpty();
 	if (data.valid)
 	{
+		const int64 owner = static_cast<int64>(nodeId) * 2 + 1;
 		m_overviewDirty.insert(data.chunk);
-		m_overviewSources[static_cast<int64>(nodeId) * 2 + 1] = OverviewSource{data.chunk, {{std::move(data.data), m_fallbackNodes.at(nodeId)}}};
-		m_overviewOwners[data.chunk].insert(static_cast<int64>(nodeId)*2+1);
+		m_farCells.erase(data.cell);
+		m_overviewSources[owner] = OverviewSource{data.chunk, {{data.data, data.entry}}, -1, -1, data.cell};
+		m_overviewOwners[data.chunk].insert(owner);
 	}
+	if (drawable && createMeshes) { const Mesh mesh{*data.data}; data.entry.meshPair = {mesh, mesh}; }
+	else if (drawable) { m_pendingFallbackNodes[nodeId] = std::move(data.data); }
+	m_fallbackNodes.emplace(nodeId, std::move(data.entry));
 }
 
 void RoadRenderer::prepareFallbackNode(int nodeId, const RoadNetwork& network, const World& world)
@@ -724,7 +762,7 @@ void RoadRenderer::prepareFallbackNode(int nodeId, const RoadNetwork& network, c
 	if (!m_fallbackNodes.contains(nodeId))
 	{
 		const Stopwatch timer{StartImmediately::Yes};
-		commitFallbackNode(nodeId, buildFallbackNodeData(nodeId, network, world));
+		commitFallbackNode(nodeId, makeFallbackNodeEntry(buildFallbackNodeData(nodeId, network, world)));
 		m_cacheBuildStats.fallbackMs += timer.msF();
 	}
 }
@@ -737,24 +775,37 @@ void RoadRenderer::drawFallbackNode(int nodeId,const RoadNetwork& network,const 
 	if (entry.meshPair.detail) { drawSurface(entry, entry.meshPair.detail); }
 }
 
-void RoadRenderer::rebuildOverview(int64 chunk)
+Array<RoadRenderer::OverviewGroup> RoadRenderer::mergeOverview(int64 chunk) const
 {
-	Array<OverviewPart> groups;
-	for (int64 owner : m_overviewOwners[chunk])
+	Array<OverviewPart> parts;
+	if (const auto owners = m_overviewOwners.find(chunk); owners != m_overviewOwners.end())
 	{
-		const auto found=m_overviewSources.find(owner);if(found==m_overviewSources.end()) { continue; }
-		const auto& source=found->second;
-		for (const auto& part : source.parts)
+		for (int64 owner : owners->second)
 		{
-			auto group = std::find_if(groups.begin(), groups.end(), [&](const OverviewPart& candidate)
-			{
-				return candidate.visual.materialType == part.visual.materialType && candidate.visual.asphalt == part.visual.asphalt
-					&& candidate.visual.texture == part.visual.texture && candidate.visual.color == part.visual.color;
-			});
-			if (group == groups.end()) { groups << OverviewPart{{}, part.visual}; group = groups.end() - 1; }
-			MeshGeometry::appendMeshData(group->data, part.data);
+			if (const auto found = m_overviewSources.find(owner); found != m_overviewSources.end()) { parts.append(found->second.parts); }
 		}
 	}
+	return mergeParts(parts);
+}
+
+Array<RoadRenderer::OverviewGroup> RoadRenderer::mergeParts(const Array<OverviewPart>& parts)
+{
+	Array<OverviewGroup> groups;
+	for (const auto& part : parts)
+	{
+		auto group = std::find_if(groups.begin(), groups.end(), [&](const OverviewGroup& candidate)
+		{
+			return candidate.visual.materialType == part.visual.materialType && candidate.visual.asphalt == part.visual.asphalt
+				&& candidate.visual.texture == part.visual.texture && candidate.visual.color == part.visual.color;
+		});
+		if (group == groups.end()) { groups << OverviewGroup{{}, part.visual}; group = groups.end() - 1; }
+		MeshGeometry::appendMeshData(group->data, *part.data);
+	}
+	return groups;
+}
+
+void RoadRenderer::uploadOverview(int64 chunk, const Array<OverviewGroup>& groups)
+{
 	Array<PartMeshEntry> batches;
 	for (const auto& group : groups)
 	{
@@ -765,6 +816,8 @@ void RoadRenderer::rebuildOverview(int64 chunk)
 	m_overviewDirty.erase(chunk);
 }
 
+void RoadRenderer::rebuildOverview(int64 chunk) { uploadOverview(chunk, mergeOverview(chunk)); }
+
 void RoadRenderer::invalidateOverview(int64 owner)
 {
 	if (const auto source = m_overviewSources.find(owner); source != m_overviewSources.end())
@@ -772,6 +825,7 @@ void RoadRenderer::invalidateOverview(int64 owner)
 		m_overviewOwners[source->second.chunk].erase(owner);
 		m_overviewDirty.insert(source->second.chunk);
 		m_overviewBatches.erase(source->second.chunk);
+		m_farCells.erase(source->second.cell);
 		m_overviewSources.erase(source);
 	}
 }

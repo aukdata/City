@@ -109,6 +109,13 @@ private:
 	/// 破棄時にも完了を待ち、ワーカが参照するワールドの寿命を守る。
 	std::future<void> m_generationFuture;
 	bool m_buildingModelsPreloaded = false; ///< 建物模型は生成と並行して一度だけ読み込む。
+	bool m_singleConstructionActive = false; ///< 計画に属さない工事中の道路があるか。
+	int m_nextLoadingAsset = 0;             ///< 生成と並行して用意する素材の、次の番号。
+	String m_loadingGlyphs;                 ///< 生成スレッドが決めた地名の文字。m_loadingTextMutex で保護する。
+	/// @brief 生成と並行して用意できる素材を1つ用意する。今できるものが残っていなければ false。
+	bool prepareNextLoadingAsset();
+	/// @brief 地図の地名に使う文字。
+	String placeNameGlyphs() const;
 
 	/// @brief 生成進捗 [0.0, 1.0]（atomic でバックグラウンドスレッドから更新）
 	std::atomic<float> m_genProgress{ 0.0f };

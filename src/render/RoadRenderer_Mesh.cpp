@@ -322,6 +322,7 @@ Array<PartMeshEntry> RoadRenderer::buildPartMeshes(const RoadNetwork& network, c
 		orientRoadFaces(mdDetail);
 		orientRoadFaces(mdLod);
 		entry.meshPair.detail = Mesh{ mdDetail };
+		if (m_asyncDetails) { entry.source = std::make_shared<const MeshData>(mdDetail); }
 		entry.meshPair.lod    = mdLod.vertices.isEmpty() ? Mesh{ mdDetail } : Mesh{ mdLod };
 		entry.color   = color;
 		entry.texture = tex;
@@ -378,6 +379,7 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 		orientRoadFaces(mesh);
 		PartMeshEntry entry;
 		entry.meshPair.detail = Mesh{ mesh };
+		if (m_asyncDetails) { entry.source = std::make_shared<const MeshData>(mesh); }
 		// Keep the same boundary at both distances so the terrain cut never opens a gap.
 		entry.meshPair.lod = entry.meshPair.detail;
 		entry.color = color;

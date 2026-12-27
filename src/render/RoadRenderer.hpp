@@ -14,6 +14,7 @@
 #include "../road/RoadSign.hpp"
 #include "../gen/PowerLines.hpp"
 #include <future>
+#include <memory>
 
 /// @brief 通常 / LOD の2段メッシュペア
 struct LodMeshPair { Mesh detail; Mesh lod; };
@@ -26,6 +27,7 @@ struct PartMeshEntry
 	const Texture* texture = nullptr;  ///< null なら単色
 	RoadPartType materialType = RoadPartType::Shoulder;
 	bool asphalt = true; ///< 形状の種別ではなく路盤材質で舗装シェーダを選ぶ。
+	std::shared_ptr<const MeshData> source; ///< 近景の頂点。区画ごとにまとめて描く時の材料
 };
 
 /// @brief 同マテリアルの LOD パーツを結合した描画バッチ（遠距離用）
@@ -153,7 +155,14 @@ public:
 	void renderWireframes(const RoadNetwork& network, const World& world,
 	                      const ViewFrustum& frustum, Vec3 cameraPos);
 
-	struct LaneLineBatch { ColorF color; Mesh mesh; bool cable = false; };
+	struct LaneLineBatch
+	{
+		LaneLineBatch() = default;
+		LaneLineBatch(const ColorF& batchColor, const MeshData& data, bool isCable = false)
+			: color{ batchColor }, mesh{ data }, cable{ isCable }, source{ isCable ? nullptr : std::make_shared<const MeshData>(data) } {}
+		ColorF color; Mesh mesh; bool cable = false;
+		std::shared_ptr<const MeshData> source; ///< 区画ごとにまとめて描く時の材料。電線は別のシェーダなので持たない
+	};
 	/// @brief CPU-only equipment geometry, safe to construct on workers.
 	struct LaneLineMeshData { ColorF color; MeshData mesh; bool cable=false; };
 	void setAsyncDetails(bool enabled) { m_asyncDetails=enabled; }
@@ -170,6 +179,7 @@ public:
 		++m_detailEpoch;
 		m_municipalityLookup = std::move(lookup);
 		m_signCache.clear();
+		clearClusters();
 	}
 
 private:
@@ -220,6 +230,10 @@ private:
 	uint64 m_detailEpoch=0;
 	bool m_asyncDetails=false;
 	void startDetailJob(const RoadEdge& edge,const RoadNetwork& network,const World& world,float marginA,float marginB);
+	/// @brief 描画スレッドで、計算に要る値だけを写し取る。曲線のない道路では none。
+	Optional<DetailInput> makeDetailInput(const RoadEdge& edge,const RoadNetwork& network,const World& world,float marginA,float marginB) const;
+	static DetailResult buildDetails(const DetailInput& input);
+	static GuideSignDraw uploadGuideSign(const GuideSignMeshData& data);
 	void uploadCompletedDetails();
 	static Array<LaneLineMeshData> buildFurnitureMeshData(const RoadEdge& edge,const CubicBezier& curve,const HeightSnapshot& heights,float marginA,float marginB);
 	static Array<SignDraw> buildSnapshotSigns(const DetailInput& input);
@@ -233,13 +247,16 @@ private:
 	const RoadNetwork* m_spatialNetwork=nullptr;
 	size_t m_indexedEdges=0,m_indexedNodes=0;
 	bool m_spatialQuery=true;
+	mutable Array<uint32> m_queryStamps; ///< querySpatial が最後に選んだ回。複数の区画にまたがる道を1度だけ返す。
+	mutable uint32 m_queryStamp=0;
+	bool m_plannedNearby=false; ///< 直近の render() で、描く範囲に計画中の道路があったか。
 	void synchronizeSpatialIndex(const RoadNetwork& network);
 	Array<int> querySpatial(Vec3 eye,const ViewFrustum& frustum,bool nodes) const;
 	Array<int> queryNearbyNodes(const RoadNetwork& network, Vec3 eye, double radius);
 	/// @brief Source strips stay indexed by owner so edits invalidate only their batch.
-	struct OverviewPart { MeshData data; PartMeshEntry visual; };
-	struct OverviewSource { int64 chunk; Array<OverviewPart> parts; int nodeA = -1, nodeB = -1; };
-	HashTable<int64, OverviewSource> m_overviewSources;
+	struct OverviewPart { std::shared_ptr<const MeshData> data; PartMeshEntry visual; };
+	struct OverviewSource { int64 chunk; Array<OverviewPart> parts; int nodeA = -1, nodeB = -1; int64 cell = 0; };
+	IdTable<OverviewSource, int64> m_overviewSources;
 	HashTable<int64,HashSet<int64>> m_overviewOwners;
 	HashTable<int64, Array<PartMeshEntry>> m_overviewBatches;
 	HashSet<int64> m_overviewDrawn;
@@ -247,8 +264,63 @@ private:
 	bool m_overviewEnabled = true;
 	size_t m_overviewDrawCalls = 0;
 	void rebuildOverview(int64 chunk);
+	/// @brief 区画内の道路を材質ごとに1つの頂点列へまとめる。GPU には触れない。
+	struct OverviewGroup { MeshData data; PartMeshEntry visual; };
+	Array<OverviewGroup> mergeOverview(int64 chunk) const;
+	void uploadOverview(int64 chunk, const Array<OverviewGroup>& groups);
 	void invalidateOverview(int64 owner);
 	void drawOverview(const ViewFrustum& frustum, Vec3 cameraPos);
+	// ---- 近くの道路の束（RoadRenderer_Clusters.cpp） ----
+	struct ClusterBatch { PartMeshEntry visual; bool castsShadow = false; };
+	struct ClusterPiece { std::shared_ptr<const MeshData> data; PartMeshEntry visual; bool castsShadow = false; };
+	struct ClusterResult { Array<ClusterBatch> batches; Array<MeshData> meshes; };
+	struct RoadCluster
+	{
+		Array<ClusterBatch> batches;
+		HashSet<int64> owners;          ///< 近景の形がそろった道路（id*2）と節点（id*2+1）
+		bool dirty = false;
+		double dirtySince = 0, changedAt = 0;
+		uint64 revision = 0, drawnFrame = 0;
+	};
+	struct ClusterSlot { int64 cell = 0; bool merged = false; };
+	struct ClusterJob
+	{
+		int64 cell = 0; uint64 revision = 0; Array<int64> owners;
+		std::future<ClusterResult> future; Optional<ClusterResult> result; size_t uploaded = 0;
+	};
+	HashTable<int64, RoadCluster> m_clusters;
+	IdTable<ClusterSlot, int64> m_clusterSlots;
+	Array<ClusterJob> m_clusterJobs;
+	Stopwatch m_clusterClock{ StartImmediately::Yes };
+	uint64 m_clusterFrame = 0;
+	size_t m_clusterDrawCalls = 0;
+	static int64 clusterKey(Vec3 position);
+	static ClusterResult mergeCluster(const Array<ClusterPiece>& pieces);
+	/// @brief 近景の形がそろった道路・節点を、区画の束へ加える候補にする。
+	void markClusterReady(int64 owner, Vec3 position);
+	void touchCluster(RoadCluster& cluster);
+	void releaseFromCluster(int64 owner);
+	void clearClusters();
+	void startClusterJob(int64 cell, RoadCluster& cluster);
+	void updateClusters();
+	void drawClusters(const ViewFrustum& frustum);
+	/// @brief このフレームで区画の束として描き終えたか。
+	[[nodiscard]] bool drawnByCluster(int64 owner) const;
+	void renderClusterShadows(Vec3 focus, double radius) const;
+	/// @brief 詳細を描く距離より遠く、1km四方の遠景バッチには近すぎる道路を、同じ区画ごとにまとめたもの。形は遠景バッチと同じ。
+	struct FarCell { Array<PartMeshEntry> batches; uint64 revision = 0, frame = 0; bool ready = false, drawn = false; };
+	struct FarCellJob { int64 cell; uint64 revision; std::future<Array<OverviewGroup>> future; };
+	HashTable<int64, FarCell> m_farCells;
+	Array<FarCellJob> m_farCellJobs;
+	uint64 m_farFrame = 0, m_farRevision = 0;
+	size_t m_farDrawCalls = 0;
+	static Array<OverviewGroup> mergeParts(const Array<OverviewPart>& parts);
+	void startFarCellJob(int64 cell, FarCell& state);
+	void updateFarCells();
+	/// @brief この道路の区画をまとめて描けたら true。まだ束がなければ用意を始めて false を返す。
+	bool drawFarCell(int64 cell, const ViewFrustum& frustum, Vec3 cameraPos);
+	/// @brief 交差点の形を用意する。今回の予算を使い切っていれば false。
+	bool prepareNodeCap(const RoadNetwork& network, int nodeId, const World& world);
 	CacheBuildStats m_cacheBuildStats;
 	double m_cacheBuildBudgetMs = Math::Inf;
 	struct VisibleRoad
@@ -259,25 +331,30 @@ private:
 		bool prepare = false;
 	};
 	Array<VisibleRoad> m_visibleRoads;
-	HashTable<int, Array<PartMeshEntry>> m_fallbackEdges;
+	IdTable<Array<PartMeshEntry>> m_fallbackEdges;
 	HashSet<int> m_drawnFallbackEdges;
-	HashTable<int, PartMeshEntry> m_fallbackNodes;
+	IdTable<PartMeshEntry> m_fallbackNodes;
 	void prepareFallbackEdge(const RoadEdge& edge,const RoadNetwork& network,const World& world);
 	void prepareFallbackNode(int nodeId,const RoadNetwork& network,const World& world);
 	/// @brief GPU に依存しない遠景用メッシュの頂点計算。読み取り専用で、複数スレッドから同時に呼べる。
 	struct FallbackPartData { MeshData data; ColorF color; const Texture* texture = nullptr; RoadPartType type = RoadPartType::Roadbed; bool asphalt = true; };
-	struct FallbackEdgeData { int64 chunk = 0; int nodeA = -1, nodeB = -1; Array<FallbackPartData> parts; };
-	struct FallbackNodeData { bool valid = false; int64 chunk = 0; MeshData data; StringView roadbed = U"roadbed_asphalt"; ColorF asphaltColor{ 0.29, 0.30, 0.32 }; };
+	struct FallbackEdgeData { int64 chunk = 0, cell = 0; int nodeA = -1, nodeB = -1; Array<FallbackPartData> parts; };
+	struct FallbackNodeData { bool valid = false; int64 chunk = 0, cell = 0; MeshData data; StringView roadbed = U"roadbed_asphalt"; ColorF asphaltColor{ 0.29, 0.30, 0.32 }; };
 	[[nodiscard]] FallbackEdgeData buildFallbackEdgeData(const RoadEdge& edge,const RoadNetwork& network,const World& world) const;
 	[[nodiscard]] FallbackNodeData buildFallbackNodeData(int nodeId,const RoadNetwork& network,const World& world) const;
+	/// @brief 登録できる形にした値。GPU メッシュはまだ空で、複数スレッドから同時に作れる。
+	struct FallbackEdgeEntries { Array<PartMeshEntry> entries; OverviewSource overview{}; };
+	struct FallbackNodeEntry { std::shared_ptr<const MeshData> data; PartMeshEntry entry; int64 chunk = 0, cell = 0; bool valid = false; };
+	FallbackEdgeEntries makeFallbackEdgeEntries(FallbackEdgeData&& data) const;
+	FallbackNodeEntry makeFallbackNodeEntry(FallbackNodeData&& data) const;
 	/// @param createMeshes false のとき GPU メッシュは初めて描く時まで作らず、遠景バッチ用の頂点だけを登録する。
-	void commitFallbackEdge(int edgeId,FallbackEdgeData&& data,bool createMeshes=true);
-	void commitFallbackNode(int nodeId,FallbackNodeData&& data,bool createMeshes=true);
+	void commitFallbackEdge(int edgeId, FallbackEdgeEntries&& data, bool createMeshes = true);
+	void commitFallbackNode(int nodeId, FallbackNodeEntry&& data, bool createMeshes = true);
 	/// @brief 読み込み時に作らなかった遠景用メッシュを、描く直前に作る。
 	void materializeFallbackEdge(int edgeId);
 	void materializeFallbackNode(int nodeId);
-	HashTable<int,Array<MeshData>> m_pendingFallbackEdges;
-	HashTable<int,MeshData> m_pendingFallbackNodes;
+	HashTable<int,Array<std::shared_ptr<const MeshData>>> m_pendingFallbackEdges;
+	HashTable<int,std::shared_ptr<const MeshData>> m_pendingFallbackNodes;
 	HashTable<int64,uint64> m_preloadedHeights;
 	[[nodiscard]] bool canBuildCache();
 	void drawFallbackEdge(const RoadEdge& edge, const RoadNetwork& network, const World& world);
@@ -289,7 +366,7 @@ private:
 	// ---- 描画 ----
 
 	void drawEdge(const RoadEdge& edge, const RoadNetwork& network,
-	              float marginA, float marginB, const World& world, bool isClose, bool prepareDetail = false);
+	              float marginA, float marginB, const World& world, bool isClose, bool prepareDetail = false, bool clustered = false);
 	void drawNodeCap(const RoadNetwork& network, int nodeId, const World& world, bool isClose);
 
 	// ---- メッシュ生成 ----
@@ -519,11 +596,11 @@ private:
 	ArrowMarkingRegistry                      m_arrowMarkingRegistry;
 	SignalRegistry                            m_signalRegistry;
 	RoadPartRegistry                          m_partRegistry;
-	HashTable<int, Array<PartMeshEntry>>      m_partMeshCache;      ///< エッジ ID → 部品メッシュ配列（詳細 + LOD）
-	HashTable<int, Array<PartLodBatch>>       m_partLodBatchCache;  ///< エッジ ID → 遠距離用 combined LOD バッチ
-	HashTable<int64, Array<LaneLineBatch>>    m_markingCacheByNode; ///< (node ID, LOD) → 統合道路標示
-	HashTable<int, Array<LaneLineBatch>>      m_markingCacheByEdge; ///< エッジ ID → 統合道路標示
-	HashTable<int, Array<LaneLineBatch>>      m_streetFurnitureCache;
+	IdTable<Array<PartMeshEntry>>      m_partMeshCache;      ///< エッジ ID → 部品メッシュ配列（詳細 + LOD）
+	IdTable<Array<PartLodBatch>>       m_partLodBatchCache;  ///< エッジ ID → 遠距離用 combined LOD バッチ
+	IdTable<Array<LaneLineBatch>, int64>    m_markingCacheByNode; ///< (node ID, LOD) → 統合道路標示
+	IdTable<Array<LaneLineBatch>>      m_markingCacheByEdge; ///< エッジ ID → 統合道路標示
+	IdTable<Array<LaneLineBatch>>      m_streetFurnitureCache;
 	uint64 m_geometryRevision = 0;
 	HashTable<int64,uint64> m_dirtyTerrainObserved;
 	VertexShader m_cableVS;
@@ -537,13 +614,13 @@ private:
 	bool m_powerLinesDirty = false;
 	void buildPowerLineTiles();
 	void drawPowerLines(Vec3 cameraPos);
-	HashTable<int, EdgeMargins>               m_marginCache;
-	HashTable<int, Array<PartMeshEntry>>              m_nodeCapCache;        ///< ノード ID → 部品メッシュ配列（Open/Existing エッジのみ）
+	IdTable<EdgeMargins>               m_marginCache;
+	IdTable<Array<PartMeshEntry>>              m_nodeCapCache;        ///< ノード ID → 部品メッシュ配列（Open/Existing エッジのみ）
 	HashTable<int, Array<std::pair<Vec3, Vec3>>>      m_nodeCapWireCache;    ///< ノード ID → ワイヤーフレーム輪郭線分配列（B パス用）
-	HashTable<int, EdgeBounds>                m_boundsCache;
-	HashTable<int, Array<Mesh>>              m_pierMeshCache;   ///< エッジ ID → 橋脚メッシュ配列
-	HashTable<int, Array<FacilityMesh>>      m_facilityMeshCache; ///< エッジ ID → 料金所・点滅灯メッシュ
-	HashTable<int, Array<SignDraw>>           m_signCache;          ///< エッジ ID → 道路標識変換情報
+	IdTable<EdgeBounds>                m_boundsCache;
+	IdTable<Array<Mesh>>              m_pierMeshCache;   ///< エッジ ID → 橋脚メッシュ配列
+	IdTable<Array<FacilityMesh>>      m_facilityMeshCache; ///< エッジ ID → 料金所・点滅灯メッシュ
+	IdTable<Array<SignDraw>>           m_signCache;          ///< エッジ ID → 道路標識変換情報
 	HashSet<int>                              m_visibleEdges;     ///< 直近 render() の可視エッジ集合
 	std::function<String(Vec2)> m_municipalityLookup;
 	HashTable<String, RenderTexture> m_signTextures;
@@ -557,7 +634,7 @@ private:
 	HashTable<int, Array<SignDraw>>           m_routeSignCache;    ///< route ID → 路線番号・道路名標識描画情報
 	HashTable<uint64, RenderTexture>          m_guideSignTexCache;    ///< パネル内容ハッシュ → 合成テクスチャ（ランタイムのみ、セッション毎に再生成）
 	bool                                      m_guideSignTexAllReady = false; ///< 全案内標識テクスチャ準備済みフラグ（true なら毎フレームのループをスキップ）
-	HashTable<int, Array<GuideSignDraw>>      m_guideSignCache;    ///< エッジ ID → 案内標識描画情報
+	IdTable<Array<GuideSignDraw>>      m_guideSignCache;    ///< エッジ ID → 案内標識描画情報
 	std::array<Optional<Mesh>, 2> m_signPoleLods, m_guidePoleLods;
 	Optional<Mesh>                            m_signPoleMesh;       ///< RoadSign 共通ポール（OBJ ロード、実寸）
 	Optional<Mesh>                            m_guidePoleMesh;     ///< 案内標識用ポール（2 本柱フレーム、OBJ ロード）

@@ -267,7 +267,7 @@ void RoadRenderer::drawConstruction(const RoadEdge& edge, const RoadNetwork& net
 			for(int i=0;i<12;++i) site.box(i%2 ? 2 : 6,{-2.0+(i%4)*.55,.1+(i%3)*.1,-3.5+(i/4)*.6},{.45,.25+(i%3)*.12,.43});
 		}
 		const std::array<ColorF,7> colors={ColorF{.95,.58,.035},ColorF{.065,.073,.079},ColorF{.53,.54,.51},ColorF{.085,.20,.26},ColorF{.88,.88,.82},ColorF{.95,.34,.035},ColorF{.34,.23,.14}};
-		for(size_t i=0;i<site.batches.size();++i) if(!site.batches[i].vertices.isEmpty()) cache.details << LaneLineBatch{colors[i].removeSRGBCurve(),Mesh{site.batches[i]}};
+		for(size_t i=0;i<site.batches.size();++i) if(!site.batches[i].vertices.isEmpty()) cache.details << LaneLineBatch{colors[i].removeSRGBCurve(),site.batches[i]};
 		if(timer.msF()>3) DBG_LOG(U"[ConstructionMesh] edge={} stage={} step={} ms={:.2f}"_fmt(edge.id,progress.name(),step,timer.msF()));
 	}
 	for(const auto& surface:cache.surfaces)

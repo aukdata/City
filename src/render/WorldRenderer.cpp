@@ -148,6 +148,7 @@ void WorldRenderer::render(World& world, const RoadNetwork& network, const Basic
 		stage(U"chunk");
 	}
 
+	drawBuildingInstances();
 	m_treeRenderer.draw(m_foliageShader);
 
 	// ---- Source water / legacy fixed sea ----

@@ -81,6 +81,9 @@
       <SubSystem>Windows</SubSystem>
       <DelayLoadDLLs>advapi32.dll;crypt32.dll;dwmapi.dll;gdi32.dll;imm32.dll;ole32.dll;oleaut32.dll;opengl32.dll;shell32.dll;shlwapi.dll;user32.dll;winmm.dll;ws2_32.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
+    <Manifest>
+      <AdditionalManifestFiles>App\Heap.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles>
+    </Manifest>
     <PostBuildEvent>
       <Command>xcopy /I /D /Y "$(OutDir)$(TargetFileName)" "$(ProjectDir)App"</Command>
     </PostBuildEvent>
@@ -110,6 +113,9 @@
       <SubSystem>Windows</SubSystem>
       <DelayLoadDLLs>advapi32.dll;crypt32.dll;dwmapi.dll;gdi32.dll;imm32.dll;ole32.dll;oleaut32.dll;opengl32.dll;shell32.dll;shlwapi.dll;user32.dll;winmm.dll;ws2_32.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
+    <Manifest>
+      <AdditionalManifestFiles>App\Heap.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles>
+    </Manifest>
     <PostBuildEvent>
       <Command>xcopy /I /D /Y "$(OutDir)$(TargetFileName)" "$(ProjectDir)App"</Command>
     </PostBuildEvent>
@@ -235,6 +241,7 @@
     <ClCompile Include="src\render\RoadRenderer_Construction.cpp" />
     <ClCompile Include="src\render\RoadRenderer_Streaming.cpp" />
     <ClCompile Include="src\render\RoadRenderer_Async.cpp" />
+    <ClCompile Include="src\render\RoadRenderer_Clusters.cpp" />
     <ClCompile Include="src\ui\RoadPlanToolbar.cpp" />
     <ClCompile Include="src\ui\ZonePalette.cpp" />
     <ClCompile Include="src\ui\TrainTimetableEditor.cpp" />
@@ -481,6 +488,7 @@
     <ClInclude Include="src\ui\TransportSectionControls.hpp" />
     <ClInclude Include="src\road\TransportCrossSection.hpp" />
     <ClInclude Include="src\road\BezierUtil.hpp" />
+    <ClInclude Include="src\road\IdTable.hpp" />
     <ClInclude Include="src\road\RoadNetwork.hpp" />
     <ClInclude Include="src\traffic\Vehicle.hpp" />
     <ClInclude Include="src\traffic\TrafficGraph.hpp" />
@@ -512,6 +520,7 @@
     <ClInclude Include="src\render\FrontageGeometry.hpp" />
     <ClInclude Include="src\render\WorldRenderer.hpp" />
     <ClInclude Include="src\render\TreeInstances.hpp" />
+    <ClInclude Include="src\render\BuildingInstanceBatch.hpp" />
     <ClInclude Include="src\render\VegetationProfile.hpp" />
     <ClInclude Include="src\render\RegionalTerrain.hpp" />
     <ClInclude Include="src\render\LandscapeMaterials.hpp" />
@@ -534,6 +543,7 @@
     <ClInclude Include="src\scene\GameScene.hpp" />
     <ClInclude Include="src\scene\GuideSignEditor.hpp" />
     <ClInclude Include="src\debug\DebugLog.hpp" />
+    <ClInclude Include="src\debug\WorldDigest.hpp" />
     <ClInclude Include="src\debug\DebugRenderer.hpp" />
     <ClInclude Include="src\debug\PerfStats.hpp" />
     <ClInclude Include="src\zone\ZoneTypes.hpp" />

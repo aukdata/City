@@ -52,20 +52,31 @@ void CityLighting::update(const BasicCamera3D& camera, Vec3 focus, Vec3 sunDirec
 	}
 	constexpr double kMinExtent = 180.0;
 	constexpr double kMaxExtent = 2400.0;
-	const double extent = Clamp(camera.getEyePosition().distanceFrom(focus) * 1.8, kMinExtent, kMaxExtent);
+	// 影の地図は毎フレーム作り直すと重い。範囲・中心・太陽の向きを段階的に選び、少しの移動では作り直さない。
+	// どれも今の視点だけから決まるので、同じ視点へ戻れば同じ影になる。
+	constexpr double kExtentStep = 1.15;
+	constexpr double kCenterStep = 0.1; ///< 範囲に対する、中心を置く格子の間隔。余白もこの分だけ取る。
+	constexpr double kSunStep = 0.006;
+	const double eyeDistance = camera.getEyePosition().distanceFrom(focus);
+	const double wantedExtent = eyeDistance * 1.8 * (1.0 + kCenterStep);
+	const double extent = Clamp(std::pow(kExtentStep, Ceil(std::log(Max(1.0, wantedExtent)) / std::log(kExtentStep))), kMinExtent, kMaxExtent);
 	const double texelWorld = extent / m_shadowMap.width();
-	focus.x = Round(focus.x / texelWorld) * texelWorld;
-	focus.z = Round(focus.z / texelWorld) * texelWorld;
-	const bool changed = focus.distanceFromSq(m_previousFocus) > texelWorld * texelWorld
-		|| sunDirection.distanceFromSq(m_previousSun) > 0.000004
-		|| Abs(extent - m_previousExtent) > texelWorld
-		|| geometryRevision != m_previousRevision;
+	const double centerStep = Max(1.0, Round(extent * kCenterStep / texelWorld)) * texelWorld;
+	focus = Vec3{ Round(focus.x / centerStep), Round(focus.y / centerStep), Round(focus.z / centerStep) } * centerStep;
+	sunDirection = Vec3{ Round(sunDirection.x / kSunStep), Round(sunDirection.y / kSunStep), Round(sunDirection.z / kSunStep) }.normalized();
+	// 読み込み中は建物や道路が毎フレーム増え続ける。形の変化による作り直しは、続けて数回までは即座に、その後は間を空けて行う。
+	constexpr double kGeometryRefreshSeconds = 0.3;
+	constexpr double kGeometryRefreshBurst = 8.0;
+	m_geometryRefreshes = m_sinceRefill.isStarted() ? Min(kGeometryRefreshBurst, m_geometryRefreshes + m_sinceRefill.sF() / kGeometryRefreshSeconds) : kGeometryRefreshBurst;
+	m_sinceRefill.restart();
+	const bool viewChanged = focus != m_previousFocus || sunDirection != m_previousSun || extent != m_previousExtent;
+	const bool changed = viewChanged || (geometryRevision != m_previousRevision && m_geometryRefreshes >= 1.0);
 	const float day = static_cast<float>(Clamp(daylight, 0.0, 1.0));
 	m_parameters->shadowParameters.w = day * static_cast<float>(1.0 - .75 * m_overcast);
 	const ColorF fog = ColorF{ 0.56, 0.65, 0.70 }.lerp(ColorF{ 0.70, 0.72, 0.74 }, m_overcast).lerp(ColorF{ 0.025, 0.035, 0.065 }, 1.0 - day).removeSRGBCurve();
 	const float fogDensity = 0.00004f * static_cast<float>(1.0 + 1.2 * m_overcast);
 	m_parameters->fogColorDensity = Float4{ static_cast<float>(fog.r), static_cast<float>(fog.g), static_cast<float>(fog.b), fogDensity };
-	if (!m_shadowsEnabled || camera.getEyePosition().distanceFrom(focus) > 1800)
+	if (!m_shadowsEnabled || eyeDistance > 1800)
 	{
 		// Preserve the daylight-dependent fog and direct lighting; skip only cast shadows.
 		// shadowVisibility already returns fully lit before reading either depth texture.
@@ -101,6 +112,7 @@ void CityLighting::update(const BasicCamera3D& camera, Vec3 focus, Vec3 sunDirec
 		m_previousSun = sunDirection;
 		m_previousExtent = extent;
 		m_previousRevision = geometryRevision;
+		if (!viewChanged) { m_geometryRefreshes -= 1.0; }
 		m_shadowMilliseconds = timer.msF();
 	}
 	m_parameters->dynamicShadow.x = drawDynamicCasters ? 1.0f : 0.0f;

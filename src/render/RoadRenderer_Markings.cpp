@@ -236,7 +236,7 @@ namespace
 		}
 		if (surface) { md = RoadGeometry::projectMarking(md,*surface); }
 		if (!md.vertices.isEmpty())
-			out << RoadRenderer::LaneLineBatch{ color.removeSRGBCurve(), Mesh{ md } };
+			out << RoadRenderer::LaneLineBatch{ color.removeSRGBCurve(), md };
 	}
 
 	/// @brief ノード内の区画線の曲線。両端の切り口から、道路の向きに沿って出る 3 次ベジェ（高さは線形補間）。
@@ -431,7 +431,7 @@ namespace
 			if (path.size() >= 2) { appendPolylineStrip(md, path, style.lineWidth * .5f, style.dashLen, style.gapLen); }
 			else { appendDashedStrip(md.vertices, md.indices, *curves.back(), world, 0, 0, style.lineWidth * .5f, style.dashLen, style.gapLen, 0, curves.back()->totalLength, 0.0f, true); }
 			seat(md);
-			if (!md.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ style.color.removeSRGBCurve(), Mesh{ md } }; }
+			if (!md.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ style.color.removeSRGBCurve(), md }; }
 		}
 		MeshData stripes;
 		constexpr float kStripeSpacing = 3.0f, kStripeHalfWidth = .15f;
@@ -539,11 +539,11 @@ namespace
 			}
 		}
 		seat(stripes);
-		if (!stripes.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ ColorF{ 1, 1, 1 }.removeSRGBCurve(), Mesh{ stripes } }; }
-		if (!coneBodies.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ ColorF{ 0.20, 0.62, 0.36 }.removeSRGBCurve(), Mesh{ coneBodies } }; }
-		if (!coneBands.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ ColorF{ 0.95, 0.95, 0.93 }.removeSRGBCurve(), Mesh{ coneBands } }; }
-		if (!cushionYellow.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ ColorF{ 0.98, 0.78, 0.08 }.removeSRGBCurve(), Mesh{ cushionYellow } }; }
-		if (!cushionBlack.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ ColorF{ 0.06, 0.06, 0.06 }.removeSRGBCurve(), Mesh{ cushionBlack } }; }
+		if (!stripes.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ ColorF{ 1, 1, 1 }.removeSRGBCurve(), stripes }; }
+		if (!coneBodies.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ ColorF{ 0.20, 0.62, 0.36 }.removeSRGBCurve(), coneBodies }; }
+		if (!coneBands.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ ColorF{ 0.95, 0.95, 0.93 }.removeSRGBCurve(), coneBands }; }
+		if (!cushionYellow.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ ColorF{ 0.98, 0.78, 0.08 }.removeSRGBCurve(), cushionYellow }; }
+		if (!cushionBlack.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ ColorF{ 0.06, 0.06, 0.06 }.removeSRGBCurve(), cushionBlack }; }
 	}
 
 
@@ -579,7 +579,7 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildLaneLineBatches(
 			                  sStart, sEnd, static_cast<float>(kRoadLineLift), edge.usesDesignHeight());
 			if (!md.vertices.isEmpty())
 			{
-				batches << LaneLineBatch{ lineStyle.color.removeSRGBCurve(), Mesh{ md } };
+				batches << LaneLineBatch{ lineStyle.color.removeSRGBCurve(), md };
 			}
 		}
 
@@ -596,7 +596,7 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildLaneLineBatches(
 			                  sStart, sEnd, static_cast<float>(kRoadLineLift), edge.usesDesignHeight());
 			if (!md.vertices.isEmpty())
 			{
-				batches << LaneLineBatch{ lineStyle.color.removeSRGBCurve(), Mesh{ md } };
+				batches << LaneLineBatch{ lineStyle.color.removeSRGBCurve(), md };
 			}
 		}
 
@@ -613,7 +613,7 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildLaneLineBatches(
 			                  static_cast<float>(kRoadLineLift), edge.usesDesignHeight());
 			if (!md.vertices.isEmpty())
 			{
-				batches << LaneLineBatch{ ColorF{ 1, 1, 1 }.removeSRGBCurve(), Mesh{ md } };
+				batches << LaneLineBatch{ ColorF{ 1, 1, 1 }.removeSRGBCurve(), md };
 			}
 		}
 	}
@@ -835,7 +835,7 @@ static Array<RoadRenderer::LaneLineBatch> buildLaneLineBatchesFromPlacements(
 		if (!md.vertices.isEmpty())
 		{
 			const ColorF lineColor = style.color.removeSRGBCurve();
-			batches << RoadRenderer::LaneLineBatch{ lineColor, Mesh{ md } };
+			batches << RoadRenderer::LaneLineBatch{ lineColor, md };
 		}
 	}
 	return batches;
@@ -1008,7 +1008,7 @@ static Array<RoadRenderer::LaneLineBatch> buildStopLineBatchesFromPlacements(
 		appendBar(md.vertices, md.indices, center + right * static_cast<double>(marking.lateralCenter - marking.width * 0.5f),
 			center + right * static_cast<double>(marking.lateralCenter + marking.width * 0.5f), marking.length * 0.5f);
 		md = RoadGeometry::projectMarking(md, RoadGeometry::roadbedSurface(*edge, *bezier, world));
-		if (!md.vertices.isEmpty()) { batches << RoadRenderer::LaneLineBatch{ ColorF{ 1.0, 1.0, 1.0 }, Mesh{ md } }; }
+		if (!md.vertices.isEmpty()) { batches << RoadRenderer::LaneLineBatch{ ColorF{ 1.0, 1.0, 1.0 }, md }; }
 	}
 	return batches;
 }
@@ -1060,7 +1060,7 @@ static Array<RoadRenderer::LaneLineBatch> buildArrowBatchesFromPlacements(
 	{
 		const RoadEdge& edge = *network.getEdge(edgeId);
 		const MeshData projected = RoadGeometry::projectMarking(paint, RoadGeometry::roadbedSurface(edge, *network.getBezier(edgeId), world));
-		if (!projected.vertices.isEmpty()) { batches << RoadRenderer::LaneLineBatch{ ColorF{ 1.0, 1.0, 1.0 }, Mesh{ projected } }; }
+		if (!projected.vertices.isEmpty()) { batches << RoadRenderer::LaneLineBatch{ ColorF{ 1.0, 1.0, 1.0 }, projected }; }
 	}
 	return batches;
 }
@@ -1111,7 +1111,7 @@ static Array<RoadRenderer::LaneLineBatch> buildCrosswalkBatchesFromPlacements(
 			appendBar(md.vertices, md.indices, p0, p1, stripeWidth * 0.5f);
 		}
 		md = RoadGeometry::projectMarking(md, RoadGeometry::roadbedSurface(*edge, *bezier, world));
-		if (!md.vertices.isEmpty()) batches << RoadRenderer::LaneLineBatch{ ColorF{ 1.0, 1.0, 1.0 }, Mesh{ md } };
+		if (!md.vertices.isEmpty()) batches << RoadRenderer::LaneLineBatch{ ColorF{ 1.0, 1.0, 1.0 }, md };
 	}
 	return batches;
 }

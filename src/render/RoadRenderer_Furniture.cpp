@@ -295,6 +295,6 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildStreetFurnitureBatches(con
 	for(const auto p:{curve.p0,curve.p1,curve.p2,curve.p3}) { lower.x=Min(lower.x,p.x);lower.y=Min(lower.y,p.z);upper.x=Max(upper.x,p.x);upper.y=Max(upper.y,p.z); }
 	HeightSnapshot heights{world,RectF{lower,upper-lower}.stretched(equipmentPadding(edge))};
 	Array<LaneLineBatch> batches;
-	for(auto& data:buildFurnitureMeshData(resolved,curve,heights,marginA,marginB)) { batches << LaneLineBatch{data.color,Mesh{data.mesh},data.cable}; }
+	for(auto& data:buildFurnitureMeshData(resolved,curve,heights,marginA,marginB)) { batches << LaneLineBatch{data.color,data.mesh,data.cable}; }
 	return batches;
 }

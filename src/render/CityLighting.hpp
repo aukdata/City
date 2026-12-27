@@ -46,6 +46,8 @@ private:
 	Vec3 m_previousSun{ 0, 0, 0 };
 	double m_previousExtent = 0.0;
 	uint64 m_previousRevision = 0;
+	Stopwatch m_sinceRefill;
+	double m_geometryRefreshes = 0.0; ///< 形の変化だけを理由に、いま続けて作り直せる回数
 	double m_shadowMilliseconds = 0.0;
 	bool m_attempted = false;
 	bool m_shadowsEnabled = true;

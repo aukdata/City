@@ -70,9 +70,15 @@ void GameScene::tickConstruction()
 	}
 	Array<int> dirtyNodes;
 	// Legacy single edges also progress and open; they previously remained under construction forever.
+	// 工事中の道路がない間は、道路網全体の確認を数フレームに1回にする。
+	constexpr int kIdleScanFrames = 8;
+	const bool scan = m_singleConstructionActive || Scene::FrameCount() % kIdleScanFrames == 0;
+	if (scan) { m_singleConstructionActive = false; }
 	for (const auto& edge : m_network.edges())
 	{
+		if (!scan) { break; }
 		if (edge.id < 0 || edge.planId >= 0 || edge.edgeState != EdgeState::UnderConstruction) continue;
+		m_singleConstructionActive = true;
 		if (RoadConstruction::progress(m_network,edge,m_clock.now).stage == RoadConstruction::Stage::Complete)
 		{
 			m_network.getEdge(edge.id)->edgeState = EdgeState::Open;

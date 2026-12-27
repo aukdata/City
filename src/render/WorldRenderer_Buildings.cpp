@@ -1,5 +1,6 @@
 ﻿#include "../gen/GenerationSettings.hpp"
 #include "WorldRenderer.hpp"
+#include "../sim/ParallelJobs.hpp"
 #include "MeshUploadSlices.hpp"
 #include "MeshGeometry.hpp"
 #include "TerrainSurfaceGeometry.hpp"
@@ -1630,6 +1631,7 @@ WorldRenderer::BuildingModelAsset& WorldRenderer::getBuildingModelAsset(Building
 		}
 		asset.farGeometry = loadModelMeshSource(farPath, farModel);
 	}
+	asset.path = path;
 	asset.model = Model{ path };
 	if (!asset.model.isEmpty())
 	{
@@ -2121,6 +2123,15 @@ bool WorldRenderer::buildingWithinRenderDistance(const Chunk& chunk, int col, in
 	return RenderDistance::contains(eye,RenderDistance::buildingSphere(bounds),m_renderDistance);
 }
 
+void WorldRenderer::drawBuildingInstances()
+{
+	const ScopedCustomShader3D shader{m_buildingShader};
+	const ScopedRenderStates3D cullNone{RasterizerState::SolidCullNone};
+	m_buildingTint->variant = Float4{0, 0, 0, 0};
+	Graphics3D::SetPSConstantBuffer(6, m_buildingTint);
+	m_buildingDrawCalls += m_buildingInstances.draw(m_buildingTriangles);
+}
+
 void WorldRenderer::drawCachedBuildings(Key key)
 {
 	const bool proxy = m_regionalView || !m_buildingMeshCache.contains(key);
@@ -2176,6 +2187,12 @@ void WorldRenderer::drawCachedBuildings(Key key)
 			const bool distantModel = m_buildingEye.distanceFromSq(center) > detailDistance * detailDistance && !asset.distantModel.isEmpty();
 			const Model& model = distantModel ? asset.distantModel : asset.model;
 			ModelTextureCache& textures = distantModel ? asset.distantTextures : asset.modelTextures;
+			const uint64 batchKey = (static_cast<uint64>(inst.type) << 9) | (static_cast<uint64>(inst.modelVariant) << 1) | (distantModel ? 1 : 0);
+			if (m_buildingInstances.submit(batchKey, asset.path, distantModel ? 1 : 0, model, worldMat, buildingTintVariant(inst.pos)))
+			{
+				drawFrontage(asset,inst,false);
+				continue;
+			}
 			const auto& materials = model.materials();
 			m_buildingTint->variant = Float4{static_cast<float>(buildingTintVariant(inst.pos)), 0, 0, 0};
 			Graphics3D::SetPSConstantBuffer(6, m_buildingTint);
@@ -2309,6 +2326,8 @@ void WorldRenderer::renderShadowCasters(Vec3 focus, double radius) const
 			}
 			const Mat4x4 transform = (Mat4x4::Scale(instance.scale) * Mat4x4::RotateY(buildingModelYaw(instance.angle)))
 				.translated(instance.pos.x, instance.pos.y, instance.pos.z);
+			const uint64 batchKey = (static_cast<uint64>(instance.type) << 9) | (static_cast<uint64>(instance.modelVariant) << 1);
+			if (!m_buildingInstances.submit(batchKey, asset->second.path, 0, asset->second.model, transform, 0))
 			{
 				const Transformer3D worldTransform{ transform };
 				asset->second.model.draw();
@@ -2347,6 +2366,8 @@ void WorldRenderer::renderShadowCasters(Vec3 focus, double radius) const
 			if (batch.materialKey != 138 && drawLandscapeBatch(batch.materialKey,key)) { batch.mesh.draw(ColorF{ 1.0 }); }
 		}
 	}
+	size_t triangles = 0;
+	(void)m_buildingInstances.draw(triangles);
 	m_treeRenderer.draw({}, true);
 }
 
@@ -2514,17 +2535,20 @@ void WorldRenderer::rebuildBuildingMeshes(Key key, const Chunk& chunk, const Wor
 
 void WorldRenderer::rebuildBuildingProxy(Key key, const Chunk& chunk, const World& world)
 {
+	uploadBuildingProxy(key, chunk, buildProxyGeometry(chunk, world));
+}
+
+WorldRenderer::ProxyGeometry WorldRenderer::buildProxyGeometry(const Chunk& chunk, const World& world) const
+{
+	ProxyGeometry result;
 	LandscapeGeometry groups;
-	HashTable<int,ColorF> colors;
-	HashTable<uint64,MeshData> landmarkGeometry;
-	HashTable<uint64,Material> landmarkMaterials;
-	BuildingProxyChunk proxy;
+	auto& [solids, colors, landmarkGeometry, landmarkMaterials, count] = result;
 	const auto origin = chunk.worldOrigin();
 	if (!chunk.buildingGrid.isEmpty()) for (int row = 0; row < ZONE_CELLS; ++row) for (int col = 0; col < ZONE_CELLS; ++col)
 	{
 		const auto& b = chunk.buildingGrid[{col, row}];
 		if (b.type == BuildingType::None || b.type == BuildingType::Farmland || b.type == BuildingType::Parking || b.type == BuildingType::ParkBuilding) { continue; }
-		++proxy.count;
+		++count;
 		const float x = static_cast<float>(origin.x + (col + .5) * CHUNK_SIZE / ZONE_CELLS) + b.offsetX;
 		const float z = static_cast<float>(origin.z + (row + .5) * CHUNK_SIZE / ZONE_CELLS) + b.offsetZ;
 		const float ground = buildingBaseHeight(world,b,x,z);
@@ -2571,7 +2595,16 @@ void WorldRenderer::rebuildBuildingProxy(Key key, const Chunk& chunk, const Worl
 			appendRotatedBox(groups[static_cast<int>(b.type)],x,ground + height * .5f,z,width,height,width,b.angle);
 		}
 	}
-	for (auto& [material,geometry] : groups.meshes)
+	solids = std::move(groups.meshes);
+	return result;
+}
+
+void WorldRenderer::uploadBuildingProxy(Key key, const Chunk& chunk, ProxyGeometry&& source)
+{
+	auto& [solids, colors, landmarkGeometry, landmarkMaterials, count] = source;
+	BuildingProxyChunk proxy;
+	proxy.count = count;
+	for (auto& [material,geometry] : solids)
 	{
 		const ColorF color = material >= 10000 ? colors.at(material)
 			: material >= 100 ? detailColorForKey(material) : buildingColor(static_cast<BuildingType>(material));
@@ -2619,10 +2652,15 @@ void WorldRenderer::prepareWorld(const World& world, const RoadNetwork& roads)
 	const Stopwatch timer{StartImmediately::Yes};
 	primeAllChunkSubtractorCaches(roads);
 	m_buildingProxyCache.clear();
+	Array<const Chunk*> chunks;
 	for (int z = 0; z < WORLD_CHUNKS; ++z) for (int x = 0; x < WORLD_CHUNKS; ++x)
 	{
-		if (const auto* chunk = world.getChunk({x, z})) { rebuildBuildingProxy(chunkCoordToKey(chunk->coord), *chunk, world); }
+		if (const auto* chunk = world.getChunk({x, z})) { chunks << chunk; }
 	}
+	// 頂点計算は並列に行い、GPU への転送だけを描画スレッドで順に行う。
+	Array<ProxyGeometry> geometry(chunks.size());
+	ParallelJobs::run(static_cast<int>(chunks.size()), [&](int i) { geometry[i] = buildProxyGeometry(*chunks[i], world); });
+	for (size_t i = 0; i < chunks.size(); ++i) { uploadBuildingProxy(chunkCoordToKey(chunks[i]->coord), *chunks[i], std::move(geometry[i])); }
 	m_regionalTerrain.clear();
 	for (const auto& batch : RegionalTerrain::batches(RegionalTerrain::build(world)))
 	{

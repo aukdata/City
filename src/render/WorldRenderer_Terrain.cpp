@@ -5,6 +5,7 @@
 #include "../debug/DebugLog.hpp"
 #include "../road/RoadGeometry.hpp"
 #include "../road/JunctionGeometry.hpp"
+#include "../sim/ParallelJobs.hpp"
 
 using namespace TerrainSurfaceGeometry;
 
@@ -265,19 +266,16 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 	return result;
 }
 
-const WorldRenderer::TerrainBooleanSubtractor* WorldRenderer::getTerrainSubtractor(
+Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubtractor(
 	const RoadNetwork& network, int edgeId)
 {
-	if (const auto it = m_edgeSubtractorCache.find(edgeId); it != m_edgeSubtractorCache.end())
-		return &it->second;
-
 	const RoadEdge* edge = network.getEdge(edgeId);
 	if (!edge || (edge->edgeState != EdgeState::Open && edge->edgeState != EdgeState::Existing && edge->edgeState != EdgeState::UnderConstruction) || edge->parts.isEmpty())
-		return nullptr;
+		return none;
 
 	const auto bezOpt = network.getBezier(edgeId);
 	if (!bezOpt || bezOpt->totalLength <= 0.0f)
-		return nullptr;
+		return none;
 
 	TerrainBooleanSubtractor subtractor;
 	subtractor.edgeId = edgeId;
@@ -324,9 +322,9 @@ const WorldRenderer::TerrainBooleanSubtractor* WorldRenderer::getTerrainSubtract
 			// Shallow foundation bed; the simulation heightfield remains unchanged.
 			registerSubtractionFootprint(std::move(footprint),static_cast<float>(position.y)+100.0f);
 		}
-		if(subtractor.quads.isEmpty()) return nullptr;
+		if(subtractor.quads.isEmpty()) return none;
 		for(const Key key:touchedChunkSet) subtractor.touchedChunkKeys << key;
-		return &m_edgeSubtractorCache.emplace(edgeId,std::move(subtractor)).first->second;
+		return subtractor;
 	}
 
 	const CubicBezier& bez = *bezOpt;
@@ -373,7 +371,7 @@ const WorldRenderer::TerrainBooleanSubtractor* WorldRenderer::getTerrainSubtract
 	}
 
 	if (samples.size() < 2)
-		return nullptr;
+		return none;
 
 	for (size_t i = 0; i + 1 < samples.size(); ++i)
 	{
@@ -388,30 +386,33 @@ const WorldRenderer::TerrainBooleanSubtractor* WorldRenderer::getTerrainSubtract
 	}
 
 	if (subtractor.quads.isEmpty())
-		return nullptr;
+		return none;
 
 	for (const Key key : touchedChunkSet)
 		subtractor.touchedChunkKeys << key;
-	auto [it, inserted] = m_edgeSubtractorCache.emplace(edgeId, std::move(subtractor));
-	return &it->second;
+	return subtractor;
 }
 
-const WorldRenderer::TerrainNodeSubtractor* WorldRenderer::getTerrainNodeSubtractor(
+const WorldRenderer::TerrainBooleanSubtractor* WorldRenderer::getTerrainSubtractor(const RoadNetwork& network, int edgeId)
+{
+	if (const auto it = m_edgeSubtractorCache.find(edgeId); it != m_edgeSubtractorCache.end()) { return &it->second; }
+	auto subtractor = makeTerrainSubtractor(network, edgeId);
+	return subtractor ? &m_edgeSubtractorCache.emplace(edgeId, std::move(*subtractor)).first->second : nullptr;
+}
+
+Optional<WorldRenderer::TerrainNodeSubtractor> WorldRenderer::makeTerrainNodeSubtractor(
 	const RoadNetwork& network, int nodeId)
 {
-	if (const auto it = m_nodeSubtractorCache.find(nodeId); it != m_nodeSubtractorCache.end())
-		return &it->second;
-
 	const RoadNode* node = network.getNode(nodeId);
 	if (!node || node->attachments.size() < 2)
-		return nullptr;
+		return none;
 
 	if (node->type != NodeType::Intersection && node->type != NodeType::Diverge && node->type != NodeType::Joint)
-		return nullptr;
+		return none;
 
 	bool underground=true;
 	for (const auto& attachment : node->attachments) { const auto* edge=network.getEdge(attachment.edgeId); underground &= edge && edge->tunnel; }
-	if (underground) { return nullptr; }
+	if (underground) { return none; }
 	TerrainNodeSubtractor subtractor;
 	subtractor.nodeId = nodeId;
 	std::unordered_set<Key> touchedChunkSet;
@@ -441,7 +442,7 @@ const WorldRenderer::TerrainNodeSubtractor* WorldRenderer::getTerrainNodeSubtrac
 	};
 
 	const auto layout = JunctionGeometry::build(network, nodeId);
-	if (layout.elevated && !layout.groundConnected) { return nullptr; }
+	if (layout.elevated && !layout.groundConnected) { return none; }
 	const MeshData footprint = JunctionGeometry::terrainFootprint(layout);
 	// Merge only adjacent triangles whose union remains convex. This preserves the
 	// concave kerb exactly while avoiding hundreds of repeated cuts in one terrain cell.
@@ -501,12 +502,18 @@ const WorldRenderer::TerrainNodeSubtractor* WorldRenderer::getTerrainNodeSubtrac
 	}
 
 	if (subtractor.quads.isEmpty())
-		return nullptr;
+		return none;
 
 	for (const Key key : touchedChunkSet)
 		subtractor.touchedChunkKeys << key;
-	auto [it, inserted] = m_nodeSubtractorCache.emplace(nodeId, std::move(subtractor));
-	return &it->second;
+	return subtractor;
+}
+
+const WorldRenderer::TerrainNodeSubtractor* WorldRenderer::getTerrainNodeSubtractor(const RoadNetwork& network, int nodeId)
+{
+	if (const auto it = m_nodeSubtractorCache.find(nodeId); it != m_nodeSubtractorCache.end()) { return &it->second; }
+	auto subtractor = makeTerrainNodeSubtractor(network, nodeId);
+	return subtractor ? &m_nodeSubtractorCache.emplace(nodeId, std::move(*subtractor)).first->second : nullptr;
 }
 
 const Array<WorldRenderer::TerrainSubtractionQuad>& WorldRenderer::getChunkSubtractionQuads(
@@ -599,35 +606,52 @@ void WorldRenderer::primeAllChunkSubtractorCaches(const RoadNetwork& network)
 {
 	m_chunkSubtractorCache.clear();
 
-	for (const auto& edge : network.edges())
+	// 1本・1交差点ごとの形は独立している。まだ無いものだけ並列に求め、登録は道路網の並び順に行う。
+	Array<int> edgeIds, nodeIds;
+	for (const auto& edge : network.edges()) { if (edge.id >= 0 && !m_edgeSubtractorCache.contains(edge.id)) { edgeIds << edge.id; } }
+	for (const auto& node : network.nodes()) { if (node.id >= 0 && !m_nodeSubtractorCache.contains(node.id)) { nodeIds << node.id; } }
+	Array<Optional<TerrainBooleanSubtractor>> edgeShapes(edgeIds.size());
+	Array<Optional<TerrainNodeSubtractor>> nodeShapes(nodeIds.size());
+	constexpr int kBatch = 256;
+	const int edgeBatches = (static_cast<int>(edgeIds.size()) + kBatch - 1) / kBatch, nodeBatches = (static_cast<int>(nodeIds.size()) + kBatch - 1) / kBatch;
+	ParallelJobs::run(edgeBatches + nodeBatches, [&](int batch)
 	{
-		if (edge.id < 0) continue;
-		(void)getTerrainSubtractor(network, edge.id);
-	}
-	for (const auto& node : network.nodes())
-	{
-		if (node.id < 0) continue;
-		(void)getTerrainNodeSubtractor(network, node.id);
-	}
+		const bool isEdge = batch < edgeBatches;
+		const size_t first = static_cast<size_t>(isEdge ? batch : batch - edgeBatches) * kBatch;
+		const size_t last = Min(first + kBatch, isEdge ? edgeIds.size() : nodeIds.size());
+		for (size_t i = first; i < last; ++i)
+		{
+			if (isEdge) { edgeShapes[i] = makeTerrainSubtractor(network, edgeIds[i]); }
+			else { nodeShapes[i] = makeTerrainNodeSubtractor(network, nodeIds[i]); }
+		}
+	});
+	m_edgeSubtractorCache.reserve(m_edgeSubtractorCache.size() + edgeIds.size());
+	m_nodeSubtractorCache.reserve(m_nodeSubtractorCache.size() + nodeIds.size());
+	for (size_t i = 0; i < edgeIds.size(); ++i) { if (edgeShapes[i]) { m_edgeSubtractorCache.emplace(edgeIds[i], std::move(*edgeShapes[i])); } }
+	for (size_t i = 0; i < nodeIds.size(); ++i) { if (nodeShapes[i]) { m_nodeSubtractorCache.emplace(nodeIds[i], std::move(*nodeShapes[i])); } }
 
-	for (const auto& [edgeId, subtractor] : m_edgeSubtractorCache)
+	// チャンクごとに載せる形を先に数え上げ、形の複製はチャンク単位で並列に行う。並び順は1件ずつ足した場合と同じになる。
+	HashTable<Key, Array<const Array<TerrainSubtractionQuad>*>> sources;
+	const auto addToChunks = [&](const auto& cache)
 	{
-		for (const Key key : subtractor.touchedChunkKeys)
+		for (const auto& [id, subtractor] : cache)
 		{
-			auto& bucket = m_chunkSubtractorCache[key];
-			for (const auto& quad : subtractor.quads)
-				bucket << quad;
+			for (const Key key : subtractor.touchedChunkKeys) { sources[key] << &subtractor.quads; }
 		}
-	}
-	for (const auto& [nodeId, subtractor] : m_nodeSubtractorCache)
+	};
+	addToChunks(m_edgeSubtractorCache);
+	addToChunks(m_nodeSubtractorCache);
+	for (const auto& [key, quads] : sources) { m_chunkSubtractorCache[key]; }
+	Array<std::pair<Array<TerrainSubtractionQuad>*, const Array<const Array<TerrainSubtractionQuad>*>*>> buckets;
+	for (const auto& [key, quads] : sources) { buckets.emplace_back(&m_chunkSubtractorCache.at(key), &quads); }
+	ParallelJobs::run(static_cast<int>(buckets.size()), [&](int index)
 	{
-		for (const Key key : subtractor.touchedChunkKeys)
-		{
-			auto& bucket = m_chunkSubtractorCache[key];
-			for (const auto& quad : subtractor.quads)
-				bucket << quad;
-		}
-	}
+		auto& [bucket, quads] = buckets[index];
+		size_t count = 0;
+		for (const auto* source : *quads) { count += source->size(); }
+		bucket->reserve(count);
+		for (const auto* source : *quads) { for (const auto& quad : *source) { *bucket << quad; } }
+	});
 
 	for (const auto& opening : m_tunnelOpenings)
 	{

@@ -4,6 +4,7 @@
 #include "ModelBatch.hpp"
 #include "BuildingLod.hpp"
 #include "TreeInstances.hpp"
+#include "BuildingInstanceBatch.hpp"
 #include "RenderDistance.hpp"
 #include "SourceWaterGeometry.hpp"
 #include "../railway/RailwaySite.hpp"
@@ -151,6 +152,7 @@ private:
 	{
 		Model model;
 		Model distantModel;
+		FilePath path;
 		ModelTextureCache modelTextures, distantTextures;
 		Array<ModelMeshSource> farGeometry;
 		float scale = 1.0f;
@@ -227,9 +229,13 @@ private:
 
 	/// @brief エッジ単位の subtraction 形状を必要時に構築して返す
 	const TerrainBooleanSubtractor* getTerrainSubtractor(const RoadNetwork& network, int edgeId);
+	/// @brief エッジの subtraction 形状を求める。キャッシュに触れないので並列に呼べる
+	static Optional<TerrainBooleanSubtractor> makeTerrainSubtractor(const RoadNetwork& network, int edgeId);
 
 	/// @brief ノード単位の subtraction 形状を必要時に構築して返す
 	const TerrainNodeSubtractor* getTerrainNodeSubtractor(const RoadNetwork& network, int nodeId);
+	/// @brief ノードの subtraction 形状を求める。キャッシュに触れないので並列に呼べる
+	static Optional<TerrainNodeSubtractor> makeTerrainNodeSubtractor(const RoadNetwork& network, int nodeId);
 
 	/// @brief 指定チャンクへ重なる subtraction 形状を組み立てて返す
 	const Array<TerrainSubtractionQuad>& getChunkSubtractionQuads(const RoadNetwork& network, Point chunkCoord);
@@ -249,6 +255,17 @@ private:
 	void uploadCompletedBuildings();
 	/// @brief Preserve position, rotation and extents with a cheap distant silhouette.
 	void rebuildBuildingProxy(Key key, const Chunk& chunk, const World& world);
+	/// @brief 遠景用の建物の頂点。ワーカで作り、描画スレッドで転送する。
+	struct ProxyGeometry
+	{
+		HashTable<int, MeshData> solids;
+		HashTable<int, ColorF> colors;
+		HashTable<uint64, MeshData> landmarkGeometry;
+		HashTable<uint64, Material> landmarkMaterials;
+		size_t count = 0;
+	};
+	ProxyGeometry buildProxyGeometry(const Chunk& chunk, const World& world) const;
+	void uploadBuildingProxy(Key key, const Chunk& chunk, ProxyGeometry&& source);
 	/// @brief Cull material batches conservatively with their actual geometry bounds.
 	void drawBuildingProxy(Key key);
 	/// @brief Copy the nine-chunk neighborhood needed for height and carport clearance.
@@ -373,6 +390,8 @@ private:
 	HashTable<Key, TreeChunk> m_treeCache;
 	HashTable<Key, Array<TreeInstance>> m_lotTreeCache;
 	mutable TreeInstanceRenderer m_treeRenderer;
+	mutable BuildingInstanceBatch m_buildingInstances;
+	void drawBuildingInstances();
 	uint64 m_treePlacementBuilds = 0, m_terrainBuilds = 0;
 	Array<TerrainJob> m_terrainJobs;
 	HashTable<Key, uint64> m_terrainRevisions;
