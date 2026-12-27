@@ -83,8 +83,9 @@ namespace BuildingLod
 		// Yard slabs and fence extents in an OBJ must not become a solid building footprint.
 		const Vec2 footprint = roofWeight > 0 ? roofMax-roofMin : Vec2{size.x,size.z};
 		const Vec2 center = roofWeight > 0 ? (roofMin+roofMax)*.5 : Vec2{bounds.center.x,bounds.center.z};
-		result.pitched = slopedArea > footprint.x * footprint.y * .10 && top - eaves > Max(.25,size.y * .035);
-		eaves = result.pitched ? Clamp(eaves,bottom+size.y*.6,top-size.y*.04) : top-Max(.15,size.y*.025);
+		// Parapets and roof plants also slope a little, so a building taller than it is wide keeps a flat top.
+		result.pitched = size.y < Max(footprint.x,footprint.y) * 1.25 && slopedArea > footprint.x * footprint.y * .10 && top - eaves > Max(.25,size.y * .035);
+		eaves = result.pitched ? Clamp(eaves,Max(bottom+size.y*.6,top-Min(footprint.x,footprint.y)*.6),top-size.y*.04) : top-Max(.15,size.y*.025);
 		const float wallScale = result.pitched ? .94f : 1.0f;
 		result.wall = MeshData::Box(Float3{static_cast<float>(center.x),static_cast<float>((bottom+eaves)*.5),static_cast<float>(center.y)},
 			Float3{static_cast<float>(footprint.x)*wallScale,static_cast<float>(eaves-bottom),static_cast<float>(footprint.y)*wallScale});

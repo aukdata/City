@@ -698,12 +698,15 @@ namespace
 	}
 
 	/// @brief 原型を参照する配置情報だけを保存する。距離で再生成しない。
-	/// @brief 屋根材・外壁の塗り分け番号（1〜8）。設置位置だけで決まり、近景と遠景で一致する。
-	uint32 buildingTintVariant(const Float3& position)
+	/// @brief 屋根材・外壁の塗り分け番号。設置位置だけで決まり、近景と遠景で一致する。
+	/// 1〜8 は控えめな塗り分け。9〜40 は外壁と日よけの色を大きく変える塗り分けで、中心街の建物に使う。
+	uint32 buildingTintVariant(BuildingType type, const Float3& position)
 	{
 		const uint32 hash = static_cast<uint32>(static_cast<int32>(Floor(position.x * 4))) * 73856093u
 			^ static_cast<uint32>(static_cast<int32>(Floor(position.z * 4))) * 19349663u;
-		return 1 + (hash >> 7) % 8u;
+		const bool strong = type == BuildingType::Shop || type == BuildingType::Office
+			|| type == BuildingType::MidApartment || type == BuildingType::HighApartment;
+		return strong ? 9 + buildingLayoutHash(static_cast<int>(hash), 0) % 32u : 1 + (hash >> 7) % 8u;
 	}
 	void appendLandscapeTree(LandscapeGeometry& groups, Vec2 position, float ground, uint32 variation,
 		double width, double height, bool cedar, bool woodland = false)
@@ -1611,34 +1614,19 @@ WorldRenderer::BuildingModelAsset& WorldRenderer::getBuildingModelAsset(Building
 	if (FileSystem::IsFile(distantPath))
 	{
 		asset.distantModel = Model{ distantPath };
-		Model::RegisterDiffuseTextures(asset.distantModel, TextureDesc::MippedSRGB);
-		// Registration alone leaves texture decoding/upload on the first visible draw.
-		for (const auto& material : asset.distantModel.materials())
-		{
-			if (!material.diffuseTextureName.isEmpty()) { (void)TextureAsset{material.diffuseTextureName}.size(); }
-		}
+		preloadModelTextures(asset.distantModel);
 	}
 	const String farPath = modelLodPath(path, 2);
 	if (FileSystem::IsFile(farPath))
 	{
 		const Model farModel{farPath};
-		Model::RegisterDiffuseTextures(farModel, TextureDesc::MippedSRGB);
-		// Registration alone leaves texture decoding/upload on the first visible draw.
-		for (const auto& material : farModel.materials())
-		{
-			if (!material.diffuseTextureName.isEmpty()) { (void)TextureAsset{material.diffuseTextureName}.size(); }
-		}
+		preloadModelTextures(farModel);
 		asset.farGeometry = loadModelMeshSource(farPath, farModel);
 	}
 	asset.model = Model{ path };
 	if (!asset.model.isEmpty())
 	{
-		Model::RegisterDiffuseTextures(asset.model, TextureDesc::MippedSRGB);
-		// Registration alone leaves texture decoding/upload on the first visible draw.
-		for (const auto& material : asset.model.materials())
-		{
-			if (!material.diffuseTextureName.isEmpty()) { (void)TextureAsset{material.diffuseTextureName}.size(); }
-		}
+		preloadModelTextures(asset.model);
 		const bool industrial = type == BuildingType::Factory || type == BuildingType::IndustrialWarehouse || type == BuildingType::FactoryHall;
 		const bool commercialFront = type == BuildingType::Shop || type == BuildingType::Office;
 		if (type != BuildingType::Parking && !industrial && !isCompleteSiteBuilding(type) && (commercialFront || !asset.ownEntrance))
@@ -2039,7 +2027,8 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 	}
 
 
-	// The far tier is baked once per edited chunk, grouped by asset material.
+	// The far tier is baked once per edited chunk. Assets that share a picture share a batch.
+	HashTable<String, uint64> sharedMaterials;
 	auto& far = result;
 	HashTable<uint64, MeshData> merged;
 	HashTable<uint64, Material> materials;
@@ -2055,12 +2044,16 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 		const uint32 assetId = (static_cast<uint32>(instance.type) << 8) | instance.modelVariant;
 		for (size_t part = 0; part < asset.farGeometry.size(); ++part)
 		{
-			const uint64 materialId = (static_cast<uint64>(assetId) << 32) | part;
 			const auto& source = asset.farGeometry[part];
+			uint64 materialId = (static_cast<uint64>(assetId) << 32) | part;
+			if (!source.material.diffuseTextureName.isEmpty())
+			{
+				materialId = sharedMaterials.emplace(source.material.diffuseTextureName, materialId).first->second;
+			}
 			auto geometry = source.geometry;
 			geometry.scale(instance.scale).rotate(Quaternion::RotateY(buildingModelYaw(instance.angle))).translate(instance.pos);
 			// 統合後も個体の塗り分けが残るよう、UV（0〜1）の整数部に番号を載せる。
-			const float tint = static_cast<float>(buildingTintVariant(instance.pos));
+			const float tint = static_cast<float>(buildingTintVariant(instance.type, instance.pos));
 			for (auto& vertex : geometry.vertices) { vertex.tex.x += tint; }
 			appendMeshData(merged[materialId], geometry);
 			materials[materialId] = source.material;
@@ -2177,7 +2170,7 @@ void WorldRenderer::drawCachedBuildings(Key key)
 			const Model& model = distantModel ? asset.distantModel : asset.model;
 			ModelTextureCache& textures = distantModel ? asset.distantTextures : asset.modelTextures;
 			const auto& materials = model.materials();
-			m_buildingTint->variant = Float4{static_cast<float>(buildingTintVariant(inst.pos)), 0, 0, 0};
+			m_buildingTint->variant = Float4{static_cast<float>(buildingTintVariant(inst.type, inst.pos)), 0, 0, 0};
 			Graphics3D::SetPSConstantBuffer(6, m_buildingTint);
 			for (const auto& obj : model.objects())
 			{
@@ -2311,7 +2304,15 @@ void WorldRenderer::renderShadowCasters(Vec3 focus, double radius) const
 				.translated(instance.pos.x, instance.pos.y, instance.pos.z);
 			{
 				const Transformer3D worldTransform{ transform };
-				asset->second.model.draw();
+				// 影には色が要らないので、材質を引かずに形だけを描く。遠い棟は遠景用の形で足りる。
+				const auto& bounds = asset->second.model.boundingBox();
+				const double dimension = Max({ bounds.size.x * instance.scale.x, bounds.size.y * instance.scale.y, bounds.size.z * instance.scale.z });
+				const bool distantModel = !asset->second.distantModel.isEmpty()
+					&& m_buildingEye.distanceFromSq(Vec3{ instance.pos }) > Square(BuildingLod::detailDistance(dimension));
+				for (const auto& object : (distantModel ? asset->second.distantModel : asset->second.model).objects())
+				{
+					for (const auto& part : object.parts) { part.mesh.draw(); }
+				}
 			}
 			drawFrontage(asset->second,instance,true);
 		}

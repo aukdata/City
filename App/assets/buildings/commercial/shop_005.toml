@@ -1,8 +1,6 @@
-# Tripo model; metres; front -Z
+# Composed from Tripo models by chore/compose_buildings.py; metres; front -Z
 setback_from_road_m = 1.8
 scale = 1.0
-front_wall_z_m = -4.7000
+front_wall_z_m = -3.4000
 # The mesh already has its own entrance, so no generic door is placed in front of it.
 own_entrance = true
-# Blank signboard: centre x, y, z, width, height. The game writes a shop name on it.
-sign_m = [0.2400, 4.2570, -5.4416, 4.6913, 1.1340]

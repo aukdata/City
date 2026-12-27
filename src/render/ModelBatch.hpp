@@ -9,6 +9,24 @@ struct ModelMeshSource
 	Material material;
 };
 
+/// @brief 模型の画像の登録名。近景用と遠景用は別の相対パスで同じ画像を指すので、絶対パスにそろえて1枚だけ読む。
+inline String modelTextureName(StringView name)
+{
+	return name.isEmpty() ? String{} : FileSystem::FullPath(name);
+}
+
+/// @brief 模型が使う画像を登録し、最初の描画で止まらないよう先に読み込む。
+inline void preloadModelTextures(const Model& model)
+{
+	for (const auto& material : model.materials())
+	{
+		const String name = modelTextureName(material.diffuseTextureName);
+		if (name.isEmpty()) { continue; }
+		if (!TextureAsset::IsRegistered(name)) { TextureAsset::Register(name, name, TextureDesc::MippedSRGB); }
+		(void)TextureAsset{ name }.size();
+	}
+}
+
 /// @brief 三角化・法線付きで出力したLODを、Siv3D Modelと同じ座標系で読む。
 inline Array<ModelMeshSource> loadModelMeshSource(FilePathView path, const Model& model)
 {
@@ -19,7 +37,10 @@ inline Array<ModelMeshSource> loadModelMeshSource(FilePathView path, const Model
 		Material material;
 		for (const auto& candidate : model.materials())
 		{
-			if (candidate.name == parsed.name) { material = candidate; break; }
+			if (candidate.name != parsed.name) { continue; }
+			material = candidate;
+			if (const String shared = modelTextureName(material.diffuseTextureName); TextureAsset::IsRegistered(shared)) { material.diffuseTextureName = shared; }
+			break;
 		}
 		MeshData geometry; geometry.vertices = std::move(parsed.vertices); geometry.indices = std::move(parsed.indices);
 		bool missingNormal = false;
@@ -55,7 +76,11 @@ public:
 			const Material& material = materials[*part.materialID];
 			if (material.diffuseTextureName.isEmpty()) { part.mesh.draw(PhongMaterial{ material, HasDiffuseTexture::No }); continue; }
 			Texture& texture = m_textures[*part.materialID];
-			if (!texture) { texture = TextureAsset{ material.diffuseTextureName }; }
+			if (!texture)
+			{
+				const String shared = modelTextureName(material.diffuseTextureName);
+				texture = TextureAsset{ TextureAsset::IsRegistered(shared) ? shared : material.diffuseTextureName };
+			}
 			part.mesh.draw(texture, PhongMaterial{ material, HasDiffuseTexture::Yes });
 		}
 	}

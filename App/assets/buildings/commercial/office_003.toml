@@ -1,4 +1,4 @@
-# Tripo model; metres; front -Z
+# Composed from Tripo models by chore/compose_buildings.py; metres; front -Z
 setback_from_road_m = 1.8
 scale = 1.0
 front_wall_z_m = -4.1000

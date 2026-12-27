@@ -107,15 +107,22 @@ inline bool isResidentialBuildingType(BuildingType t)
 	    || t == BuildingType::VillageHouse;
 }
 
-/// @brief 住宅タイプ + グローバルセル座標から OBJ インデックス（0..17）を返す
+/// @brief 棟の分け方と組み合わせを位置から決めるハッシュ。
+inline uint32 buildingLayoutHash(int gx, int gz)
+{
+	uint32 hash = static_cast<uint32>(gx) * 2654435761u ^ static_cast<uint32>(gz) * 2246822519u;
+	hash = (hash ^ (hash >> 15)) * 3266489917u;
+	return hash ^ (hash >> 13);
+}
+
+/// @brief 住宅タイプ + グローバルセル座標から OBJ インデックス（0..17）を返す。隣り合う敷地で同じ並びが繰り返さないよう、よく混ざるハッシュで選ぶ。
 inline uint8 residentialModelIndex(BuildingType t, int gx, int gz)
 {
-	const uint32 h = (static_cast<uint32>(gx) * 73856093u)
-	               ^ (static_cast<uint32>(gz) * 19349663u);
+	const uint32 h = buildingLayoutHash(gx, gz) >> 10;
 	static constexpr uint8 kDetachedVariants[] = { 0, 1, 2, 3, 10, 11, 12, 13 };
 	static constexpr uint8 kLowApartmentVariants[] = { 4, 5 };
-	static constexpr uint8 kMidApartmentVariants[] = { 6, 7 };
-	static constexpr uint8 kHighApartmentVariants[] = { 8, 9 };
+	static constexpr uint8 kMidApartmentVariants[] = { 6, 7, 14, 15 };
+	static constexpr uint8 kHighApartmentVariants[] = { 8, 9, 16, 17 };
 	switch (t)
 	{
 	case BuildingType::Detached:      return kDetachedVariants[h % std::size(kDetachedVariants)];
@@ -126,13 +133,6 @@ inline uint8 residentialModelIndex(BuildingType t, int gx, int gz)
 	}
 }
 
-/// @brief 棟の分け方と組み合わせを位置から決めるハッシュ。
-inline uint32 buildingLayoutHash(int gx, int gz)
-{
-	uint32 hash = static_cast<uint32>(gx) * 2654435761u ^ static_cast<uint32>(gz) * 2246822519u;
-	hash = (hash ^ (hash >> 15)) * 3266489917u;
-	return hash ^ (hash >> 13);
-}
 /// @brief 店と事務所の一部を、実際の中心街に多い間口6m前後・奥行12m前後の2棟に分けるか。狭小住宅は常に2戸。
 /// 位置だけで決まるため保存する値は増えない。敷地の大きさと収容人数も変わらない。
 inline bool isPairedBuilding(BuildingType type, int gx, int gz)
@@ -159,7 +159,7 @@ inline uint8 buildingModelVariant(BuildingType t, int gx, int gz)
 		// 001〜 は敷地幅いっぱいのビル、その後ろの同数は間口6mほどの細いビル。
 		const auto& settings = GenerationSettings::get();
 		const uint32 count = t == BuildingType::Shop ? settings.buildings_shopVariants : settings.buildings_officeVariants;
-		return static_cast<uint8>(h % count + (isPairedBuilding(t, gx, gz) ? count : 0u));
+		return static_cast<uint8>((buildingLayoutHash(gx, gz) >> 10) % count + (isPairedBuilding(t, gx, gz) ? count : 0u));
 	}
 	if (t == BuildingType::PublicFacility)
 	{
