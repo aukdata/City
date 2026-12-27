@@ -2,6 +2,7 @@
 #include "../world/World.hpp"
 #include "../road/RoadNetwork.hpp"
 #include "RoadNodeIndex.hpp"
+#include "StreetProfile.hpp"
 #include "../debug/DebugLog.hpp"
 
 /// @brief Generate occasional connected maintenance roads on broad lowland river levees.
@@ -143,6 +144,7 @@ namespace LeveeRoad
 					RoadEdge* edge=network.getEdge(*id);
 					edge->designGrade=true;
 					edge->leveeRoad=true;
+					GeneratedStreet::apply(*edge,GeneratedStreet::describe(GeneratedStreet::Role::Village));
 					edge->edgeState=EdgeState::Open;
 				}
 				if (!success)

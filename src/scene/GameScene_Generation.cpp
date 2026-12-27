@@ -3,6 +3,7 @@
 #include "GameScene.hpp"
 #include "../gen/SettlementDevelopment.hpp"
 #include "../gen/WaterCrossings.hpp"
+#include "../gen/RoadHierarchy.hpp"
 #include "../gen/RoadTerrainFit.hpp"
 #include "../gen/RoadDesignLimits.hpp"
 #include "../gen/RoadVerticalAlignment.hpp"
@@ -114,6 +115,8 @@ void GameScene::generateDistrictRoads()
 		});
 	setLoadingStatus(U"村どうしの遠回りを改善中");
 	VillageConnections::improve(getData().seed, m_districts, m_world, m_network);
+	RoadHierarchy::applyRuralStandards(m_districts, m_world, m_network);
+	RoadHierarchy::connect(m_districts, m_network, true);
 }
 
 void GameScene::postProcessRoads()

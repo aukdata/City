@@ -1,6 +1,7 @@
 ﻿#include "GameScene.hpp"
 #include "../ui/PanelWidget.hpp"
 #include "../road/NodeMarkings.hpp"
+#include "../gen/RoadHierarchy.hpp"
 
 /// @brief Opt-in diagnostics for real keyboard/mouse playtests; never transmits images.
 void GameScene::recordPlaytestFrame()
@@ -516,6 +517,16 @@ void GameScene::processPlaytestCommand()
 		{
 			if (edge.id<0) { continue; }
 			const auto bez=m_network.getBezier(edge.id);if (!bez) { continue; }
+			// N: つながりの検証用。節点・格・種別・国道か・長さ・路面より上に出ている地面の最大の高さ。
+			double buried=0;
+			for (int i=0;i<=8 && !edge.tunnel;++i)
+			{
+				const Vec3 p=bez->positionAt(bez->totalLength*i/8),right=tangentToRight(bez->tangentAt(bez->totalLength*i/8));
+				if (!edge.usesDesignHeight()) { break; }
+				for (const double side : {-.45,0.0,.45}) { const Vec3 q=p+right*(edge.totalWidth()*side);buried=Max(buried,m_world.sampleHeight(static_cast<float>(q.x),static_cast<float>(q.z))-p.y); }
+			}
+			const bool national=edge.routeIds.any([&](int id) { const auto* route=m_network.getRoute(id); return route && route->kind==RoadRouteKind::NationalRoute; });
+			if (const int rank=RoadHierarchy::rank(edge)) { csv.writeln(U"N,{},{},{},{},{},{},{:.0f},{:.2f}"_fmt(edge.id,edge.nodeA,edge.nodeB,rank,static_cast<int>(edge.roadType),static_cast<int>(national),edge.length,buried)); }
 			String line=U"E,{},{},{},{:.1f}"_fmt(static_cast<int>(edge.roadType),static_cast<int>(edge.farmAccess),edge.lanes.size(),edge.totalWidth());
 			const int count=Clamp(static_cast<int>(bez->totalLength/40)+1,1,64);
 			for (int i=0;i<=count;++i) { const Vec3 p=bez->positionAt(bez->totalLength*i/count);line+=U",{:.0f},{:.0f}"_fmt(p.x,p.z); }

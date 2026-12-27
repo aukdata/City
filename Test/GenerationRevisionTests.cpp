@@ -4,6 +4,7 @@
 #include "src/gen/SettlementPlacement.hpp"
 #include "src/gen/SettlementNames.hpp"
 #include "src/gen/VillageConnections.hpp"
+#include "src/gen/RoadHierarchy.hpp"
 #include "src/gen/RoadAlignment.hpp"
 #include "src/ui/StartScreenControls.hpp"
 #include "src/ui/RailInfoPanel.hpp"
@@ -665,6 +666,85 @@ void registerGenerationRevisionTests(TestRunner& runner)
 			}
 		}
 		context.expect(villages > 0, U"耕地が2方向にしかない谷底にも山村を生成");
+	});
+	runner.add(U"RoadHierarchy.WideRoadReachesArterial", [](TestContext& context)
+	{
+		using Role = GeneratedStreet::Role;
+		// 西の幹線から4車線が東へ延び、生活道路だけにつながる。先に別の幹線があれば中央線のある道で結び、なければ細くする。
+		for (const bool arterialAhead : {true, false})
+		{
+			RoadNetwork roads;
+			const auto road = [&](int a, int b, Role role)
+			{
+				const Vec3 from = roads.getNode(a)->position, to = roads.getNode(b)->position;
+				const int id = *roads.addEdge(a, b, from.lerp(to, 1.0 / 3), from.lerp(to, 2.0 / 3));
+				GeneratedStreet::apply(*roads.getEdge(id), GeneratedStreet::describe(role));
+				return id;
+			};
+			const auto node = [&](double x, double z) { return roads.addNode({32000 + x, 30, 32000 + z}); };
+			const int north = node(0, -300), west = node(0, 0), south = node(0, 300);
+			const int middle = node(1000, 0), side = node(1000, 120), east = node(1120, 0), farNorth = node(1120, -300), farSouth = node(1120, 300);
+			// 両側の幹線は行き止まりにせず、輪にして閉じる。
+			const int westRing = node(-300, 0), eastRing = node(1420, 0);
+			road(north, west, Role::Collector); road(west, south, Role::Collector); road(south, westRing, Role::Collector); road(westRing, north, Role::Collector);
+			const int wide = road(west, middle, Role::MainArterial);
+			const int ahead = road(middle, east, Role::Local), branch = road(middle, side, Role::Local);
+			const Role crossing = arterialAhead ? Role::Regional : Role::Local;
+			road(farNorth, east, crossing); road(east, farSouth, crossing); road(farSouth, eastRing, crossing); road(eastRing, farNorth, crossing);
+			const auto report = RoadHierarchy::connect({}, roads, true);
+			context.expect(report.danglingWide == 1, U"細い道だけにつながる4車線の端を見つける");
+			context.expect(RoadHierarchy::rank(*roads.getEdge(branch)) == 1, U"関係のない生活道路は広げない");
+			context.expect(RoadHierarchy::rank(*roads.getEdge(wide)) == (arterialAhead ? 3 : 1), U"先に幹線があるときだけ4車線を残す");
+			context.expect(RoadHierarchy::rank(*roads.getEdge(ahead)) == (arterialAhead ? 2 : 1), U"幹線までの間は中央線のある道で結ぶ");
+		}
+	});
+	runner.add(U"RoadHierarchy.MountainCenterLine", [](TestContext& context)
+	{
+		using Role = GeneratedStreet::Role;
+		for (const bool steep : {true, false})
+		{
+			World world;
+			world.reserveChunks();
+			for (int z = 30; z <= 33; ++z) for (int x = 30; x <= 33; ++x)
+			{
+				Grid<float> heights(65, 65, 30);
+				if (steep) { for (const Point p : step(heights.size())) { heights[p] = 30 + static_cast<float>(((z - 30) * 64 + p.y) * 16 * .35); } }
+				const auto [low, high] = std::minmax_element(heights.begin(), heights.end());
+				const float minimum = *low, maximum = *high;
+				world.installChunkDirect({x, z}, {std::move(heights), minimum, maximum});
+			}
+			RoadNetwork roads;
+			const auto line = [&](double z, Role role)
+			{
+				Array<int> edges; int previous = roads.addNode({31800, 100, z});
+				for (int i = 1; i <= 8; ++i)
+				{
+					const Vec3 from = roads.getNode(previous)->position, to{31800 + i * 200.0, 100, z};
+					const int next = roads.addNode(to);
+					edges << *roads.addEdge(previous, next, from.lerp(to, 1.0 / 3), from.lerp(to, 2.0 / 3));
+					GeneratedStreet::apply(*roads.getEdge(edges.back()), GeneratedStreet::describe(role));
+					previous = next;
+				}
+				return edges;
+			};
+			const auto national = line(32200, Role::Regional), prefectural = line(32800, Role::Regional), village = line(33400, Role::Village);
+			roads.addRoute(RoadRouteKind::NationalRoute, U"国道1号", Array<int>(national), 1);
+			roads.addRoute(RoadRouteKind::PrefectureRoute, U"県道1号", Array<int>(prefectural), 1);
+			(void)RoadHierarchy::applyRuralStandards({}, world, roads);
+			for (size_t i = 0; i < national.size(); ++i)
+			{
+				context.expect(RoadHierarchy::rank(*roads.getEdge(national[i])) == 2, U"国道は山でも中央線を引く");
+				context.expect(RoadHierarchy::rank(*roads.getEdge(prefectural[i])) == (steep ? 1 : 2), U"山間の県道だけ中央線をなくす");
+				const auto& lane = roads.getEdge(village[i])->lanes[0];
+				context.expect(RoadHierarchy::rank(*roads.getEdge(village[i])) == 1 && lane.nominalWidth == (steep ? 2.0f : 2.5f), U"山間の市町村道は車道4m");
+			}
+			// 中央線を引く道は、設置基準の車道幅5.5m以上を満たす。
+			for (const auto& edge : roads.edges())
+			{
+				double width = 0; for (const auto& lane : edge.lanes) { width += lane.nominalWidth; }
+				context.expect(RoadHierarchy::rank(edge) < 2 || width >= 5.5, U"中央線のある道の車道は5.5m以上");
+			}
+		}
 	});
 	runner.add(U"GenerationRevision.FarmDeadEnd", [](TestContext& context)
 	{

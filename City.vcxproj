@@ -254,6 +254,7 @@
     <ClCompile Include="src\gen\UrbanFacilities.cpp" />
     <ClCompile Include="src\gen\SettlementPlacement.cpp" />
     <ClCompile Include="src\gen\VillageConnections.cpp" />
+    <ClCompile Include="src\gen\RoadHierarchy.cpp" />
     <ClCompile Include="src\gen\ExpresswayNetwork.cpp" />
     <ClCompile Include="src\gen\PowerLines.cpp" />
     <ClCompile Include="src\gen\SettlementFringe.cpp" />
@@ -597,6 +598,7 @@
     <ClInclude Include="src\gen\UrbanFacilities.hpp" />
     <ClInclude Include="src\gen\SettlementPlacement.hpp" />
     <ClInclude Include="src\gen\VillageConnections.hpp" />
+    <ClInclude Include="src\gen\RoadHierarchy.hpp" />
     <ClInclude Include="src\gen\ExpresswayNetwork.hpp" />
     <ClInclude Include="src\gen\PowerLines.hpp" />
     <ClInclude Include="src\render\PowerLineGeometry.hpp" />

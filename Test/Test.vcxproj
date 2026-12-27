@@ -236,6 +236,7 @@
     <ClCompile Include="..\src\gen\UrbanFacilities.cpp" />
     <ClCompile Include="..\src\gen\SettlementPlacement.cpp" />
     <ClCompile Include="..\src\gen\VillageConnections.cpp" />
+    <ClCompile Include="..\src\gen\RoadHierarchy.cpp" />
     <ClCompile Include="..\src\gen\ExpresswayNetwork.cpp" />
     <ClCompile Include="..\src\gen\PowerLines.cpp" />
     <ClCompile Include="..\src\gen\SettlementFringe.cpp" />

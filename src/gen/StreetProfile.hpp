@@ -6,7 +6,7 @@
 namespace GeneratedStreet
 {
 	/// @details Street16 は CSL JP Street 16m（車道 8.5m・歩道 3.75m）、MountainClimbing は JP Mountain 12m Climbing（2+1 登坂車線）。
-	enum class Role : uint8 { FarmAccess, Village, Local, OneWay, ResidentialWalkways, Collector, MainArterial, Regional, Mountain, Street16, MountainClimbing };
+	enum class Role : uint8 { FarmAccess, Village, Local, OneWay, ResidentialWalkways, Collector, MainArterial, Regional, Mountain, Street16, MountainClimbing, MountainPrefectural, MountainLane };
 	struct Profile
 	{
 		int lanes=0;
@@ -73,6 +73,14 @@ namespace GeneratedStreet
 			result=describe(Role::Mountain);
 			result.lanes=3; result.laneWidth=config.streetProfiles_mountainClimbing_laneWidth;
 			result.speed=config.streetProfiles_mountainClimbing_speed; result.shoulder=config.streetProfiles_mountainClimbing_shoulder; break;
+		case Role::MountainPrefectural:
+			// 未改良の県道（1〜1.5車線）。車道5.5m未満なので中央線を引かず、外側線だけを引く。
+			result=describe(Role::Regional);
+			result.laneWidth=2.5f; result.speed=40; result.shoulder=.5f; result.center=LineType::None; result.edgeLines=true; break;
+		case Role::MountainLane:
+			// 山間の市町村道。道路構造令の第3種第5級にならい、車道は4m。
+			result=describe(Role::Village);
+			result.laneWidth=2.0f; result.speed=30; result.shoulder=.5f; result.center=LineType::None; result.edgeLines=false; break;
 		}
 		return result;
 	}

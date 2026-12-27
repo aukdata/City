@@ -16,7 +16,7 @@
   "village_edgeLines": 0,
   "village_arterial": 0,
   "local_lanes": 2,
-  "local_laneWidth": 2.75,
+  "local_laneWidth": 2.5,
   "local_speed": 30,
   "local_walkway": 0,
   "local_shoulder": 0.35,

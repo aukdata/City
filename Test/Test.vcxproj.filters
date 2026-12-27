@@ -1263,6 +1263,9 @@
     <ClCompile Include="..\src\gen\VillageConnections.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\gen\RoadHierarchy.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\gen\ExpresswayNetwork.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

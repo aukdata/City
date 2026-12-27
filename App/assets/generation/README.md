@@ -17,7 +17,7 @@
 | development.json | 建物の出現割合、敷地、接道、造成、農地の配置 |
 | buildings.json | 建物の占有幅・高さ・収容人口、モデルの選択範囲 |
 | vegetation.json | 森林密度、標高・傾斜、樹種の分布、樹木の寸法 |
-| streetProfiles.json | 道路種別ごとの車線数・幅・速度、歩道・路肩・標示・電柱間隔 |
+| streetProfiles.json | 道路種別ごとの車線数・幅・速度、歩道・路肩・標示・電柱間隔（山地の県道・市町村道の断面と、道の格のつながりは `src/gen/RoadHierarchy.cpp`） |
 | roads.json | 勾配・半径の制限、地上・掘割・高架・トンネルの費用 |
 | routing.json | 道路経路の探索・評価の間隔と重み |
 | network.json | 地区間道路の探索範囲、接続距離、山道の判定 |

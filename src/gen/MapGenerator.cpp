@@ -1180,7 +1180,10 @@ void MapGenerator::generateMountainRoutes(const World& world, RoadNetwork& netwo
 			for (const int id : gorgePart) { used.insert(id); }
 			// 後の区間との交差で分割され、番号が消えた辺は路線に入れない。
 			edges.remove_if([&](int id) { return !network.getEdge(id); });
-			network.addRoute(RoadRouteKind::NationalRoute, U"", std::move(edges)); ++built;
+			// 峡谷の国道は三桁の番号にする。都市どうしを結ぶ幹線と違い、町から遠い区間は狭くなる。
+			int number = Random(101, 400);
+			while (network.routes().any([&](const RoadRoute& route) { return route.id >= 0 && route.kind == RoadRouteKind::NationalRoute && route.number == number; })) { number = 101 + (number - 100) % 300; }
+			network.addRoute(RoadRouteKind::NationalRoute, U"国道{}号"_fmt(number), std::move(edges), number); ++built;
 		}
 		else
 		{

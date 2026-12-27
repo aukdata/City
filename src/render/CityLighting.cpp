@@ -28,7 +28,8 @@ bool CityLighting::initialize(FilePathView shaderPath, bool shadowsEnabled)
 		m_forwardShader = PixelShader{};
 		return false;
 	}
-	constexpr int kShadowResolution = 2048;
+	// 影の範囲は段階的に選ぶので、必要な広さより最大で約1.27倍広くなる。その分だけ細かくして、影の輪郭の粗さを保つ。
+	constexpr int kShadowResolution = 2560;
 	// Valid tiny bindings keep all material shaders usable without allocating full depth maps.
 	const int shadowResolution = m_shadowsEnabled ? kShadowResolution : 1;
 	m_shadowMap = RenderTexture{ Size{ shadowResolution, shadowResolution }, TextureFormat::R32_Float, HasDepth::Yes };

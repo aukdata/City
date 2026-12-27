@@ -4,6 +4,7 @@
 #include "GameScene.hpp"
 #include "../gen/DistrictRoads.hpp"
 #include "../render/VegetationProfile.hpp"
+#include "../gen/RoadHierarchy.hpp"
 #include "../gen/RoadTerrainFit.hpp"
 #include "../asset/AssetRegistrar.hpp"
 #include "../ui/LoadingRecovery.hpp"
@@ -74,6 +75,23 @@ void GameScene::initNewGame()
 		if (options.enabled(Element::Expressway))
 		{
 			generateExpressways();
+			// インターの取付道路の先が細い生活道路なら、次の幹線まで広げる。線路はまだないので広げても重ならない。
+			auto widened = RoadHierarchy::connect(m_districts, m_network, true).changed;
+			if (!widened.empty())
+			{
+				// 盛土が届く範囲の道もまとめて整地し、広げた道の地面が隣の道にかぶらないようにする。
+				constexpr double kReach = 100;
+				HashSet<Point> cells;
+				const auto cellOf = [&](const RoadEdge& edge) { const Vec3 p = m_network.getNode(edge.nodeA)->position.lerp(m_network.getNode(edge.nodeB)->position, .5); return Point{static_cast<int>(p.x / kReach), static_cast<int>(p.z / kReach)}; };
+				for (const int id : widened) { cells.insert(cellOf(*m_network.getEdge(id))); }
+				for (const auto& edge : m_network.edges())
+				{
+					if (edge.id < 0) { continue; }
+					const Point center = cellOf(edge);
+					for (const Point offset : step(Point{-1, -1}, Size{3, 3})) { if (cells.contains(center + offset)) { widened.insert(edge.id); break; } }
+				}
+				RoadTerrainFit::apply(m_network, m_world, widened);
+			}
 		}
 		stage(U"expressway");
 		if (options.enabled(Element::Railway))

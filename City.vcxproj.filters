@@ -1698,6 +1698,9 @@
     <ClCompile Include="src\gen\VillageConnections.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\gen\RoadHierarchy.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\gen\ExpresswayNetwork.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1723,6 +1726,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\gen\VillageConnections.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gen\RoadHierarchy.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\gen\ExpresswayNetwork.hpp">
