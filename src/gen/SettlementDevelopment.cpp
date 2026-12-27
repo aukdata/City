@@ -777,6 +777,8 @@ namespace
 
 				const Vec2 ncenter = cellCenterXZ(ncc, nx, nz) + Vec2{ nb.offsetX, nb.offsetZ };
 				const float nHalf = buildingFootprintXZ(nb.type) * 0.5f + clearancePadding;
+				// 外接円が離れていれば重ならない。大半の相手はここで除ける。
+				if (ncenter.distanceFromSq(Vec2{ wx, wz }) > Math::Square((halfBuilding + clearancePadding + nHalf) * 1.4143)) { continue; }
 				if (ParcelGeometry::overlaps(ParcelGeometry::footprint(Vec2{ wx, wz }, halfBuilding + clearancePadding, angle),
 					ParcelGeometry::footprint(ncenter, nHalf, nb.angle)))
 				{
@@ -971,7 +973,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 	int rejectedSlope = 0;
 	int rejectedDensity = 0, rejectedClearance = 0, rejectedNeighbor = 0, candidateSlots = 0;
 	ParcelRoadIndex roadIndex{ m_network,true };
-	roadIndex.addRailway(m_trainNetwork);
+	roadIndex.addRailway(m_trainNetwork,&m_world);
 	auto isBuildableFootprint = [&](const Building& building, Vec2 center, float maximumRelief=GenerationSettings::get().development_maximumBuildingRelief)
 	{
 		const auto footprint = ParcelGeometry::footprint(center, buildingFootprintXZ(building.type) * 0.5 + GenerationSettings::get().development_footprintMargin, building.angle);
@@ -1856,6 +1858,88 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 		}
 	}
 	DBG_LOG(U"[BlockCoverage] blocks={} emptyBefore={} infill={} greenIslands={} emptyAfter={}"_fmt(blockCount,emptyBefore,blockInfill,greenTrafficIslands,emptyAfter));
+	int downtownInfill = 0, downtownParking = 0;
+	const Stopwatch downtownTimer{ StartImmediately::Yes };
+	{
+		// 16mセルの代表点だけでは、斜めの街路に面した間口が空き地のまま残る。中心街は街路に沿って細かく探し、建物か時間貸し駐車場で埋める。
+		constexpr double kMinimumIntensity = .35;
+		constexpr float kArcStep = 2.0f;
+		constexpr double kSetback = 1.3;
+		constexpr double kCornerSetback = 3.2;
+		constexpr uint32 kParkingPercent = 16;
+		for (const auto& block : blocks)
+		{
+			const MapGenerator::Settlement* town = nullptr;
+			for (const auto& candidate : m_districts)
+			{
+				if (!candidate.plan.ready || candidate.plan.scale != 0) { continue; }
+				const Vec2 local = planLocal(candidate, block.center);
+				if (Abs(local.x) <= candidate.plan.halfExtent.x && Abs(local.y) <= candidate.plan.halfExtent.y) { town = &candidate; break; }
+			}
+			if (!town || UrbanMorphology::downtownIntensity(town->plan, planLocal(*town, block.center)) < kMinimumIntensity) { continue; }
+			for (const int edgeId : block.edges)
+			{
+				const auto* edge = m_network.getEdge(edgeId); const auto curve = m_network.getBezier(edgeId);
+				if (!edge || !curve || !edge->isRoadbedBuilt() || edge->useElevation || edge->tunnel || edge->roadType == RoadType::Expressway) { continue; }
+				const Vec2 span = StreetBlocks::frontageSpan(m_network, edgeId);
+				// 交差点の際まで間口として使う。角地の建物は、隅切りの歩道にかからないよう両方の道から離す。
+				for (float arc = kArcStep; arc < curve->totalLength; arc += kArcStep)
+				{
+					const bool corner = arc < span.x || arc >= span.y;
+					const Vec3 point = curve->positionAt(arc), right = tangentToRight(curve->tangentAt(arc));
+					const auto range = RoadGeometry::structuralRangeAt(*edge, arc / curve->totalLength); if (!range.valid) { continue; }
+					for (const int side : { -1, 1 })
+					{
+						const Vec2 direction{ right.x * side, right.z * side };
+						const double outer = side < 0 ? -range.left : range.right;
+						const uint32 hash = settlementCellHash(m_seed ^ 0x51D7A3C9ULL, edgeId, static_cast<int>(arc / kArcStep), side);
+						Building building = InitialBuilding::spawn(ZoneType::Commercial, town->kind, 0, hash);
+						InitialBuilding::applySettlementContext(building, *town, Vec2{ point.x, point.z } + direction * (outer + 8), hash);
+						if (building.type == BuildingType::None || building.type == BuildingType::Farmland) { continue; }
+						if ((hash >> 11) % 100u < kParkingPercent) { building.type = BuildingType::Parking; }
+						// 間口が足りない区画には、一回り小さい建物を順に試す。
+						const bool housing = UrbanMorphology::sample(town->plan, planLocal(*town, Vec2{ point.x, point.z })).district == UrbanMorphology::District::Housing;
+						for (const BuildingType type : { building.type, BuildingType::Shop, BuildingType::UrbanHousePair })
+						{
+							// 駅前や商店街の間口には、戸建てを建てない。
+							if (!housing && (type == BuildingType::UrbanHousePair || type == BuildingType::Detached)) { continue; }
+							building.type = type;
+							const float half = buildingFootprintXZ(type) * .5f;
+							const Vec2 position = Vec2{ point.x, point.z } + direction * (outer + half + (corner ? kCornerSetback : kSetback));
+							if (!block.contains(position)) { continue; }
+							// 1マスに1棟しか記録できないので、真下のマスが埋まっていれば隣の空いたマスに記録し、建物は間口どおりに詰めて建てる。
+							Point coord; int col = -1, row = -1; Chunk* chunk = nullptr; double nearest = Math::Inf;
+							for (const Point offset : step(Point{ -1, -1 }, Size{ 3, 3 }))
+							{
+								constexpr double kCell = static_cast<double>(CHUNK_SIZE) / ZONE_CELLS;
+								Point cellCoord; int cellCol, cellRow;
+								worldToZoneCell(static_cast<float>(position.x + offset.x * kCell), static_cast<float>(position.y + offset.y * kCell), cellCoord, cellCol, cellRow);
+								Chunk* candidate = m_world.getChunk(cellCoord);
+								if (!candidate || candidate->buildingGrid[{ cellCol, cellRow }].type != BuildingType::None) { continue; }
+								const ZoneType zone = candidate->zoneMap[{ cellCol, cellRow }];
+								if (zone != ZoneType::Commercial && zone != ZoneType::Residential && zone != ZoneType::LowResidential) { continue; }
+								const double distance = cellCenterXZ(cellCoord, cellCol, cellRow).distanceFromSq(position);
+								if (distance < nearest) { nearest = distance; coord = cellCoord; col = cellCol; row = cellRow; chunk = candidate; }
+							}
+							if (!chunk) { continue; }
+							const Vec2 cell = cellCenterXZ(coord, col, row);
+							building.angle = static_cast<float>(std::atan2(-direction.x, direction.y)); building.edgeId = edgeId; building.edgeT = curve->tFromArcLength(arc);
+							building.offsetX = static_cast<float>(position.x - cell.x); building.offsetZ = static_cast<float>(position.y - cell.y);
+							if (overlapsExistingBuilding(m_world, coord, col, row, position.x, position.y, half, building.angle)) { continue; }
+							if (!isBuildableFootprint(building, position)
+								|| (corner && roadIndex.overlaps(ParcelGeometry::footprint(position, half + kCornerSetback - .2, building.angle)))) { continue; }
+							if (!hasRoadClearance(m_network, edgeId, position, half, GenerationSettings::get().development_minimumRoadSetback)) { continue; }
+							chunk->buildingGrid[{ col, row }] = building;
+							if (type == BuildingType::Shop || type == BuildingType::Office || type == BuildingType::Parking) { chunk->zoneMap[{ col, row }] = ZoneType::Commercial; }
+							chunk->markMeshDirty(); ++downtownInfill; downtownParking += type == BuildingType::Parking;
+							break;
+						}
+					}
+				}
+			}
+		}
+	}
+	DebugLog::print(U"[DowntownInfill] placed={} parking={} elapsedMs={:.0f}"_fmt(downtownInfill, downtownParking, downtownTimer.msF()));
 	int fieldCells = 0;
 	for (int chunkY = 0; chunkY < WORLD_CHUNKS; ++chunkY)
 	{
@@ -1907,7 +1991,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 	{
 		// 農道と畦道は建物の後に敷く。経路の探索は粗い標本で建物を避けるため、まれに敷地の角を通る。その建物は取り除く。
 		ParcelRoadIndex builtRoads{m_network,true};
-		builtRoads.addRailway(m_trainNetwork);
+		builtRoads.addRailway(m_trainNetwork,&m_world);
 		int removed=0;
 		for (int z=0;z<WORLD_CHUNKS;++z) { for (int x=0;x<WORLD_CHUNKS;++x)
 		{
@@ -2500,7 +2584,7 @@ void SettlementDevelopment::generateLandPatches(bool preserveExisting)
 SettlementDevelopment::Validation SettlementDevelopment::validateGeneratedCityConstraints() const
 {
 	ParcelRoadIndex roadIndex{ m_network,true };
-	roadIndex.addRailway(m_trainNetwork);
+	roadIndex.addRailway(m_trainNetwork,&m_world);
 	HashSet<int64> generatedParcelKeys;
 	HashTable<int, int> parcelFailures;
 	// 検査は読み取りだけなので、チャンクの行ごとに並列に行い、件数だけを合わせる。

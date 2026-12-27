@@ -155,7 +155,10 @@ GameScene::SkyParams GameScene::calcSkyParams() const
 	const float hour = m_clock.hour;
 	p.timeAngle  = (hour - 6.0f) * static_cast<float>(Math::Pi / 12.0);
 	p.sinTime    = static_cast<float>(Math::Sin(p.timeAngle));
-	p.dayFactor  = Clamp(p.sinTime, 0.0f, 1.0f);
+	// 日の出から1時間あまりで昼の明るさになる。太陽の高さに比例させると、朝8時でも夕方の暗さに見える。
+	constexpr float kFullDaylight = 0.3f;
+	const float rise = Clamp(p.sinTime / kFullDaylight, 0.0f, 1.0f);
+	p.dayFactor  = rise * rise * (3.0f - 2.0f * rise);
 	p.dawnFactor = Clamp(1.0f - Abs(p.sinTime) * 2.5f, 0.0f, 1.0f);
 	p.exposure   = 0.15 + 0.85 * p.dayFactor + 0.30 * p.dawnFactor;
 	return p;
@@ -264,8 +267,11 @@ void GameScene::renderWorld()
 
 		Graphics3D::SetSunDirection(sunDir);
 		// 曇天は直射を弱めて天空光を強める（影が淡く、色の差が小さい）。
-		Graphics3D::SetGlobalAmbientColor(ColorF{ 0.08 + (0.24 + 0.16 * m_overcast) * sky.dayFactor + 0.08 * sky.dawnFactor });
-		Graphics3D::SetSunColor(ColorF{ 0.12 + 0.78 * (1.0 - 0.6 * m_overcast) * sky.dayFactor });
+		// 低い太陽ほど水平な面に届く光が減る。カメラが露出を合わせるように、その分だけ天空光と直射を少し強める。
+		const double lowSun = (1.0 - Clamp(static_cast<double>(sky.sinTime), 0.0, 1.0)) * sky.dayFactor;
+		Graphics3D::SetGlobalAmbientColor(ColorF{ 0.08 + (0.32 + 0.12 * lowSun + 0.16 * m_overcast) * sky.dayFactor + 0.08 * sky.dawnFactor });
+		const double sunlight = 0.12 + (0.88 + 0.25 * lowSun) * (1.0 - 0.6 * m_overcast) * sky.dayFactor;
+		Graphics3D::SetSunColor(ColorF{ 1.0, 1.0 - 0.06 * lowSun, 1.0 - 0.16 * lowSun } * sunlight);
 
 		const ColorF dayZenith  { 0.28, 0.52, 0.88 };
 		const ColorF dawnZenith { 0.22, 0.18, 0.38 };

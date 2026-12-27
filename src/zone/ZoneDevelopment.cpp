@@ -288,7 +288,7 @@ ZoneDevelopmentResult ZoneManager::updateDevelopment(World& world, const RoadNet
 	if (railway && (!m_railwayCorridor || m_railwayEdgeCount!=railway->edges().size()))
 	{
 		m_railwayCorridor.emplace(RoadNetwork{});
-		m_railwayCorridor->addRailway(*railway);
+		m_railwayCorridor->addRailway(*railway,&world);
 		m_railwayEdgeCount=railway->edges().size();
 	}
 	m_developmentTime+=simulationSeconds;

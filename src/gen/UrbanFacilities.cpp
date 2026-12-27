@@ -76,7 +76,7 @@ namespace UrbanFacilities
 		Result result;
 		const auto& settings = GenerationSettings::get();
 		ParcelRoadIndex roadSpace{roads, true};
-		roadSpace.addRailway(trains);
+		roadSpace.addRailway(trains,&world);
 		Array<Site> occupied;
 		// 中心セルが遠い大規模敷地も、物理的な外周で除外する。
 		for (int z = 0; z < WORLD_CHUNKS; ++z)
@@ -349,7 +349,7 @@ namespace UrbanFacilities
 			const int stops = a.distanceFrom(b) >= settings.landmarks_subwayMinimumLength * 2 ? 3 : 2;
 			Array<Vec3> points, entrances;
 			ParcelRoadIndex streetSpace{trains.infrastructure(), true};
-			streetSpace.addRailway(trains);
+			streetSpace.addRailway(trains,&world);
 			for (int i = 0; i < stops; ++i)
 			{
 				const Vec2 center = a.lerp(b, static_cast<double>(i) / (stops - 1));

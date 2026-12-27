@@ -2345,7 +2345,7 @@ namespace DistrictRoads
 		for (int pass = 0; pass < kPasses; ++pass)
 		{
 			const Stopwatch passTimer{StartImmediately::Yes};
-			ParcelRoadIndex occupied{network, true}; occupied.addRailway(railway);
+			ParcelRoadIndex occupied{network, true}; occupied.addRailway(railway,&world);
 			struct Lane { Vec2 from, to; };
 			Array<Lane> lanes;
 			const auto blocks = StreetBlocks::collect(network);

@@ -115,7 +115,7 @@ bool TrainNetwork::restoreState(const JSON& state)
 				if (node->type != TrackNodeType::Station || node->stationKind == StationKind::Underground
 					|| !finite(forecourt.origin) || !finite(forecourt.streetAccess)
 					|| !std::isfinite(forecourt.size.x) || !std::isfinite(forecourt.size.y)
-					|| !InRange(forecourt.size.x,10.0,50.0) || !InRange(forecourt.size.y,10.0,50.0)) { return false; }
+					|| !InRange(forecourt.size.x,10.0,80.0) || !InRange(forecourt.size.y,10.0,80.0)) { return false; }
 				node->forecourt = forecourt;
 			}
 		}

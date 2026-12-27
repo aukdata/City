@@ -14,8 +14,8 @@ namespace UrbanEmptyFaceDiagnostics
 		Array<JSON> faces;
 		if (validation.unfilledBlocks.isArray()) { for (const auto& face : validation.unfilledBlocks.arrayView()) { faces << face; } }
 		if (validation.landscapedPockets.isArray()) { for (const auto& face : validation.landscapedPockets.arrayView()) { faces << face; } }
-		ParcelRoadIndex index{roads,true}; if (trains) { index.addRailway(*trains); }
-		const ParcelRoadIndex roadOnly{roads,true,false}; RoadNetwork emptyNetwork; ParcelRoadIndex railOnly{emptyNetwork}; if (trains) { railOnly.addRailway(*trains); } const Font font{16};
+		ParcelRoadIndex index{roads,true}; if (trains) { index.addRailway(*trains,&world); }
+		const ParcelRoadIndex roadOnly{roads,true,false}; RoadNetwork emptyNetwork; ParcelRoadIndex railOnly{emptyNetwork}; if (trains) { railOnly.addRailway(*trains,&world); } const Font font{16};
 		for (size_t faceIndex=0;faceIndex<faces.size();++faceIndex)
 		{
 			const auto& source=faces[faceIndex]; StreetBlocks::Block face;

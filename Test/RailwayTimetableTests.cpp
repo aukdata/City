@@ -182,6 +182,68 @@ void registerRailwayTimetableTests(TestRunner& runner)
 		const Vec3 shed = yard->point(4,0,70);
 		context.expect(sites.overlaps(ParcelGeometry::footprint({shed.x,shed.z},3,0)),U"The full depot site is reserved against procedural houses and new zoning");
 	});
+	runner.add(U"Railway.PlazaReservation", [](TestContext& context)
+	{
+		World world; world.reserveChunks(); world.setGenerationParams(42,WORLD_SIZE,WORLD_SIZE);
+		world.installChunkDirect({0,0},{Grid<float>(65,65,10),10,10});
+		const auto countEdges = [](const RoadNetwork& roads) { int count = 0; for (const auto& edge : roads.edges()) { count += edge.id >= 0; } return count; };
+		for (const int lanes : {2,4})
+		{
+			auto network = sampleNetwork(); network.getNode(0)->stationKind = StationKind::Terminal;
+			const auto frame = *RailwaySite::stationFrame(network,0);
+			// 駅の出口側を囲む環状の道と、広場の予定地を横切る道。
+			RoadNetwork roads;
+			const auto node = [&](double x,double z) { Vec3 p = frame.point(x,0,z); p.y = 10; return roads.addNode(p); };
+			const auto street = [&](int from,int to,int count)
+			{
+				const Vec3 a = roads.getNode(from)->position, b = roads.getNode(to)->position;
+				const int id = *roads.addEdge(from,to,a.lerp(b,1.0/3),a.lerp(b,2.0/3),RoadType::LocalRoad,count);
+				roads.getEdge(id)->edgeState = EdgeState::Existing; return id;
+			};
+			const int a = node(-20,-20), b = node(-20,150), c = node(-85,150), d = node(-85,-20), west = node(-36,-20), east = node(-36,150);
+			for (const auto& [from,to] : {std::pair{a,b},{b,east},{east,c},{c,d},{d,west},{west,a}}) { street(from,to,2); }
+			const int crossing = street(west,east,lanes);
+			const int before = countEdges(roads);
+			const int reserved = RailwaySite::reserveForecourts(network,world,roads);
+			const int after = countEdges(roads);
+			if (lanes == 4)
+			{
+				context.expect(reserved == 0 && after == before,U"A four-lane street is never cut for a plaza");
+				continue;
+			}
+			context.expect(reserved == 1 && !roads.getEdge(crossing) && after < before,U"The street across the plaza is removed");
+			HashSet<int> reached{c}; Array<int> pending{c};
+			while (!pending.isEmpty())
+			{
+				const int current = pending.back(); pending.pop_back();
+				for (const auto& attachment : roads.getNode(current)->attachments)
+				{
+					const auto* edge = roads.getEdge(attachment.edgeId); const int next = edge->nodeA == current ? edge->nodeB : edge->nodeA;
+					if (reached.insert(next).second) { pending << next; }
+				}
+			}
+			for (const auto& remaining : roads.nodes()) { context.expect(remaining.id < 0 || reached.contains(remaining.id),U"The remaining streets stay connected"); }
+			RailwaySite::prepareForecourts(network,world,roads);
+			const auto& forecourt = network.getNode(0)->forecourt;
+			context.expect(forecourt && RailwaySite::hasTransitCircle(*forecourt),U"The main station gets a plaza with a bus and taxi circle");
+			if (forecourt) { context.expect(!ParcelRoadIndex{roads,false,false}.overlaps(RailwaySite::forecourtFootprint(frame,*forecourt)),U"No street remains under the plaza"); }
+		}
+	});
+	runner.add(U"Railway.BuildingsAboveDeepTunnel", [](TestContext& context)
+	{
+		World world; world.reserveChunks(); world.setGenerationParams(42,WORLD_SIZE,WORLD_SIZE);
+		world.installChunkDirect({0,0},{Grid<float>(65,65,50),50,50});
+		for (const double depth : {40.0,3.0})
+		{
+			TrainNetwork network; const Vec3 a{100,50-depth,200}, b{300,50-depth,200};
+			network.addEdge(network.addNode(a),network.addNode(b),a.lerp(b,1.0/3),a.lerp(b,2.0/3));
+			const auto home = ParcelGeometry::footprint({200,200},5,0);
+			ParcelRoadIndex anywhere{RoadNetwork{}}; anywhere.addRailway(network);
+			ParcelRoadIndex surface{RoadNetwork{}}; surface.addRailway(network,&world);
+			context.expect(anywhere.overlaps(home),U"The track reserves its corridor when the ground is unknown");
+			context.expect(surface.overlaps(home) == (depth < 10),U"Only a track with thin cover keeps the land above it empty");
+		}
+	});
 	runner.add(U"Railway.ForecourtGroundAccessAndStorage", [](TestContext& context)
 	{
 		World world; world.reserveChunks(); world.setGenerationParams(42,WORLD_SIZE,WORLD_SIZE);
@@ -209,7 +271,7 @@ void registerRailwayTimetableTests(TestRunner& runner)
 			context.expect(!geometry.parts[material].indices.isEmpty(),U"The station has a tiled forecourt, a vehicle band and planted waiting space");
 			for (const auto& vertex : geometry.parts[material].vertices)
 			{
-				context.expect(std::isfinite(vertex.pos.y) && vertex.pos.y >= 9.9 && vertex.pos.y <= 10.8,U"Forecourt surfaces are supported on the ground");
+				context.expect(std::isfinite(vertex.pos.y) && vertex.pos.y >= 9.9 && vertex.pos.y <= (material == RailFacilities::Greenery ? 17.0 : 10.8),U"Forecourt surfaces are supported on the ground");
 			}
 		}
 		int upperFaces = 0;

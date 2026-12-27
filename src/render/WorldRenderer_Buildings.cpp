@@ -933,14 +933,32 @@ namespace
 			}
 			const int kMinimumNeighbors=commercial ? 1 : 3;
 			if (!angle || neighbors<kMinimumNeighbors) { continue; }
-			const Vec2 center=chunkOrigin+Vec2{(col+.5)*16,(row+.5)*16};
 			const Vec2 along{Cos(*angle),Sin(*angle)},across{-along.y,along.x};
 			const double length=kLotHalf*(garden ? 1.0 : 1.15),width=kLotHalf*(garden ? .72 : 1.0);
-			Array<Vec2> outline{center-along*length-across*width,center+along*length-across*width,center+along*length+across*width,center-along*length+across*width};
-			if (!clearOfPatches({outline[0],outline[1],outline[2],outline[3],center})) { continue; }
-			bool clearOfRoads=true;
-			for (const auto& road:roadMasks) { if (clearOfRoads && Circle{center,kLotHalf*.6}.intersects(road.shape)) { clearOfRoads=false; } }
-			if (!clearOfRoads) { continue; }
+			// 商業地は、マスの中心に置けなければ少しずらして、建物に囲まれた空き地を使い切る。
+			constexpr double kShift=4.5;
+			constexpr std::array<Vec2,9> kShifts{Vec2{0,0},Vec2{-1,0},Vec2{1,0},Vec2{0,-1},Vec2{0,1},Vec2{-1,-1},Vec2{1,-1},Vec2{-1,1},Vec2{1,1}};
+			Vec2 center{0,0};Array<Vec2> outline;
+			for (size_t attempt=0;attempt<(commercial ? kShifts.size() : 1) && outline.isEmpty();++attempt)
+			{
+				center=chunkOrigin+Vec2{(col+.5)*16,(row+.5)*16}+(along*kShifts[attempt].x+across*kShifts[attempt].y)*kShift;
+				Array<Vec2> candidate{center-along*length-across*width,center+along*length-across*width,center+along*length+across*width,center-along*length+across*width};
+				if (!clearOfPatches({candidate[0],candidate[1],candidate[2],candidate[3],center})) { continue; }
+				const double roadClearance=kLotHalf*(attempt==0 ? .6 : 1.0);
+				if (roadMasks.any([&](const auto& road) { return Circle{center,roadClearance}.intersects(road.shape); })) { continue; }
+				outline=std::move(candidate);
+			}
+			if (outline.isEmpty()) { continue; }
+			if (commercial)
+			{
+				// 隣のマスからずらした駐車場と重ねない。
+				for (double x=-length;x<=length;x+=2) for (double z=-width;z<=width;z+=2)
+				{
+					const Vec2 local=(center+along*x+across*z-chunkOrigin)/4;
+					const Point cell{static_cast<int>(Floor(local.x)),static_cast<int>(Floor(local.y))};
+					if (InRange(cell.x,0,kPatchCells-1) && InRange(cell.y,0,kPatchCells-1)) { (*covered)[cell]=true; }
+				}
+			}
 			LandPatch lot;lot.polygon=std::move(outline);lot.materialVariant=hash;lot.elevationOffset=.03f;
 			if (garden)
 			{
@@ -948,15 +966,31 @@ namespace
 				appendLandPatchSurface(groups[landPatchMaterialKey(lot.type,lot.materialVariant)],world,lot,roadMasks);
 				continue;
 			}
-			lot.type=LandPatchType::ParcelGravel;
+			lot.type=commercial ? LandPatchType::ParcelAsphalt : LandPatchType::ParcelGravel;
 			appendLandPatchSurface(groups[landPatchMaterialKey(lot.type,lot.materialVariant)],world,lot,roadMasks);
+			const auto place=[&](int material,Vec2 position,float lift,float sizeX,float sizeY,float sizeZ)
+			{
+				appendRotatedBox(groups[material],static_cast<float>(position.x),
+					world.sampleHeight(static_cast<float>(position.x),static_cast<float>(position.y))+lift,static_cast<float>(position.y),sizeX,sizeY,sizeZ,*angle);
+			};
+			// 時間貸し駐車場は、白い区画線と車止めで枠を分ける。
+			for (int line=0;commercial && line<=4;++line)
+			{
+				for (const double side:{-1.0,1.0}) { place(102,center+along*((line-2)*2.6)+across*(side*3.5),.045f,.10f,.012f,4.6f); }
+			}
+			if (commercial)
+			{
+				// 奥の境は生け垣、片側はブロック塀で囲う。
+				place(106,center+across*(width-.3),.40f,static_cast<float>(length*2-.6),.80f,.55f);
+				place(123,center+along*((hash&1u) ? length-.1 : .1-length),.45f,.12f,.90f,static_cast<float>(width*2-1.2));
+			}
 			// 月極駐車場には数台が停まっている。
 			const int cars=static_cast<int>((hash>>8)%(commercial ? 5u : 4u));
 			for (int car=0;car<cars;++car)
 			{
 				const Vec2 position=center+along*((car-1.5)*2.6)+across*(((hash>>(12+car))&1u) ? 2.6 : -2.6);
-				const float y=world.sampleHeight(static_cast<float>(position.x),static_cast<float>(position.y));
-				appendRotatedBox(groups[(hash>>(16+car))%3u==0 ? 108 : 107],static_cast<float>(position.x),y+.75f,static_cast<float>(position.y),1.7f,1.4f,4.3f,*angle);
+				place((hash>>(16+car))%3u==0 ? 108 : 107,position,.62f,1.7f,.75f,4.3f);
+				place(109,position,1.20f,1.5f,.48f,2.3f);
 			}
 		}
 	}
@@ -1143,6 +1177,32 @@ namespace
 					appendParkTree(groups, position, world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y)),
 						patch.materialVariant + 7 + index, 0.9 + ((patch.materialVariant >> (index + 23)) & 3u) * 0.12);
 				}
+			}
+		}
+		else if (patch.type == LandPatchType::ParcelAsphalt && (building.type == BuildingType::LowApartment || building.type == BuildingType::MidApartment || building.type == BuildingType::HighApartment))
+		{
+			// 集合住宅の敷地は、隣地との境をブロック塀かフェンスで、玄関の両脇を低い植え込みで区切る。
+			appendBoundary(123, 0.90f, 0.12f);
+			for (const double side : { -1.0, 1.0 })
+			{
+				const Vec2 position = center - inward * (half + .55) + along * (side * half * .62);
+				if (!groups.surfaces || !clearOfRoad(position, .5)) { continue; }
+				appendRotatedBox(groups[106], static_cast<float>(position.x),
+					world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y)) + .35f,
+					static_cast<float>(position.y), static_cast<float>(half * .62), .70f, .60f, building.angle);
+			}
+		}
+		else if (groups.surfaces && building.type == BuildingType::Office)
+		{
+			// 事務所ビルの足元は、入口を空けて両脇に縁石付きの植え込みを置く。
+			for (const double side : { -1.0, 1.0 })
+			{
+				const Vec2 position = center - inward * (half + .55) + along * (side * half * .66);
+				if (!clearOfRoad(position, .5)) { continue; }
+				const float ground = world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y));
+				const float length = static_cast<float>(half * .52);
+				appendRotatedBox(groups[102], static_cast<float>(position.x), ground + .15f, static_cast<float>(position.y), length, .30f, .80f, building.angle);
+				appendRotatedBox(groups[106], static_cast<float>(position.x), ground + .50f, static_cast<float>(position.y), length - .2f, .45f, .60f, building.angle);
 			}
 		}
 		else if (groups.surfaces && (building.type == BuildingType::Parking || building.type == BuildingType::Factory

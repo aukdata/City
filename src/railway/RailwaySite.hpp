@@ -22,8 +22,16 @@ namespace RailwaySite
 	Optional<Frame> depotFrame(const TrainNetwork& network, const RailDepot& depot);
 	ParcelGeometry::Quad rectangle(const Frame& frame, double left, double right, double start, double end);
 	Array<ParcelGeometry::Quad> footprints(const TrainNetwork& network);
+	/// @brief 主要駅の駅前広場になる場所から、通り抜けに要らない細い街路を先に取り除く。
+	/// @return 広場の場所を空けた駅の数
+	int reserveForecourts(const TrainNetwork& network,const World& world,RoadNetwork& roads);
 	/// @brief 建物配置前に、駅舎の階段下へ接道する地表の広場を確保する。
 	void prepareForecourts(TrainNetwork& network,const World& world,const RoadNetwork& roads);
+	/// @brief バス・タクシーの回転広場の幅と、街路から入る車道の幅 [m]。
+	inline constexpr double kTransitCircleWidth = 27;
+	inline constexpr double kTransitApproachWidth = 7;
+	/// @brief 車の回転広場と歩行者の広場を並べて置ける駅前広場か。
+	inline bool hasTransitCircle(const StationForecourt& site) { return site.size.x >= 44 && site.size.y >= 36; }
 	/// @brief 駅前広場の舗装・保護範囲。入口の位置はサイズ変更で動かさない。
 	ParcelGeometry::Quad forecourtFootprint(const Frame& station,const StationForecourt& forecourt);
 	/// @brief 地上・高架線路と施設の除草範囲。深いトンネル上の森林は残す。

@@ -5,6 +5,8 @@
 #include "../road/RoadGeometry.hpp"
 #include "../railway/TrainNetwork.hpp"
 #include "../railway/RailwaySite.hpp"
+#include "../road/RoadEnvironment.hpp"
+#include "../world/World.hpp"
 #include "../sim/ParallelJobs.hpp"
 
 /// @brief Canonical road-clearance quads shared by placement and developability diagnostics.
@@ -60,7 +62,8 @@ public:
 		for (const auto& batch : batches) { for (const auto& [key,quad] : batch) { m_buckets[key] << quad; } }
 	}
 
-	void addRailway(const TrainNetwork& network)
+	/// @param world 指定時は、十分な土かぶりのある地下の線路を除く。地下鉄の上には建物が建つ。
+	void addRailway(const TrainNetwork& network,const World* world=nullptr)
 	{
 		for (const auto& site : RailwaySite::footprints(network))
 		{
@@ -70,19 +73,21 @@ public:
 		{
 			const auto curve=network.getBezier(edge.id);
 			if (!curve) { continue; }
-			Vec2 previousLeft{0, 0}, previousRight{0, 0};
+			Vec2 previousLeft{0, 0}, previousRight{0, 0}; bool previousBuried=false;
 			const int count=Max(1,static_cast<int>(std::ceil(curve->totalLength/8)));
 			for (int i=0;i<=count;++i)
 			{
 				const float arc=curve->totalLength*i/count;
 				const Vec3 point=curve->positionAt(arc),right=tangentToRight(curve->tangentAt(arc));
 				const Vec2 left{point.x-right.x*5,point.z-right.z*5},other{point.x+right.x*5,point.z+right.z*5};
-				if (i>0)
+				constexpr double kFoundationDepth=1.5;
+				const bool buried=world && RoadEnvironment::coveredAt(*world,point,true,RoadEnvironment::kRailTunnelCrown+kFoundationDepth);
+				if (i>0 && !(buried && previousBuried))
 				{
 					const ParcelGeometry::Quad quad{previousLeft,left,other,previousRight};
 					visitBuckets(quad,[&](int64 key) { m_buckets[key] << quad; });
 				}
-				previousLeft=left; previousRight=other;
+				previousLeft=left; previousRight=other; previousBuried=buried;
 			}
 		}
 	}

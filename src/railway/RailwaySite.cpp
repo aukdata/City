@@ -116,15 +116,155 @@ namespace RailwaySite
 		constexpr double kEntranceInset = 4;
 		return rectangle({forecourt.origin,station.along,station.right},kEntranceInset - forecourt.size.x,kEntranceInset,0,forecourt.size.y);
 	}
+	namespace
+	{
+		// 駅舎の出口に横断道路が接している駅では、道を渡った先の街区に広場を設ける。
+		constexpr std::array<double,3> kPlazaOffsets{0.0,16.0,32.0};
+		/// @brief 主要駅の広場。バスとタクシーの回転広場と、歩行者の広場を並べて置ける大きさ。
+		constexpr std::array<Vec2,3> kTerminalPlazas{Vec2{56,46},Vec2{50,40},Vec2{44,38}};
+		constexpr double kSurveyStep = 4;
+		/// @brief 広場の舗装は地表に沿うので、広いほど全体の高低差を許せる。
+		double maximumRelief(Vec2 size) { return size.x >= 44 ? 2.6 : 1.5; }
+		/// @brief 駅舎の階段を下りきった地表の位置。
+		Vec3 stationEntrance(const World& world,const Frame& frame)
+		{
+			constexpr double kStepRise = .18;
+			constexpr double kStepRun = .28;
+			constexpr double kStairStart = 22.3;
+			constexpr double kStationFloor = 1.05;
+			constexpr int kLandingIterations = 4;
+			Vec3 entrance = frame.point(-12,0,40);
+			for (int pass = 0; pass < kLandingIterations; ++pass)
+			{
+				const double ground = world.sampleHeight(static_cast<float>(entrance.x),static_cast<float>(entrance.z));
+				const int steps = Max(1,static_cast<int>(Ceil(Max(kStepRise,frame.origin.y + kStationFloor - ground) / kStepRise)));
+				entrance = frame.point(-12,0,kStairStart + steps * kStepRun);
+			}
+			entrance.y = world.sampleHeight(static_cast<float>(entrance.x),static_cast<float>(entrance.z));
+			return entrance;
+		}
+		/// @brief 広場の地表の高低差 [m]。水辺や地図の外にかかるなら none。
+		Optional<double> plazaRelief(const World& world,const Frame& surface,Vec2 size)
+		{
+			double low = Math::Inf, high = -Math::Inf;
+			const int rows = static_cast<int>(Ceil(size.y / kSurveyStep)), columns = static_cast<int>(Ceil(size.x / kSurveyStep));
+			for (int row = 0; row <= rows; ++row) { for (int column = 0; column <= columns; ++column)
+			{
+				const Vec3 p = surface.point(4 - size.x + size.x * column / columns,0,size.y * row / rows);
+				if (p.x < 0 || p.z < 0 || p.x >= WORLD_SIZE || p.z >= WORLD_SIZE) { return none; }
+				const double height = world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
+				if (height <= world.waterPlanningHeight(p.x,p.z) + 1) { return none; }
+				low = Min(low,height); high = Max(high,height);
+			} }
+			return high - low;
+		}
+		/// @brief 広場のために取り除いてよい街路か。路線番号のある道と4車線以上の道は、町を通り抜ける道なので残す。
+		bool isRemovableStreet(const RoadEdge& edge)
+		{
+			return (edge.roadType == RoadType::LocalRoad || edge.roadType == RoadType::Arterial) && edge.lanes.size() <= 2
+				&& edge.routeIds.isEmpty() && !edge.useElevation && !edge.tunnel && !edge.leveeRoad && !edge.hasRailLanes();
+		}
+		HashSet<int> adjacentNodes(const RoadNetwork& roads,const Array<int>& edges)
+		{
+			HashSet<int> nodes;
+			for (const int id : edges) { nodes.insert(roads.getEdge(id)->nodeA); nodes.insert(roads.getEdge(id)->nodeB); }
+			return nodes;
+		}
+		/// @brief 街路を取り除いても、その両端が周りの道だけで行き来できるか。
+		bool staysConnected(const RoadNetwork& roads,const Array<int>& removed)
+		{
+			constexpr size_t kMaximumVisited = 600;
+			HashSet<int> targets;
+			for (const int nodeId : adjacentNodes(roads,removed))
+			{
+				// 取り除く道しかつながっていない交差点は、一緒になくなる。
+				if (roads.getNode(nodeId)->attachments.any([&](const auto& attachment) { return !removed.contains(attachment.edgeId); })) { targets.insert(nodeId); }
+			}
+			if (targets.empty()) { return false; }
+			Array<int> pending{*targets.begin()}; HashSet<int> visited{pending.front()};
+			size_t found = 0;
+			for (size_t head = 0; head < pending.size() && head < kMaximumVisited; ++head)
+			{
+				if (targets.contains(pending[head]) && ++found == targets.size()) { return true; }
+				for (const auto& attachment : roads.getNode(pending[head])->attachments)
+				{
+					const auto* edge = roads.getEdge(attachment.edgeId);
+					if (!edge || !edge->hasRoadLanes() || removed.contains(edge->id)) { continue; }
+					const int next = edge->nodeA == pending[head] ? edge->nodeB : edge->nodeA;
+					if (visited.insert(next).second) { pending << next; }
+				}
+			}
+			return false;
+		}
+	}
+	int reserveForecourts(const TrainNetwork& network,const World& world,RoadNetwork& roads)
+	{
+		constexpr double kSearchRadius = 400;
+		int reserved = 0;
+		for (const auto& node : network.nodes())
+		{
+			if (!node.isPassengerStation() || node.stationKind != StationKind::Terminal || node.forecourt) { continue; }
+			const auto frame = stationFrame(network,node.id); if (!frame) { continue; }
+			const Vec3 entrance = stationEntrance(world,*frame);
+			struct Street { int id; double length; bool removable; Array<ParcelGeometry::Quad> ribbon; };
+			Array<Street> streets;
+			for (const auto& edge : roads.edges())
+			{
+				if (edge.id < 0 || !edge.isRoadbedBuilt() || edge.useElevation) { continue; }
+				const Vec3 a = roads.getNode(edge.nodeA)->position, b = roads.getNode(edge.nodeB)->position;
+				if (Min(Vec2{a.x - entrance.x,a.z - entrance.z}.length(),Vec2{b.x - entrance.x,b.z - entrance.z}.length()) > kSearchRadius) { continue; }
+				const auto curve = roads.getBezier(edge.id); if (!curve || curve->totalLength < .1f) { continue; }
+				Street street{edge.id,curve->totalLength,isRemovableStreet(edge),{}};
+				ParcelRoadGeometry::forEachRibbon(edge,*curve,[&](const ParcelGeometry::Quad& quad) { street.ribbon << quad; });
+				streets << std::move(street);
+			}
+			Optional<std::pair<double,Array<int>>> best;
+			int blocked = 0, uneven = 0, severed = 0, blocker = -1;
+			for (const Vec2 size : kTerminalPlazas)
+			{
+				for (const double offset : kPlazaOffsets)
+				{
+					Vec3 origin = entrance + frame->along * offset;
+					origin.y = world.sampleHeight(static_cast<float>(origin.x),static_cast<float>(origin.z));
+					const auto relief = plazaRelief(world,{origin,frame->along,frame->right},size);
+					if (!relief || *relief > maximumRelief(size)) { ++uneven; continue; }
+					const auto footprint = forecourtFootprint(*frame,StationForecourt{origin,size,{}});
+					Array<int> removed; double cost = offset; bool clear = true;
+					for (const auto& street : streets)
+					{
+						if (!street.ribbon.any([&](const auto& quad) { return ParcelGeometry::overlaps(footprint,quad); })) { continue; }
+						if (!street.removable) { clear = false; blocker = street.id; break; }
+						removed << street.id; cost += street.length;
+					}
+					if (!clear) { ++blocked; continue; }
+					if (!removed.isEmpty() && !staysConnected(roads,removed)) { ++severed; continue; }
+					// 途中で切れて行き止まりになる道が出る置き方は、できるだけ避ける。
+					constexpr double kDeadEndCost = 80;
+					for (const int nodeId : adjacentNodes(roads,removed))
+					{
+						const auto rest = roads.getNode(nodeId)->attachments.count_if([&](const auto& attachment) { return !removed.contains(attachment.edgeId); });
+						cost += rest == 1 ? kDeadEndCost : 0;
+					}
+					if (!best || cost < best->first) { best = std::pair{cost,std::move(removed)}; }
+				}
+				if (best) { break; }
+			}
+			DebugLog::print(U"[StationPlaza] id={} position={} reserved={} removedStreets={} arterialBlocked={} uneven={} severed={} blocker={}"_fmt(
+				node.id,entrance,best.has_value(),best ? best->second.size() : 0,blocked,uneven,severed,blocker));
+			if (!best) { continue; }
+			++reserved;
+			for (const int id : best->second)
+			{
+				const int ends[2] = {roads.getEdge(id)->nodeA,roads.getEdge(id)->nodeB};
+				roads.removeEdge(id);
+				for (const int end : ends) { if (const auto* rest = roads.getNode(end); rest && rest->attachments.isEmpty()) { roads.removeNode(end); } }
+			}
+		}
+		return reserved;
+	}
 	void prepareForecourts(TrainNetwork& network,const World& world,const RoadNetwork& roads)
 	{
-		constexpr double kMaximumRelief = 1.5;
 		constexpr double kMaximumStreetDistance = 100;
-		constexpr double kSurveyStep = 4;
-		constexpr double kStepRise = .18;
-		constexpr double kStepRun = .28;
-		constexpr double kStairStart = 22.3;
-		constexpr double kStationFloor = 1.05;
 		const ParcelRoadIndex occupied{roads,false,false};
 		Array<int> stations;
 		for (const auto& node : network.nodes()) { if (node.isPassengerStation()) { stations << node.id; } }
@@ -134,20 +274,10 @@ namespace RailwaySite
 			auto* node = network.getNode(id);
 			if (node->stationKind == StationKind::Underground || node->forecourt) { continue; }
 			const auto frame = stationFrame(network,id); if (!frame) { continue; }
-			Vec3 entrance = frame->point(-12,0,40);
-			constexpr int kLandingIterations = 4;
-			for (int pass = 0; pass < kLandingIterations; ++pass)
-			{
-				const double ground = world.sampleHeight(static_cast<float>(entrance.x),static_cast<float>(entrance.z));
-				const int steps = Max(1,static_cast<int>(Ceil(Max(kStepRise,frame->origin.y + kStationFloor - ground) / kStepRise)));
-				entrance = frame->point(-12,0,kStairStart + steps * kStepRun);
-			}
-			entrance.y = world.sampleHeight(static_cast<float>(entrance.x),static_cast<float>(entrance.z));
+			const Vec3 entrance = stationEntrance(world,*frame);
 			const Array<Vec2> sizes = node->stationKind == StationKind::Terminal
-				? Array<Vec2>{{38,42},{28,32},{20,24},{14,18},{12,14},{10,16}} : Array<Vec2>{{24,28},{20,24},{14,18},{12,14},{10,16}};
+				? Array<Vec2>{kTerminalPlazas[0],kTerminalPlazas[1],kTerminalPlazas[2],{38,42},{28,32},{20,24},{14,18},{12,14},{10,16}} : Array<Vec2>{{24,28},{20,24},{14,18},{12,14},{10,16}};
 			int roadOverlap = 0, uneven = 0, noStreet = 0, blockedPath = 0;
-			// 駅舎の出口に横断道路が接している駅では、道を渡った先の街区に広場を設ける。
-			constexpr std::array<double,3> kPlazaOffsets{0.0,16.0,32.0};
 			for (size_t attempt = 0; attempt < kPlazaOffsets.size() * sizes.size() && !node->forecourt; ++attempt)
 			{
 				const Vec2 size = sizes[attempt % sizes.size()];
@@ -157,17 +287,8 @@ namespace RailwaySite
 				StationForecourt proposed{origin,size,{}};
 				const auto footprint = forecourtFootprint(*frame,proposed);
 				if (occupied.overlaps(footprint)) { ++roadOverlap; continue; }
-				bool valid = true; double low = Math::Inf, high = -Math::Inf;
-				const int rows = static_cast<int>(Ceil(size.y / kSurveyStep)), columns = static_cast<int>(Ceil(size.x / kSurveyStep));
-				for (int row = 0; row <= rows; ++row) { for (int column = 0; column <= columns; ++column)
-				{
-					const Vec3 p = surface.point(4 - size.x + size.x * column / columns,0,size.y * row / rows);
-					const double height = world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
-					valid &= p.x >= 0 && p.z >= 0 && p.x < WORLD_SIZE && p.z < WORLD_SIZE
-						&& height > world.waterPlanningHeight(p.x,p.z) + 1;
-					low = Min(low,height); high = Max(high,height);
-				} }
-				if (!valid || high - low > kMaximumRelief) { ++uneven; continue; }
+				const auto relief = plazaRelief(world,surface,size);
+				if (!relief || *relief > maximumRelief(size)) { ++uneven; continue; }
 				// 道路中心ではなく広場側の歩道端へ接続する。線路を横断する接続は除外。
 				// 最寄りの道へ別の道路を横切らずに歩けない場合は、次に近い道を試す。
 				const Vec3 center = surface.point(4 - size.x * .5,0,size.y * .5);
@@ -217,7 +338,7 @@ namespace RailwaySite
 				}
 				if (!access) { ++blockedPath; continue; }
 				proposed.streetAccess = *access; node->forecourt = proposed; node->entrance = entrance; ++created;
-				DBG_LOG(U"[StationForecourt] id={} name={} position={} offset={} size={} street={} relief={}"_fmt(id,node->name,entrance,kPlazaOffsets[attempt / sizes.size()],size,*access,high - low));
+				DBG_LOG(U"[StationForecourt] id={} name={} position={} offset={} size={} street={} relief={}"_fmt(id,node->name,entrance,kPlazaOffsets[attempt / sizes.size()],size,*access,*relief));
 				break;
 			}
 			if (!node->forecourt)
@@ -262,7 +383,8 @@ namespace RailwaySite
 					Vec3 along = site.streetAccess - center; along.y = 0; const double length = along.length();
 					if (length > .1)
 					{
-						along /= length; result << rectangle({center,along,{along.z,0,-along.x}},-1.5,1.5,0,length);
+						along /= length; const double halfWidth = hasTransitCircle(site) ? kTransitApproachWidth * .5 + 1 : 1.5;
+						result << rectangle({center,along,{along.z,0,-along.x}},-halfWidth,halfWidth,0,length);
 					}
 				}
 				if (node.stationKind==StationKind::Terminal)

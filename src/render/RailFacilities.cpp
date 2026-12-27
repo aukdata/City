@@ -40,6 +40,128 @@ namespace RailFacilities
 				BridgeStructure::quad(mesh,corners[i],corners[next],corners[next] + down,corners[i] + down);
 			}
 		}
+		void tree(Geometry& geometry,Vec3 base,double height)
+		{
+			constexpr uint32 kCanopyQuality = 6;
+			const RailwaySite::Frame upright{base,{0,0,1},{1,0,0}};
+			box(geometry.parts[Timber],upright,{0,height * .28,0},{.24,height * .56,.24});
+			const auto canopy = [&](Vec3 offset,double radius)
+			{
+				const auto sphere = MeshData::Sphere(Float3{base + offset},radius,kCanopyQuality);
+				auto& mesh = geometry.parts[Greenery]; const uint32 first = static_cast<uint32>(mesh.vertices.size());
+				mesh.vertices.append(sphere.vertices);
+				for (const auto& face : sphere.indices) { mesh.indices << TriangleIndex32{face.i0 + first,face.i1 + first,face.i2 + first}; }
+			};
+			canopy({0,height * .72,0},height * .27);
+			canopy({height * .15,height * .60,height * .08},height * .19);
+			canopy({-height * .13,height * .58,-height * .11},height * .18);
+		}
+		/// @brief 主要駅の駅前広場。街路側にバス・タクシーの回転広場、駅側に植栽のある歩行者の広場を置く。
+		void transitPlaza(Geometry& geometry,const World& world,const RailwaySite::Frame& station,const StationForecourt& site)
+		{
+			constexpr double kTileSize = 4;
+			constexpr double kEntranceInset = 4;
+			constexpr double kLaneWidth = 8.5;   // 停車帯とすれ違いの車線
+			constexpr double kCurbWidth = .2;
+			constexpr double kEdgeWalk = 2.4;    // 回転広場の外周の歩道
+			const RailwaySite::Frame surface{site.origin,station.along,station.right};
+			const double left = kEntranceInset - site.size.x, right = kEntranceInset, depth = site.size.y;
+			const RectF circle{left + kEdgeWalk,kEdgeWalk,RailwaySite::kTransitCircleWidth - kEdgeWalk,depth - kEdgeWalk * 2};
+			const RectF island = circle.stretched(-kLaneWidth);
+			const auto region = [&](Material material,RectF area,double lift)
+			{
+				for (double z = area.y; z < area.y + area.h - .001; z += kTileSize)
+				{
+					for (double x = area.x; x < area.x + area.w - .001; x += kTileSize)
+					{
+						groundTile(geometry.parts[material],world,surface,x,Min(x + kTileSize,area.x + area.w),z,Min(z + kTileSize,area.y + area.h),lift);
+					}
+				}
+			};
+			const auto frame = [&](Material material,RectF area,double width,double lift)
+			{
+				region(material,{area.x,area.y,area.w,width},lift); region(material,{area.x,area.y + area.h - width,area.w,width},lift);
+				region(material,{area.x,area.y + width,width,area.h - width * 2},lift); region(material,{area.x + area.w - width,area.y + width,width,area.h - width * 2},lift);
+			};
+			region(Asphalt,circle,.045);
+			frame(Concrete,circle.stretched(kCurbWidth),kCurbWidth,.15);
+			region(Paving,{left,0,kEdgeWalk - kCurbWidth,depth},.12);
+			region(Paving,{left + kEdgeWalk - kCurbWidth,0,circle.w + kCurbWidth,kEdgeWalk - kCurbWidth},.12);
+			region(Paving,{left + kEdgeWalk - kCurbWidth,depth - kEdgeWalk + kCurbWidth,circle.w + kCurbWidth,kEdgeWalk - kCurbWidth},.12);
+			const double walkLeft = circle.x + circle.w + kCurbWidth;
+			region(Paving,{walkLeft,0,right - walkLeft,depth},.12);
+			// 島は縁石で囲い、芝と低木、高木を植える。
+			region(Greenery,island,.17); frame(Concrete,island.stretched(kCurbWidth),kCurbWidth,.19);
+			const auto ground = [&](double x,double z) { return groundAt(world,surface.point(x,0,z)) - surface.origin.y; };
+			const auto furniture = [&](Material material,Vec3 position,Vec3 size)
+			{
+				position.y += ground(position.x,position.z); box(geometry.parts[material],surface,position,size);
+			};
+			const auto plant = [&](double x,double z,double height)
+			{
+				Vec3 base = surface.point(x,0,z); base.y = groundAt(world,base); tree(geometry,base,height);
+			};
+			for (double z = island.y + 3; z < island.y + island.h - 1; z += 6.5) { plant(island.x + island.w * .5,z,6.5); }
+			// 外周の停車帯。歩行者の広場側はバス、街路側はタクシーと一般車が使う。
+			const double busLine = circle.x + circle.w - 3.2, taxiLine = circle.x + 2.6;
+			for (const double x : {busLine,taxiLine}) { region(WhiteLine,{x,circle.y + 4,.12,circle.h - 8},.055); }
+			for (double z = circle.y + 4; z <= circle.y + circle.h - 4 + .01; z += (circle.h - 8) / 3) { region(WhiteLine,{busLine,z - .06,3.0,.12},.055); }
+			for (double z = circle.y + 4; z <= circle.y + circle.h - 4 + .01; z += (circle.h - 8) / 6) { region(WhiteLine,{circle.x + .2,z - .06,2.4,.12},.055); }
+			// バス乗り場ごとの上屋と標柱。
+			const double shelterX = walkLeft + 1.7;
+			for (int stop = 0; stop < 3; ++stop)
+			{
+				const double z = circle.y + 4 + (circle.h - 8) * (stop + .5) / 3;
+				furniture(Roof,{shelterX,2.75,z},{2.6,.14,7.0});
+				for (const double side : {-2.8,0.0,2.8}) { furniture(Steel,{shelterX + .9,1.37,z + side},{.10,2.74,.10}); }
+				furniture(Glass,{shelterX + 1.0,1.35,z},{.05,1.5,5.2});
+				furniture(Timber,{shelterX + .5,.50,z},{.45,.09,3.0});
+				for (const double side : {-1.1,1.1}) { furniture(Steel,{shelterX + .5,.29,z + side},{.08,.40,.08}); }
+				geometry.signs << Sign{surface.point(shelterX,ground(shelterX,z - 3.45) + 2.35,z - 3.45),surface.right,U"{} バスのりば"_fmt(stop + 1),2.3};
+			}
+			// 駅舎の階段から乗り場まで、雨にぬれずに歩ける屋根をかける。
+			constexpr double kCanopyDepth = 3.2;
+			const double canopyZ = 3.0, canopyLeft = shelterX + 1.6, canopyRight = 2.0;
+			furniture(Roof,{(canopyLeft + canopyRight) * .5,3.3,canopyZ},{canopyRight - canopyLeft,.16,kCanopyDepth});
+			for (double x = canopyLeft + .4; x < canopyRight; x += 5) { furniture(Steel,{x,1.65,canopyZ + 1.3},{.14,3.3,.14}); furniture(Light,{x + 1.5,3.18,canopyZ},{1.2,.08,.18}); }
+			region(Tactile,{canopyLeft,canopyZ - .15,canopyRight - canopyLeft,.3},.135);
+			// 歩行者の広場。植え込みと高木、腰掛け、駐輪場、時計、照明。
+			const double middle = (walkLeft + 5.0 + right) * .5;
+			for (double z = 11; z < depth - 9; z += 8.5)
+			{
+				furniture(Concrete,{middle,.30,z},{3.0,.60,3.6}); furniture(Greenery,{middle,.68,z},{2.6,.28,3.2}); plant(middle,z,6.0);
+				for (const double side : {-1.0,1.0}) { furniture(Timber,{middle + side * 1.95,.48,z},{.5,.10,2.8}); furniture(Steel,{middle + side * 1.95,.26,z},{.1,.36,2.2}); }
+			}
+			furniture(Steel,{walkLeft + 6.0,2.4,7.0},{.16,4.8,.16}); furniture(Light,{walkLeft + 6.0,4.6,7.0},{1.1,1.1,.22});
+			const double cycleZ = depth - 3.4;
+			for (const double x : {middle - 3.2,middle + 3.2})
+			{
+				furniture(Roof,{x,2.3,cycleZ},{5.6,.10,4.2});
+				for (const double side : {-2.5,2.5}) { furniture(Steel,{x + side,1.15,cycleZ + 1.8},{.09,2.3,.09}); }
+				for (double bike = -2.4; bike <= 2.41; bike += .6) { furniture(Steel,{x + bike,.45,cycleZ - .4},{.05,.8,1.5}); }
+			}
+			for (const double x : {left + 1.2,walkLeft + .6,right - 1.0})
+			{
+				for (const double z : {1.2,depth * .66,depth - 1.0}) { furniture(Steel,{x,2.75,z},{.12,5.5,.12}); furniture(Light,{x,5.5,z},{.9,.14,.4}); }
+			}
+			geometry.signs << Sign{surface.point(circle.x + .4,ground(circle.x,depth * .5) + 2.4,depth * .5),surface.right,U"タクシーのりば",2.4};
+			// 街路から回転広場へ入る車道。広場の外は敷地として建物を避けてある。
+			const Vec3 start = surface.point(circle.center().x,0,circle.center().y);
+			Vec3 along = site.streetAccess - start; along.y = 0; const double length = along.length();
+			if (length > .1)
+			{
+				along /= length; const RailwaySite::Frame path{start,along,{along.z,0,-along.x}};
+				for (double z = 0; z < length + 1; z += 2)
+				{
+					const Vec3 delta = path.point(0,0,z + 1) - surface.origin;
+					const Vec2 local{delta.dot(surface.right),delta.dot(surface.along)};
+					if (circle.stretched(-.5).contains(local)) { continue; }
+					// 歩行者の広場を横切る向きにしか道がないときは、車道を引かず歩道だけでつなぐ。
+					if (local.x > circle.x + circle.w) { break; }
+					groundTile(geometry.parts[Asphalt],world,path,-RailwaySite::kTransitApproachWidth * .5,RailwaySite::kTransitApproachWidth * .5,z,z + 2,.205);
+				}
+			}
+		}
 		/// @brief 歩行広場・送迎帯・待合・駐輪ラックを、確保済みの駅敷地内へ配置する。
 		void forecourt(Geometry& geometry,const World& world,const RailwaySite::Frame& station,const StationForecourt& site,const Optional<Vec3>& entrance)
 		{
@@ -49,8 +171,10 @@ namespace RailFacilities
 			constexpr double kCurbWidth = .2;
 			const RailwaySite::Frame surface{site.origin,station.along,station.right};
 			const double left = kEntranceInset - site.size.x, right = kEntranceInset;
+			const bool transit = RailwaySite::hasTransitCircle(site);
+			if (transit) { transitPlaza(geometry,world,station,site); }
 			const bool bus = site.size.x >= 28;
-			for (double z = 0; z < site.size.y; z += kTileSize)
+			for (double z = 0; z < site.size.y && !transit; z += kTileSize)
 			{
 				const double end = Min(z + kTileSize,site.size.y);
 				groundTile(geometry.parts[Asphalt],world,surface,left,left + kVehicleBand,z,end,.045);
@@ -66,7 +190,7 @@ namespace RailFacilities
 			const Vec3 center = surface.point(kEntranceInset - site.size.x * .5,0,site.size.y * .5);
 			Vec3 along = site.streetAccess - center; along.y = 0;
 			const double length = along.length();
-			if (length > .1)
+			if (length > .1 && !transit)
 			{
 				along /= length; const RailwaySite::Frame path{center,along,{along.z,0,-along.x}};
 				for (double z = 0; z < length; z += kTileSize)
@@ -85,6 +209,7 @@ namespace RailFacilities
 					for (double z = 0; z < gap; z += kTileSize) { groundTile(geometry.parts[Paving],world,walk,-1.2,1.2,z,Min(z + kTileSize,gap),.105); }
 				}
 			}
+			if (transit) { return; }
 			const auto furniture = [&](Material material,Vec3 position,Vec3 size)
 			{
 				position.y += groundAt(world,surface.point(position.x,0,position.z)) - surface.origin.y;
@@ -131,7 +256,7 @@ namespace RailFacilities
 	}
 	ColorF color(size_t material)
 	{
-		const std::array<ColorF,Count> palette={ColorF{.60,.59,.54},ColorF{.23,.34,.34},ColorF{.38,.42,.43},ColorF{.23,.38,.43},
+		const std::array<ColorF,Count> palette={ColorF{.60,.59,.54},ColorF{.50,.53,.54},ColorF{.38,.42,.43},ColorF{.23,.38,.43},
 			ColorF{.94,.71,.20},ColorF{.49,.33,.20},ColorF{.95,.93,.78},ColorF{.34,.35,.32},
 			ColorF{.72,.69,.62},ColorF{.24,.25,.25},ColorF{.29,.44,.24},ColorF{.92,.92,.86}};
 		return palette[material].removeSRGBCurve();
@@ -267,7 +392,28 @@ namespace RailFacilities
 			const double width = settings.landmarks_terminalWidth, length = settings.landmarks_terminalLength;
 			// 線路上の橋上コンコース。柱はホーム上に置き、車両限界を空ける。
 			box(geometry.parts[Concrete], base, {0, 7.0, length * .5 + 3}, {width, .45, length});
-			box(geometry.parts[Roof], base, {0, 11.6, length * .5 + 3}, {width + 1, .28, length + 1});
+			const double middleZ = length * .5 + 3;
+			box(geometry.parts[Roof], base, {0, 11.6, middleZ}, {width + 1, .28, length + 1});
+			// 屋上は立ち上がり壁で囲い、空調機・換気塔・点検口を置く。
+			for (const double x : {-width * .5 - .4, width * .5 + .4}) { box(geometry.parts[Concrete], base, {x, 11.85, middleZ}, {.25, 1.5, length + 1}); }
+			for (const double z : {2.6, length + 3.4}) { box(geometry.parts[Concrete], base, {0, 11.85, z}, {width + 1, 1.5, .25}); }
+			for (int unit = 0; unit < 6; ++unit)
+			{
+				const double x = (unit % 2 ? 1 : -1) * width * .22, z = 10 + (unit / 2) * 7.0;
+				box(geometry.parts[Concrete], base, {x, 12.55, z}, {5.2, 1.6, 3.6}); box(geometry.parts[Steel], base, {x, 13.4, z}, {4.6, .16, 3.0});
+			}
+			box(geometry.parts[Concrete], base, {-width * .22, 13.1, length - 8}, {6.5, 2.8, 5.5});
+			box(geometry.parts[Glass], base, {width * .12, 12.0, length - 12}, {5.0, .7, 16});
+			// 腰壁と軒の帯で、窓だけの箱に見えないようにする。
+			for (const double x : {-width * .5 - .03, width * .5 + .03})
+			{
+				box(geometry.parts[Concrete], base, {x, 7.75, middleZ}, {.28, 1.3, length}); box(geometry.parts[Concrete], base, {x, 11.05, middleZ}, {.28, .9, length});
+			}
+			for (const double z : {2.97, length + 3.03})
+			{
+				box(geometry.parts[Concrete], base, {0, 7.75, z}, {width, 1.3, .28}); box(geometry.parts[Concrete], base, {0, 11.05, z}, {width, .9, .28});
+			}
+			geometry.signs << Sign{base.point(-width * .5 - .3, 11.1, 14), base.along, node->name + U"駅", 9.0};
 			for (const double x : {-width * .5, width * .5})
 			{
 				box(geometry.parts[Glass], base, {x, 9.35, length * .5 + 3}, {.12, 4.3, length});
