@@ -1,4 +1,4 @@
-newmtl office_003_baked
+newmtl downtown_baked
 Ns 12.000000
 Ka 1.000000 1.000000 1.000000
 Ks 0.040000 0.040000 0.040000
@@ -6,4 +6,4 @@ Ke 0.000000 0.000000 0.000000
 Ni 1.500000
 d 1.000000
 illum 2
-map_Kd office_001_diffuse.png
+map_Kd downtown_atlas_diffuse.png

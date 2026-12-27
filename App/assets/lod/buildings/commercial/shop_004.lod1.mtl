@@ -1,7 +1,7 @@
 # Blender 4.5.5 LTS MTL File: 'None'
 # www.blender.org
 
-newmtl shop_004_baked
+newmtl downtown_baked.015
 Ns 12.000001
 Ka 1.000000 1.000000 1.000000
 Ks 0.040000 0.040000 0.040000
@@ -9,4 +9,4 @@ Ke 0.000000 0.000000 0.000000
 Ni 1.500000
 d 1.000000
 illum 2
-map_Kd ../../../buildings/commercial/shop_004_diffuse.png
+map_Kd ../../../buildings/commercial/downtown_atlas_diffuse.png

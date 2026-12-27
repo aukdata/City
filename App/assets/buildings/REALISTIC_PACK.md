@@ -4,17 +4,17 @@
 
 ## Tripo製モデル（2026-12-27）
 
-「建物のモデルがチープ」という指摘に対応し、住宅・店舗・事務所を Tripo で生成したモデルに置き換えた。テクスチャのない箱で描いていた狭小住宅・倉庫・工場棟も、同じくモデルにした。旧 `residential_015`〜`018`、`shop_007`〜`010` は廃止した。
+「建物のモデルがチープ」という指摘に対応し、住宅・店舗・事務所を Tripo で生成したモデルに置き換えた。テクスチャのない箱で描いていた狭小住宅・倉庫・工場棟も、同じくモデルにした。同じ形が並ばないよう、店舗16種・事務所12種・マンション8種は、元の模型を組み替えて作り分ける。
 
 | ファイル | 建物 | 描く種別 |
 |---|---|---|
 | residential_001〜004, 011〜014 | 2階建て・平屋の戸建て8種 | Detached |
 | residential_005, 006 | 2階建てアパート | LowApartment |
-| residential_007, 008 | 5階・7階のマンション | MidApartment |
-| residential_009, 010 | 12階・16階のマンション | HighApartment |
+| residential_007, 008, 015, 016 | 5〜8階のマンション | MidApartment |
+| residential_009, 010, 017, 018 | 11〜16階のマンション | HighApartment |
 | urban_house_001〜004 | 間口約5.6mの2〜3階建て | UrbanHousePair（1敷地に2戸） |
-| shop_001〜003 / 004〜006 | 敷地幅の店舗ビル / 間口約6mの店舗 | Shop |
-| office_001〜003 / 004〜006 | 敷地幅の事務所ビル / 間口約6mのビル | Office |
+| shop_001〜008 / 009〜016 | 敷地幅の店舗ビル / 間口約6mの店舗 | Shop |
+| office_001〜006 / 007〜012 | 敷地幅の事務所ビル / 間口約6mのビル | Office |
 | warehouse_001, factory_hall_001 | 物流倉庫、工場棟 | IndustrialWarehouse, FactoryHall |
 
 - 取り込みは `chore/import_tripo_building.py`（Blender 4.5）。OBJ（ZIP）で書き出した Tripo モデルを、実寸・正面-Z・地表Y=0へそろえる。波打った壁と角を平面に直し、階の輪切りを増減して階数違いを作り、色違いも作る。
@@ -22,7 +22,11 @@
 - 階数違いは `--shared-texture` で画像を共有する。
 - TOML の `own_entrance = true` は、模型に玄関があるという印。汎用の扉・店名板・階段を重ねない。
 - TOML の `sign_m` は、模型の無地の看板の位置 [中心 x, y, z, 幅, 高さ]。ゲームが `japan_street_atlas.png` の店名を重ねる。
-- 遠景用は `App/assets/lod/`。`build_model_lods.py` に対象パスを渡して作り直す。
+- 店舗・事務所と residential_015〜018 は `chore/compose_buildings.py`（Blender 4.5）が作る。元の模型を1階・基準階・屋上に切り、階数・屋上・1階の用途を組み替え、左右反転や中央を抜いた細い棟、2軒長屋にする。shop_011 だけは元の模型のまま。
+- 組み替えた模型は `downtown_atlas_diffuse.png` 1枚を共有する。種類が増えても画像と遠景の描画回数は増えない。
+- 店舗・事務所・マンションの外壁と日よけの色は、設置位置で決まる32通りをシェーダー（`buildingVariant`）が塗る。
+- 遠景用は `App/assets/lod/`。`build_model_lods.py` に対象パスを渡して中距離用（lod1）を作り、続けて `chore/build_far_facades.py` で最遠景用（lod2）を作る。lod2 は全建物を100〜300面の閉じた外形にし、五面の絵を `far_facades_diffuse.png` 1枚にまとめる。
+- 高層オフィス（office_tower）の窓は `chore/repaint_tower_glass.py` が1枚ずつ塗り直した。
 - 名称・看板は架空。実在のブランドは使っていない。
 
 ## リアル調の街並みモデル（2026-09-11）

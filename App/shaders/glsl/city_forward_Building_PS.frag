@@ -76,6 +76,23 @@ layout(location = 1) in vec2 input_uv;
 layout(location = 2) in vec3 input_normal;
 layout(location = 0) out vec4 _entryPointOutput;
 
+const vec3 downtownWalls[8] = vec3[](
+    vec3(1, 1, 1), vec3(1.0, .80, .56), vec3(.62, .38, .27), vec3(.96, .90, .74),
+    vec3(.56, .60, .64), vec3(.80, .56, .42), vec3(.74, .82, .74), vec3(.42, .39, .37));
+const vec3 downtownAwnings[8] = vec3[](
+    vec3(.02, .13, .05), vec3(.32, .03, .025), vec3(.025, .05, .17), vec3(.45, .36, .20),
+    vec3(.10, .045, .025), vec3(.42, .16, .02), vec3(.05, .05, .055), vec3(.03, .20, .24));
+
+vec3 downtownPaint(vec3 albedo, int number, float lum, float wall)
+{
+    if (number < 8) { return albedo; }
+    int paint = number - 8;
+    float cloth = smoothstep(.02, .05, albedo.g - max(albedo.r, albedo.b)) * (1 - smoothstep(.45, .6, albedo.r / max(albedo.g, .001)));
+    float plaster = wall * smoothstep(.08, .22, lum) * (1 - smoothstep(.07, .14, albedo.b - albedo.r)) * (1 - cloth);
+    albedo = mix(albedo, albedo * downtownWalls[paint % 8], plaster);
+    return mix(albedo, downtownAwnings[(paint / 8 * 3 + paint * 5) % 8] * clamp(lum / .075, .4, 1.6), cloth);
+}
+
 void main()
 {
     vec2 _708 = input_uv;
@@ -102,11 +119,13 @@ void main()
             break;
         }
         float _906 = dot(_1328.xyz, vec3(0.2125999927520751953125, 0.715200006961822509765625, 0.072200000286102294921875));
-        int _909 = int(_775) - 1;
+        int number = int(_775 + 0.5) - 1;
+        int _909 = number % 8;
         vec3 _926 = _491[_909] * _906;
         bvec3 _935 = bvec3((_909 == 0) || (_909 == 6));
         vec3 _939 = mix(_1328.xyz, vec3(_935.x ? _1328.xyz.x : _926.x, _935.y ? _1328.xyz.y : _926.y, _935.z ? _1328.xyz.z : _926.z), vec3((smoothstep(0.5, 0.699999988079071044921875, _781.y) * (1.0 - smoothstep(0.949999988079071044921875, 0.9900000095367431640625, _781.y))) * (1.0 - smoothstep(0.0599999986588954925537109375, 0.14000000059604644775390625, _906))));
         _1329 = mix(_939, _939 * (mix(vec3(1.03999996185302734375, 1.0, 0.949999988079071044921875), vec3(0.949999988079071044921875, 0.980000019073486328125, 1.0299999713897705078125), vec3(fract(_775 * 0.37000000476837158203125))) * mix(0.920000016689300537109375, 1.08000004291534423828125, fract(_775 * 0.61000001430511474609375))), vec3(1.0 - smoothstep(0.300000011920928955078125, 0.5, abs(_781.y))));
+        _1329 = downtownPaint(_1329, number, _906, 1.0 - smoothstep(0.3, 0.5, abs(_781.y)));
         break;
     } while(false);
     vec4 _1298;

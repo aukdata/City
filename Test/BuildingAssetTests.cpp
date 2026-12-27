@@ -50,6 +50,16 @@ void registerBuildingAssetTests(TestRunner& runner)
 			U"shop_004",
 			U"shop_005",
 			U"shop_006",
+			U"shop_007",
+			U"shop_008",
+			U"shop_009",
+			U"shop_010",
+			U"shop_011",
+			U"shop_012",
+			U"shop_013",
+			U"shop_014",
+			U"shop_015",
+			U"shop_016",
 			U"factory_003",
 			U"factory_004",
 			U"public_003",
@@ -77,7 +87,7 @@ void registerBuildingAssetTests(TestRunner& runner)
 				if (line.starts_with(U"map_Kd ")) { texture = line.substr(7).trimmed(); }
 			}
 			const Image diffuse{ FileSystem::ParentPath(basePath + U".mtl") + texture };
-			context.expect((diffuse.width() == 1024 || diffuse.width() == 2048)
+			context.expect((diffuse.width() == 1024 || diffuse.width() == 2048 || diffuse.width() == 4096)
 				&& diffuse.height() == diffuse.width(), U"Baked albedo/AO image: " + stem);
 		}
 	});
@@ -90,8 +100,8 @@ void registerBuildingAssetTests(TestRunner& runner)
 		};
 		const ModelFamily families[] = {
 			{ BuildingType::Detached, 8 }, { BuildingType::LowApartment, 2 },
-			{ BuildingType::MidApartment, 2 }, { BuildingType::HighApartment, 2 },
-			{ BuildingType::UrbanHousePair, 4 }, { BuildingType::Shop, 6 }, { BuildingType::Office, 6 },
+			{ BuildingType::MidApartment, 4 }, { BuildingType::HighApartment, 4 },
+			{ BuildingType::UrbanHousePair, 4 }, { BuildingType::Shop, 16 }, { BuildingType::Office, 12 },
 			{ BuildingType::IndustrialWarehouse, 1 }, { BuildingType::FactoryHall, 1 }, { BuildingType::Factory, 4 }, { BuildingType::PublicFacility, 8 }, { BuildingType::Parking, 2 }, { BuildingType::RuralHouse, 3 },
 			{ BuildingType::UrbanConvenience, 1 }, { BuildingType::RoadsideConvenience, 1 },
 			{ BuildingType::UrbanFuelStation, 1 }, { BuildingType::RoadsideFuelStation, 1 }

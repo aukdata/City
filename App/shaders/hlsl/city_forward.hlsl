@@ -519,13 +519,27 @@ float3 buildingVariant(float3 albedo, float3 normal, float variant)
 		float3(1, 1, 1), float3(1.05, 1.08, 1.0), float3(1.9, 1.35, .95), float3(2.2, 1.05, .75),
 		float3(.95, 1.25, 1.0), float3(2.4, 2.4, 2.3), float3(1, 1, 1), float3(1.5, 1.5, 1.45) };
 	float lum = dot(albedo, float3(.2126, .7152, .0722));
-	int index = (int)variant - 1;
+	uint number = (uint)(variant + .5) - 1;
+	uint index = number % 8;
 	float roof = smoothstep(.5, .7, normal.y) * (1 - smoothstep(.95, .99, normal.y)) * (1 - smoothstep(.06, .14, lum));
 	float3 recoloured = lum * roofs[index];
 	albedo = lerp(albedo, index == 0 || index == 6 ? albedo : recoloured, roof);
 	float wall = 1 - smoothstep(.3, .5, abs(normal.y));
 	float3 tone = lerp(float3(1.04, 1.0, .95), float3(.95, .98, 1.03), frac(variant * .37)) * lerp(.92, 1.08, frac(variant * .61));
-	return lerp(albedo, albedo * tone, wall);
+	albedo = lerp(albedo, albedo * tone, wall);
+	if (number < 8) { return albedo; }
+	// Downtown buildings are composed of a few facades, so paint their walls and awnings in different colours.
+	static const float3 walls[8] = {
+		float3(1, 1, 1), float3(1.0, .80, .56), float3(.62, .38, .27), float3(.96, .90, .74),
+		float3(.56, .60, .64), float3(.80, .56, .42), float3(.74, .82, .74), float3(.42, .39, .37) };
+	static const float3 awnings[8] = {
+		float3(.02, .13, .05), float3(.32, .03, .025), float3(.025, .05, .17), float3(.45, .36, .20),
+		float3(.10, .045, .025), float3(.42, .16, .02), float3(.05, .05, .055), float3(.03, .20, .24) };
+	uint paint = number - 8;
+	float cloth = smoothstep(.02, .05, albedo.g - max(albedo.r, albedo.b)) * (1 - smoothstep(.45, .6, albedo.r / max(albedo.g, .001)));
+	float plaster = wall * smoothstep(.08, .22, lum) * (1 - smoothstep(.07, .14, albedo.b - albedo.r)) * (1 - cloth);
+	albedo = lerp(albedo, albedo * walls[paint % 8], plaster);
+	return lerp(albedo, awnings[(paint / 8 * 3 + paint * 5) % 8] * clamp(lum / .075, .4, 1.6), cloth);
 }
 
 float4 Building_PS(s3d::PSInput input) : SV_TARGET
