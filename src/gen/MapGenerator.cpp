@@ -11,6 +11,8 @@
 #include "PlaceNameGenerator.hpp"
 #include "DistrictRoads.hpp"
 #include "LeveeRoad.hpp"
+#include "../sim/ParallelJobs.hpp"
+#include <map>
 #include <random>
 #include <queue>
 #include <limits>
@@ -199,6 +201,48 @@ namespace
 		const int gz = static_cast<int>(Math::Floor(wz / kOccupyCellSize));
 		return (static_cast<int64>(gx) << 32) | static_cast<uint32>(gz);
 	}
+
+	/// @brief 地形線形の探索結果。結果は端点と道路種別だけで決まるので、次に要りそうな区間を先に並列で解いておく。
+	/// @details 予想が外れて使われない結果があっても、できあがる道路網は変わらない。
+	class RouteSearches
+	{
+	public:
+		struct Request { Vec3 start, goal; RoadType type; };
+
+		/// @brief まだ解いていない区間をまとめて解く。
+		void prepare(const World& world, const Array<Request>& requests)
+		{
+			Array<std::pair<Request, Optional<RoadAlignment::Result>*>> jobs;
+			for (const auto& request : requests)
+			{
+				const auto [item, inserted] = m_results.try_emplace(keyOf(request));
+				if (inserted) { jobs.emplace_back(request, &item->second); }
+			}
+			ParallelJobs::run(static_cast<int>(jobs.size()), [&](int index) { *jobs[index].second = search(world, jobs[index].first); });
+		}
+
+		const Optional<RoadAlignment::Result>& find(const World& world, const Request& request)
+		{
+			prepare(world, { request });
+			return m_results.at(keyOf(request));
+		}
+
+	private:
+		using Key = std::array<double, 7>;
+		static Key keyOf(const Request& request)
+		{
+			return { request.start.x, request.start.y, request.start.z, request.goal.x, request.goal.y, request.goal.z, static_cast<double>(request.type) };
+		}
+		static Optional<RoadAlignment::Result> search(const World& world, const Request& request)
+		{
+			return RoadAlignment::find(world, request.start, request.goal, request.type, GenerationSettings::get().routing_generatedExpansionLimit,
+				TransportMode::Road, GenerationSettings::get().roads_maximumGeneratedViaductHeight);
+		}
+
+		std::map<Key, Optional<RoadAlignment::Result>> m_results;
+	};
+	/// 地形が変わると使えないので、広域道路の生成ごとに作り直す。
+	thread_local Optional<RouteSearches> routeSearches;
 }
 
 void MapGenerator::buildRoadSegment(
@@ -268,7 +312,8 @@ void MapGenerator::buildRoadSegment(
 	// 距離による検証の省略をしない。成立しない粗い回廊は地形・方位・高さを再探索する。
 	if (!selected || selected->cost>distance*RoadConstructionCost::Earthwork())
 	{
-		if (const auto route=RoadAlignment::find(world,startPos,endPos,roadType,GenerationSettings::get().routing_generatedExpansionLimit,TransportMode::Road,maximumHeight); route && (!selected || route->cost<selected->cost)) { selected=route; }
+		RouteSearches uncached;
+		if (const auto& route=(routeSearches ? *routeSearches : uncached).find(world,{startPos,endPos,roadType}); route && (!selected || route->cost<selected->cost)) { selected=route; }
 	}
 	if (!selected)
 	{
@@ -310,6 +355,8 @@ void MapGenerator::generateGlobalRoads(
 
 	const Stopwatch swTotal{ StartImmediately::Yes };
 	Stopwatch swStep{ StartImmediately::Yes };
+	routeSearches.emplace();
+	const struct Release { ~Release() { routeSearches.reset(); } } releaseSearches;
 
 	// 全地区のノードを作成
 	Array<int> nodeIds;
@@ -364,6 +411,18 @@ void MapGenerator::generateGlobalRoads(
 		for (const int di : diameter)
 			diameterSet.insert(di);
 
+		{
+			Array<RouteSearches::Request> requests;
+			const auto request = [&](int a, int b)
+			{
+				const RoadNode* from = network.getNode(nodeIds[castleTownIdx[a]]);
+				const RoadNode* to = network.getNode(nodeIds[castleTownIdx[b]]);
+				if (from && to) { requests << RouteSearches::Request{ from->position, to->position, RoadType::Arterial }; }
+			};
+			for (size_t i = 0; i + 1 < diameter.size(); ++i) { request(diameter[i], diameter[i + 1]); }
+			for (const auto& [parent, child] : castleTownMST) { if (!diameterSet.contains(parent) || !diameterSet.contains(child)) { request(parent, child); } }
+			routeSearches->prepare(world, requests);
+		}
 		// diameter チェーンを A* で接続
 		for (int i = 0; i + 1 < static_cast<int>(diameter.size()); ++i)
 		{
@@ -523,6 +582,17 @@ void MapGenerator::generateGlobalRoads(
 	swStep.restart();
 	int postTownsConnected = 0;
 	Array<int> deferredPostTowns;
+	{
+		Array<RouteSearches::Request> requests;
+		for (const int si : postTownIdx)
+		{
+			const RoadNode* town = network.getNode(nodeIds[si]);
+			if (!town) { continue; }
+			const RoadNode* access = network.getNode(findRoadAccess(roadHash, town->position, network, GenerationSettings::get().network_cityJoinRadius, nodeIds[si]).value_or(-1));
+			if (access) { requests << RouteSearches::Request{ access->position, town->position, RoadType::Arterial }; }
+		}
+		routeSearches->prepare(world, requests);
+	}
 
 	for (const int si : postTownIdx)
 	{
@@ -608,6 +678,24 @@ void MapGenerator::generateGlobalRoads(
 
 	for (int ri = 0; ri < totalVillages; ++ri)
 	{
+		constexpr int kLookahead = 20;
+		if (ri % kLookahead == 0)
+		{
+			// 先の農村の分も、今の道路網での最寄りの取り付け点を予想して並列に解いておく。
+			Array<RouteSearches::Request> requests;
+			for (int index = ri; index < Min(totalVillages, ri + kLookahead); ++index)
+			{
+				const auto& village = settlements[villageIdx[index]]; const int nodeId = nodeIds[villageIdx[index]];
+				const RoadNode* place = network.getNode(nodeId);
+				if (!place) { continue; }
+				const RoadNode* access = network.getNode(findRoadAccess(roadHash, place->position, network, GenerationSettings::get().network_villageJoinRadius, nodeId, village.accessDirection).value_or(-1));
+				if (access && place->position.distanceFrom(access->position) >= GenerationSettings::get().network_villageDirectJoinDistance)
+				{
+					requests << RouteSearches::Request{ access->position, place->position, RoadType::LocalRoad };
+				}
+			}
+			routeSearches->prepare(world, requests);
+		}
 		const int si = villageIdx[ri];
 		const RoadNode* sn = network.getNode(nodeIds[si]);
 		if (!sn) continue;
@@ -1026,8 +1114,25 @@ void MapGenerator::generateMountainRoutes(const World& world, RoadNetwork& netwo
 		}
 		Vec3 previousPosition = network.getNode(previous)->position;
 		size_t reached = 0; int skipped = 0, failures = 0;
+		if (routeSearches)
+		{
+			// 多くは第一候補どうしがつながる。その区間と、つながらない時に試す候補を先に並列で解く。
+			Array<RouteSearches::Request> requests;
+			for (size_t i = 0; i < waypoints.size(); ++i)
+			{
+				const Vec3 from = i > 0 ? waypoints[i - 1].front() : previousPosition;
+				for (const Vec3& option : waypoints[i]) { requests << RouteSearches::Request{ from, option, RoadType::Arterial }; }
+			}
+			routeSearches->prepare(world, requests);
+		}
 		for (size_t i = 0; i < waypoints.size(); ++i)
 		{
+			if (routeSearches)
+			{
+				Array<RouteSearches::Request> requests;
+				for (const Vec3& option : waypoints[i]) { requests << RouteSearches::Request{ previousPosition, option, RoadType::Arterial }; }
+				routeSearches->prepare(world, requests);
+			}
 			bool linked = false;
 			for (const Vec3& option : waypoints[i])
 			{

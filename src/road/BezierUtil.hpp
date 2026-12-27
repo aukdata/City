@@ -1,4 +1,6 @@
 ﻿#pragma once
+#include <Siv3D.hpp>
+#include <array>
 
 /// @brief 接線ベクトルから XZ 平面の右方向（Y=0）を求める
 /// @param tan  接線ベクトル（正規化済みでなくても可）
@@ -20,7 +22,7 @@ struct CubicBezier
 	/// @brief 弧長テーブルのサンプル数
 	static constexpr int SAMPLES = 50;
 
-	Array<float> arcTable;   ///< サンプル点での累積弧長 (size = SAMPLES+1)
+	std::array<float, SAMPLES + 1> arcTable{};   ///< サンプル点での累積弧長
 	float        totalLength = 0.0f;
 
 	CubicBezier() = default;

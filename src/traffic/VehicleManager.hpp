@@ -186,7 +186,9 @@ private:
 	bool hasConflictingTraffic(const Vehicle& v, int nodeId, int edgeId, const SimGraph& simGraph) const;
 
 	// --- 車線変更 ---
-	void tryLaneChange(Vehicle& v, const SimGraph& simGraph);
+	/// @param routedLane 経路の次の道へ進める車線（なければ -1）
+	void tryLaneChange(Vehicle& v, const SimGraph& simGraph, int routedLane);
+	Array<int> m_routeTargetLanes; ///< update() の間だけ使う、各車の経路上の次の車線
 
 	// --- 経路リクエスト ---
 	void requestRoute(Vehicle& v, const SimGraph& simGraph);

@@ -1,4 +1,5 @@
 ﻿#include "TrainManager.hpp"
+#include <bit>
 #include "TrainNetwork.hpp"
 #include "TrainConsist.hpp"
 #include "RailTimetable.hpp"
@@ -197,6 +198,19 @@ float TrainManager::targetSpeed(const Train& train) const
 	return speed;
 }
 
+Array<int> TrainManager::plannedServiceRoute(const TrainSchedule& schedule, uint64 network)
+{
+	// 前の列車が区間を空けるまで毎フレーム同じ経路が要るので、線路とダイヤが変わるまで使い回す。
+	uint64 key = network;
+	const auto add = [&](uint64 value) { key = (key ^ value) * 1099511628211ULL; };
+	for (const auto& stop : schedule.stops) { add(static_cast<uint32>(stop.stationNodeId)); add(std::bit_cast<uint32>(stop.dwellSec)); }
+	add(static_cast<uint32>(schedule.firstDepartureMinute)); add(static_cast<uint32>(schedule.lastDepartureMinute));
+	add(std::bit_cast<uint32>(schedule.headwaySec)); add(static_cast<uint64>(schedule.type)); add(schedule.reverseNext ? 1 : 2);
+	auto& cached = m_serviceRoutes[schedule.id];
+	if (cached.key != key) { cached.key = key; cached.route = buildServiceRoute(schedule); }
+	return cached.route;
+}
+
 Array<int> TrainManager::buildServiceRoute(const TrainSchedule& schedule) const
 {
 	if (!RailTimetable::validate(*m_network, schedule).isEmpty()) { return {}; }
@@ -248,10 +262,12 @@ Train TrainManager::makeScheduledTrain(const TrainSchedule& schedule, Array<int>
 
 void TrainManager::spawnScheduledTrains(GameTime now)
 {
+	Optional<uint64> signature;
 	for (auto& schedule : m_network->schedules())
 	{
 		if (!RailTimetable::dueDeparture(schedule, now)) { continue; }
-		auto route = buildServiceRoute(schedule);
+		if (!signature) { signature = m_network->routingSignature(); }
+		auto route = plannedServiceRoute(schedule, *signature);
 		int origin = serviceStop(schedule,0,schedule.reverseNext).stationNodeId;
 		if (!canReserveRoute(route, schedule.type, origin)) { continue; }
 		// 単線は両方向で共有、複線は進行方向の軌道だけを予約する。

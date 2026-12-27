@@ -48,8 +48,8 @@ struct SimGraph
 		Array<LaneConnection> laneConnections;  ///< 交差点内の車線接続（旋回パス）
 	};
 
-	HashTable<int, Edge> edges;
-	HashTable<int, Node> nodes;
+	IdTable<Edge> edges;
+	IdTable<Node> nodes;
 
 	/// @brief RoadNetwork から SimGraph を構築する
 	static SimGraph build(const RoadNetwork& network)

@@ -5,7 +5,7 @@
 #include "RoadNodeIndex.hpp"
 #include "StreetProfile.hpp"
 #include "../debug/DebugLog.hpp"
-#include <future>
+#include "../sim/ParallelJobs.hpp"
 #include <numeric>
 #include <queue>
 
@@ -412,26 +412,33 @@ namespace VillageConnections
 		auto accessIndex = makeAccessIndex(roads);
 		Array<int> additions(settlements.size(), 0);
 		int examined = 0;
-		for (const auto& pair : candidates)
+		struct Attempt { Access from, to; };
+		struct Plan
 		{
-			if (examined++ >= config.network_regionalCandidateLimit || result.trials >= config.network_regionalRoutingAttemptLimit)
-			{
-				result.budgetDeferred = result.candidates - examined + 1; break;
-			}
-			const auto first = primaryAccess(settlements[pair.a], world, roads, accessIndex), second = primaryAccess(settlements[pair.b], world, roads, accessIndex);
-			if (first.id && second.id && *first.id == *second.id) { continue; }
-			const bool disconnected = differentComponents(first, second, components);
-			if (!disconnected && (additions[pair.a] >= config.network_regionalExtraLinks || additions[pair.b] >= config.network_regionalExtraLinks)) { continue; }
-			const double limit = distanceLimit(pair);
-			const double oldForward = first.id && second.id ? shortestDistance(roads, *first.id, *second.id, limit) : Math::Inf;
-			const double oldBackward = first.id && second.id ? shortestDistance(roads, *second.id, *first.id, limit) : Math::Inf;
-			const double oldWorst = Max(oldForward, oldBackward);
-			if (std::isfinite(oldWorst) && oldWorst + first.offset + second.offset < pair.direct * config.network_regionalDetourRatio) { continue; }
-			++result.detours;
+			Access first, second;
+			bool disconnected = false, detour = false, prefectural = false;
+			double limit = 0, oldForward = Math::Inf, oldBackward = Math::Inf, oldWorst = Math::Inf;
+			Array<Attempt> attempts;
+		};
+		/// 今の道路網で、この組に新しい道が要るかと、端点の組み合わせを調べる。
+		const auto planPair = [&](const Candidate& pair)
+		{
+			Plan plan;
+			plan.first = primaryAccess(settlements[pair.a], world, roads, accessIndex);
+			plan.second = primaryAccess(settlements[pair.b], world, roads, accessIndex);
+			const auto& first = plan.first; const auto& second = plan.second;
+			if (first.id && second.id && *first.id == *second.id) { return plan; }
+			plan.disconnected = differentComponents(first, second, components);
+			if (!plan.disconnected && (additions[pair.a] >= config.network_regionalExtraLinks || additions[pair.b] >= config.network_regionalExtraLinks)) { return plan; }
+			plan.limit = distanceLimit(pair);
+			plan.oldForward = first.id && second.id ? shortestDistance(roads, *first.id, *second.id, plan.limit) : Math::Inf;
+			plan.oldBackward = first.id && second.id ? shortestDistance(roads, *second.id, *first.id, plan.limit) : Math::Inf;
+			plan.oldWorst = Max(plan.oldForward, plan.oldBackward);
+			if (std::isfinite(plan.oldWorst) && plan.oldWorst + first.offset + second.offset < pair.direct * config.network_regionalDetourRatio) { return plan; }
+			plan.detour = true;
+			plan.prefectural = settlements[pair.a].kind != Kind::RuralSettlement || settlements[pair.b].kind != Kind::RuralSettlement;
 			const auto fromChoices = accessChoices(settlements[pair.a], first, second.position, roads, accessIndex);
 			const auto toChoices = accessChoices(settlements[pair.b], second, first.position, roads, accessIndex);
-			const bool prefectural = settlements[pair.a].kind != Kind::RuralSettlement || settlements[pair.b].kind != Kind::RuralSettlement;
-			RoadEdge road; GeneratedStreet::apply(road, GeneratedStreet::describe(prefectural ? GeneratedStreet::Role::Regional : GeneratedStreet::Role::Local));
 			Array<std::pair<double, std::pair<size_t, size_t>>> endpoints;
 			for (size_t a = 0; a < fromChoices.size(); ++a) for (size_t b = 0; b < toChoices.size(); ++b)
 			{
@@ -439,29 +446,73 @@ namespace VillageConnections
 					+ 2 * (fromChoices[a].offset + toChoices[b].offset), std::pair{a, b});
 			}
 			endpoints.sort();
-			bool accepted = false;
-			// 端点の組ごとの線形探索は道路網に依存しないため、先に並列で解き、元の順で評価する。
-			const size_t attempts = Min(endpoints.size(), static_cast<size_t>(kAccessCandidates));
-			Array<std::future<Optional<RoadAlignment::Result>>> searches;
-			for (size_t attempt = 0; attempt < attempts; ++attempt)
+			for (size_t i = 0; i < Min(endpoints.size(), static_cast<size_t>(kAccessCandidates)); ++i)
 			{
-				const auto& from = fromChoices[endpoints[attempt].second.first];
-				const auto& to = toChoices[endpoints[attempt].second.second];
-				searches << std::async(std::launch::async, [&world, &config, from, to, roadType = road.roadType]() -> Optional<RoadAlignment::Result>
-				{
-					if (from.position.distanceFrom(to.position) < kMinimumDistance) { return none; }
-					return RoadAlignment::find(world, from.position, to.position, roadType,
-						config.routing_generatedExpansionLimit, TransportMode::Road, config.roads_maximumGeneratedViaductHeight);
-				});
+				plan.attempts << Attempt{fromChoices[endpoints[i].second.first], toChoices[endpoints[i].second.second]};
 			}
-			for (size_t attempt = 0; attempt < attempts; ++attempt)
+			return plan;
+		};
+		const auto roadTemplate = [](bool prefectural)
+		{
+			RoadEdge road; GeneratedStreet::apply(road, GeneratedStreet::describe(prefectural ? GeneratedStreet::Role::Regional : GeneratedStreet::Role::Local));
+			return road;
+		};
+		// 線形探索は端点と道路種別だけで決まり、道路網に依存しない。先の組の分もまとめて並列に解き、
+		// 採否は元の順で決める。途中で道が増えて端点が変わった組だけ、その時に解き直す。
+		using SearchKey = std::array<double, 7>;
+		std::map<SearchKey, Optional<RoadAlignment::Result>> searched;
+		const auto searchKey = [](const Attempt& attempt, RoadType type)
+		{
+			return SearchKey{attempt.from.position.x, attempt.from.position.y, attempt.from.position.z,
+				attempt.to.position.x, attempt.to.position.y, attempt.to.position.z, static_cast<double>(type)};
+		};
+		const std::array<RoadType, 2> searchTypes{roadTemplate(false).roadType, roadTemplate(true).roadType};
+		constexpr size_t kLookahead = 16;
+		const auto searchAhead = [&](size_t firstPair)
+		{
+			const size_t count = Min(candidates.size() - firstPair, kLookahead);
+			Array<Plan> plans(count);
+			ParallelJobs::run(static_cast<int>(count), [&](int i) { plans[i] = planPair(candidates[firstPair + i]); });
+			struct Search { Attempt attempt; RoadType type; Optional<RoadAlignment::Result>* output; };
+			Array<Search> searches;
+			for (const auto& plan : plans)
+			{
+				for (const auto& attempt : plan.attempts)
+				{
+					if (attempt.from.position.distanceFrom(attempt.to.position) < kMinimumDistance) { continue; }
+					const RoadType type = searchTypes[plan.prefectural];
+					const auto [item, inserted] = searched.try_emplace(searchKey(attempt, type));
+					if (inserted) { searches << Search{attempt, type, &item->second}; }
+				}
+			}
+			ParallelJobs::run(static_cast<int>(searches.size()), [&](int i)
+			{
+				const auto& search = searches[i];
+				*search.output = RoadAlignment::find(world, search.attempt.from.position, search.attempt.to.position, search.type,
+					config.routing_generatedExpansionLimit, TransportMode::Road, config.roads_maximumGeneratedViaductHeight);
+			});
+		};
+		for (size_t pairIndex = 0; pairIndex < candidates.size(); ++pairIndex)
+		{
+			const auto& pair = candidates[pairIndex];
+			if (examined++ >= config.network_regionalCandidateLimit || result.trials >= config.network_regionalRoutingAttemptLimit)
+			{
+				result.budgetDeferred = result.candidates - examined + 1; break;
+			}
+			const Plan plan = planPair(pair);
+			if (!plan.detour) { continue; }
+			const auto& [first, second, disconnected, detour, prefectural, limit, oldForward, oldBackward, oldWorst, choices] = plan;
+			++result.detours;
+			const RoadEdge road = roadTemplate(prefectural);
+			bool accepted = false;
+			for (const auto& attempt : choices)
 			{
 				if (result.trials >= config.network_regionalRoutingAttemptLimit) { break; }
-				const auto& from = fromChoices[endpoints[attempt].second.first];
-				const auto& to = toChoices[endpoints[attempt].second.second];
-				if (from.position.distanceFrom(to.position) < kMinimumDistance) { continue; }
+				if (attempt.from.position.distanceFrom(attempt.to.position) < kMinimumDistance) { continue; }
 				++result.trials;
-				const auto alignment = searches[attempt].get();
+				const auto key = searchKey(attempt, road.roadType);
+				if (!searched.contains(key)) { searchAhead(pairIndex); }
+				const auto& alignment = searched.at(key);
 				if (!alignment || !std::isfinite(alignment->cost) || alignment->cost > pair.direct * config.network_regionalMaximumCostRatio) { continue; }
 				RoadNetwork proposed = roads;
 				// 孤立集落には本物の端点を作り、失敗時はコピーごと破棄する。
@@ -472,7 +523,7 @@ namespace VillageConnections
 						existing && proposed.getNode(*existing)->position.distanceFrom(access.position) < .5) { return *existing; }
 					return proposed.addNode(access.position);
 				};
-				const int start = anchor(first), goal = anchor(second);
+				const int start = anchor(plan.first), goal = anchor(plan.second);
 				const int firstNewEdgeId = proposed.nextEdgeId();
 				auto added = RoadAutoPlace::buildAlignment(proposed, world, alignment->curves, road, .5f);
 				if (added.isEmpty()) { continue; }

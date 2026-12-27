@@ -94,7 +94,7 @@ namespace
 void RiverNetwork::generate(double width, double depth, const std::function<double(double,double)>& height,
 	const std::function<bool(double,double)>& marine, bool sourcesOnly,bool seaOnly)
 {
-	waterSources.clear(); reaches.clear(); m_index.clear(); m_statistics={};
+	waterSources.clear(); reaches.clear(); m_index.clear(); m_fineColumns=m_fineRows=0; m_statistics={};
 	const auto& settings=GenerationSettings::get();
 	const Drainage drainage{width,depth,height,marine,seaOnly};
 	const int threshold=settings.rivers_minimumCatchmentCells;
@@ -607,6 +607,7 @@ void RiverNetwork::generate(double width, double depth, const std::function<doub
 		for (int z=static_cast<int>(Floor(reach.bounds.y/512)); z<=static_cast<int>(Floor(reach.bounds.br().y/512)); ++z)
 			for (int x=static_cast<int>(Floor(reach.bounds.x/512)); x<=static_cast<int>(Floor(reach.bounds.br().x/512)); ++x) { m_index[key(x,z)] << reachId; }
 	}
+	buildFineIndex(width,depth);
 	m_statistics.spillways=spillways;
 	m_statistics.unresolved=sinks;
 	// 堤防のある緩流で、川から 300m 離れた地面が水面よりどれだけ高いか。大きいほど川が溝の底を流れている。

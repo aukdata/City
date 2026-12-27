@@ -9,6 +9,7 @@
 #include "../railway/RailTimetable.hpp"
 #include "../railway/RailDepotBuilder.hpp"
 #include "../debug/DebugLog.hpp"
+#include "../sim/ParallelJobs.hpp"
 
 /// @brief 近接駅の接続ごとに複数の地形回廊と縦断施工費を比較して線形を選ぶ。
 namespace RailwayAlignment
@@ -142,9 +143,14 @@ namespace RailwayAlignment
 				};
 				Array<Vec3> bestPoints; Array<double> bestHeights; double bestCost=Math::Inf; int chosen=-1;
 				lastProfileFeasible=false;
-				for (int alternative=0;alternative<5;++alternative)
+				// 5通りの線形は互いに独立しているので並列に求め、採否はこれまでどおり順に決める。
+				constexpr int kAlternatives=5;
+				struct Alternative { Array<Vec3> points; RailCostProfile::Result profile; bool planned=false; };
+				Array<Alternative> planned(kAlternatives);
+				ParallelJobs::run(kAlternatives,[&](int alternative)
 				{
-					Array<Vec3> points=startLead;
+					auto& [points,profile,finished]=planned[alternative];
+					points=startLead;
 					// 解析曲線候補は探索経路を使わないため、破棄されていた5回目の探索を省く。
 					if (alternative < 4)
 					{
@@ -179,7 +185,7 @@ namespace RailwayAlignment
 						auto coarse = finder.samplePath(path, 2);
 						if (coarse.size() < 2)
 						{
-							continue;
+							return;
 						}
 						coarse.front() = routeStart;
 						coarse.back() = routeEnd;
@@ -252,7 +258,7 @@ namespace RailwayAlignment
 					{
 						return point.x<0 || point.z<0 || point.x>=WORLD_SIZE || point.z>=WORLD_SIZE
 							|| !world.getChunk({static_cast<int>(point.x)/CHUNK_SIZE,static_cast<int>(point.z)/CHUNK_SIZE});
-					})) { continue; }
+					})) { return; }
 					Array<RailCostProfile::Sample> samples;
 					for (size_t i=0;i<points.size();++i)
 					{
@@ -279,12 +285,17 @@ namespace RailwayAlignment
 						for (int k=0;k<=8;++k) { endHeights << Math::Lerp(Max(last.minimum,last.roadClearance),Min(last.maximum,last.underpass),k/8.0); }
 						endHeights << Clamp(start.y,last.minimum,last.maximum);
 					}
-					RailCostProfile::Result profile;
 					for (const double endHeight : endHeights)
 					{
 						auto attempt=RailCostProfile::solve(samples,start.y,endHeight,GenerationSettings::get().railway_maximumGrade*.97);
 						if (attempt.feasible && (!profile.feasible || attempt.cost<profile.cost)) { profile=std::move(attempt); }
 					}
+					finished=true;
+				});
+				for (int alternative=0;alternative<kAlternatives;++alternative)
+				{
+					auto& [points,profile,finished]=planned[alternative];
+					if (!finished) { continue; }
 					if (audit) { audit->candidates << CandidateAudit{alternative,profile.feasible,Math::Inf,0}; }
 					DBG_LOG(U"[RailCostCandidate] line={} variant={} feasible={} cost={:.0f} points={}"_fmt(lines,alternative,profile.feasible,profile.cost,points.size()));
 					lastProfileFeasible|=profile.feasible;

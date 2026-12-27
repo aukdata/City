@@ -612,7 +612,7 @@ bool RoadBinary::writeGlobal(const FilePath& path, const RoadNetwork& network, S
 			|| !validateCount(static_cast<uint32>(plan.edgeIds.size()), kMaxRouteEdgeCount, U"plan.edges")
 			|| !validateCount(static_cast<uint32>(plan.viaPoints.size()), kMaxRouteEdgeCount, U"plan.via")) { return false; }
 	}
-	if (!write(path, 0, 0, network.nodes(), network.edges()))
+	if (!write(path, 0, 0, network.nodes().toArray(), network.edges().toArray()))
 		return false;
 
 	// RoadObject をファイル末尾に追記

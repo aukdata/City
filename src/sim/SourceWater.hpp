@@ -6,6 +6,9 @@
 #include <istream>
 #include <limits>
 #include <vector>
+#include <algorithm>
+#include <utility>
+#include <cstdint>
 #include <ostream>
 #include <unordered_map>
 
@@ -39,6 +42,8 @@ public:
 	int snapshotVersion() const { return m_channels.empty() ? 1 : 2; }
 	/// @brief Advance owned land water; prescribed ocean cells are excluded from its ledger.
 	void advance(double seconds);
+	/// @brief Equivalent to repeated advance() calls, integrating independent river basins in parallel.
+	void advanceMany(int steps, double seconds);
 	/// @brief Reconstruct a shared head against the actual visible terrain height.
 	Sample sample(double x, double z, double terrainHeight) const;
 	/// @brief Channel geometry near a point; fixed for the routed topology, so renderers may cache it.
@@ -76,6 +81,18 @@ private:
 	std::vector<double> m_channelVolume,m_channelArea,m_channelResidence,m_channelFlow,m_mapDepth;
 	std::vector<std::size_t> m_channelOrder;
 	std::unordered_map<std::int64_t,std::vector<std::size_t>> m_channelIndex;
+	/// @brief Channels within the dry-bank reach of each 32 m cell, in routing order; most cells hold none.
+	static constexpr double kFineCell=32.0;
+	int m_fineColumns=0,m_fineRows=0;
+	std::vector<std::uint32_t> m_fineOffsets,m_fineChannels;
+	void buildFineIndex();
+	/// @brief Channel range for a point inside the map; every channel sample() can use there is included.
+	std::pair<const std::uint32_t*,const std::uint32_t*> nearbyChannels(double x,double z) const
+	{
+		const int cx=std::min(static_cast<int>(x/kFineCell),m_fineColumns-1),cz=std::min(static_cast<int>(z/kFineCell),m_fineRows-1);
+		const auto cell=static_cast<std::size_t>(cz)*m_fineColumns+cx;
+		return {m_fineChannels.data()+m_fineOffsets[cell],m_fineChannels.data()+m_fineOffsets[cell+1]};
+	}
 	double m_channelInitial=0,m_channelInjected=0,m_channelOutflow=0,m_supplyScale=1;
 	double channelVolume() const;
 	/// @brief Nearest wet channel found so far while sampling one point.

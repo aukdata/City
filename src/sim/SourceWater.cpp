@@ -1,4 +1,6 @@
 ﻿#include "SourceWater.hpp"
+#include "ParallelJobs.hpp"
+#include <algorithm>
 #include <limits>
 
 namespace
@@ -100,6 +102,81 @@ void SourceWater::advance(double seconds)
 	}
 }
 
+void SourceWater::advanceMany(int steps,double seconds)
+{
+	if (!std::isfinite(seconds) || seconds<=0 || steps<0) { throw std::invalid_argument("Invalid river timestep"); }
+	if (steps<=1 || m_channels.empty()) { for (int step=0;step<steps;++step) { advance(seconds); }return; }
+	// The first ordinary step prepares the decay table. Rivers never exchange water with another
+	// basin, so each basin can then be integrated through all remaining steps on its own.
+	advance(seconds);--steps;
+	const std::size_t count=m_channels.size();
+	std::vector<std::size_t> basin(count);
+	std::vector<std::vector<std::size_t>> basins;
+	for (auto it=m_channelOrder.rbegin();it!=m_channelOrder.rend();++it)
+	{
+		const int next=m_channels[*it].downstream;
+		if (next>=0) { basin[*it]=basin[static_cast<std::size_t>(next)]; }
+		else { basin[*it]=basins.size();basins.emplace_back(); }
+	}
+	for (const auto index:m_channelOrder) { basins[basin[index]].push_back(index); }
+	std::sort(basins.begin(),basins.end(),[](const auto& a,const auto& b) { return a.size()>b.size(); });
+	std::vector<double> injected(basins.size(),0),outflow(basins.size(),0);
+	ParallelJobs::run(static_cast<int>(basins.size()),[&](int job)
+	{
+		// Upstream-to-downstream order with compact local copies keeps the whole basin in cache.
+		const auto& members=basins[static_cast<std::size_t>(job)];
+		struct Reach { double volume=0,flow=0,supplied=0,decay=0,gain=0,incoming=0;int downstream=-1; };
+		std::vector<Reach> reaches(members.size());
+		std::vector<std::pair<std::size_t,int>> local(members.size());
+		for (std::size_t i=0;i<members.size();++i) { local[i]={members[i],static_cast<int>(i)}; }
+		std::sort(local.begin(),local.end());
+		for (std::size_t i=0;i<members.size();++i)
+		{
+			const auto index=members[i];const auto& channel=m_channels[index];auto& reach=reaches[i];
+			reach.volume=m_channelVolume[index];reach.flow=m_channelFlow[index];
+			reach.supplied=channel.inlet*m_supplyScale*seconds;reach.decay=m_channelDecay[index];
+			reach.gain=m_channelRelease[index]/(seconds/m_channelResidence[index]);reach.downstream=channel.downstream;
+			if (channel.downstream>=0)
+			{
+				reach.downstream=std::lower_bound(local.begin(),local.end(),std::pair<std::size_t,int>{static_cast<std::size_t>(channel.downstream),-1})->second;
+			}
+		}
+		double added=0,drained=0;
+		for (int step=0;step<steps;++step)
+		{
+			bool still=true;
+			for (auto& reach:reaches)
+			{
+				const double incoming=reach.incoming+reach.supplied,before=reach.volume;
+				added+=reach.supplied;reach.incoming=0;
+				if (reach.downstream==-1) { reach.volume+=incoming;reach.flow=0;still=still && reach.volume==before;continue; }
+				const double transferred=std::max(0.0,reach.volume+incoming-(reach.volume*reach.decay+incoming*reach.gain));
+				reach.volume+=incoming-transferred;reach.flow=transferred;
+				still=still && reach.volume==before;
+				if (reach.downstream==-2) { drained+=transferred; }
+				else { reaches[static_cast<std::size_t>(reach.downstream)].incoming+=transferred; }
+			}
+			if (still)
+			{
+				// Unchanged volumes reproduce themselves, so only the ledgers would move.
+				const int rest=steps-step-1;double supplied=0,left=0;
+				for (const auto& reach:reaches) { supplied+=reach.supplied;if (reach.downstream==-2) { left+=reach.flow; } }
+				added+=supplied*rest;drained+=left*rest;
+				break;
+			}
+		}
+		for (std::size_t i=0;i<members.size();++i)
+		{
+			m_channelVolume[members[i]]=reaches[i].volume;
+			m_channelFlow[members[i]]=reaches[i].downstream==-1 ? 0 : reaches[i].flow/seconds;
+		}
+		injected[static_cast<std::size_t>(job)]=added;outflow[static_cast<std::size_t>(job)]=drained;
+	});
+	for (std::size_t i=0;i<basins.size();++i) { m_channelInjected+=injected[i];m_channelOutflow+=outflow[i]; }
+	m_channelsSettled=false;m_elapsed+=seconds*steps;m_revision+=steps;++m_surfaceRevision;
+	for (std::size_t i=0;i<count;++i) { m_mapDepth[i]=channelDepth(i); }
+}
+
 namespace
 {
 	/// @brief Stable signed bucket key, including points just outside the map.
@@ -152,7 +229,36 @@ void SourceWater::configureChannels(std::vector<Channel> channels)
 		{ for (int x=static_cast<int>(std::floor((std::min(c.x0,c.x1)-margin)/512));x<=static_cast<int>(std::floor((std::max(c.x0,c.x1)+margin)/512));++x)
 			{ m_channelIndex[channelKey(x,z)].push_back(i); } }
 	}
+	buildFineIndex();
 	m_channelInitial=channelVolume();m_mapDepth.resize(count);for (std::size_t i=0;i<count;++i) { m_mapDepth[i]=channelDepth(i); }++m_revision;++m_surfaceRevision;
+}
+
+void SourceWater::buildFineIndex()
+{
+	m_fineColumns=std::max(1,static_cast<int>(std::ceil(m_width/kFineCell)));m_fineRows=std::max(1,static_cast<int>(std::ceil(m_height/kFineCell)));
+	const auto visit=[&](auto&& accept)
+	{
+		for (const auto i:m_channelOrder)
+		{
+			const auto& c=m_channels[i];
+			// Half a cell diagonal covers every point of the cell; the wider end covers every width along the reach.
+			const double reach=std::max(c.width0,c.width1)*.5+kDryBankSupport+kFineCell*.7072;
+			const auto cellOf=[](double value,int count) { return std::clamp(static_cast<int>(std::floor(value/kFineCell)),0,count-1); };
+			for (int z=cellOf(std::min(c.z0,c.z1)-reach,m_fineRows);z<=cellOf(std::max(c.z0,c.z1)+reach,m_fineRows);++z)
+			{
+				for (int x=cellOf(std::min(c.x0,c.x1)-reach,m_fineColumns);x<=cellOf(std::max(c.x0,c.x1)+reach,m_fineColumns);++x)
+				{
+					if (channelGeometry(i,(x+.5)*kFineCell,(z+.5)*kFineCell).distance<=reach) { accept(static_cast<std::size_t>(z)*m_fineColumns+x,static_cast<std::uint32_t>(i)); }
+				}
+			}
+		}
+	};
+	m_fineOffsets.assign(static_cast<std::size_t>(m_fineColumns)*m_fineRows+1,0);
+	visit([&](std::size_t cell,std::uint32_t) { ++m_fineOffsets[cell+1]; });
+	for (std::size_t i=1;i<m_fineOffsets.size();++i) { m_fineOffsets[i]+=m_fineOffsets[i-1]; }
+	m_fineChannels.resize(m_fineOffsets.back());
+	std::vector<std::uint32_t> next(m_fineOffsets.begin(),m_fineOffsets.end()-1);
+	visit([&](std::size_t cell,std::uint32_t channel) { m_fineChannels[next[cell]++]=channel; });
 }
 
 bool SourceWater::ocean(int x,int z) const
@@ -167,14 +273,13 @@ SourceWater::Sample SourceWater::sample(double x,double z,double terrainHeight) 
 	if (ocean(static_cast<int>(gx),static_cast<int>(gz))) { return {0.0,-terrainHeight,true}; }
 	if (!m_channels.empty())
 	{
-		const auto found=m_channelIndex.find(channelKey(static_cast<int>(x/512),static_cast<int>(z/512)));
 		ChannelHead state{terrainHeight};
-		if (found!=m_channelIndex.end()) { for (const auto i:found->second)
+		for (auto [i,last]=nearbyChannels(x,z);i!=last;++i)
 		{
-			const auto candidate=channelGeometry(i,x,z);
+			const auto candidate=channelGeometry(*i,x,z);
 			if (candidate.distance>candidate.halfWidth+kDryBankSupport) { continue; }
 			applyChannel(candidate,state);
-		} }
+		}
 		// Extrapolate the hydraulic head through the dry bank, rather than lowering dry vertices
 		// to ground minus 5 cm. Signed terrain/width clipping keeps the outside bank dry.
 		return {state.head,std::min(state.head-terrainHeight,state.bankClip),false};
@@ -219,11 +324,9 @@ void SourceWater::applyChannel(const ChannelCandidate& candidate,ChannelHead& st
 void SourceWater::channelCandidates(double x,double z,std::vector<ChannelCandidate>& out) const
 {
 	if (m_channels.empty() || x < 0.0 || z < 0.0 || x > m_width || z > m_height) { return; }
-	const auto found=m_channelIndex.find(channelKey(static_cast<int>(x/512),static_cast<int>(z/512)));
-	if (found==m_channelIndex.end()) { return; }
-	for (const auto i:found->second)
+	for (auto [i,last]=nearbyChannels(x,z);i!=last;++i)
 	{
-		const auto candidate=channelGeometry(i,x,z);
+		const auto candidate=channelGeometry(*i,x,z);
 		if (candidate.distance<=candidate.halfWidth+kDryBankSupport) { out.push_back(candidate); }
 	}
 }

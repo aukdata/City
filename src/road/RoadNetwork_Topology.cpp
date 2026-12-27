@@ -377,7 +377,7 @@ bool RoadNetwork::spreadIntersectionTangents()
 	constexpr float kMinAngleDeg = 45.0;
 	int adjustedNodes = 0;
 
-	for (RoadNode& node : m_nodes)
+	for (RoadNode& node : m_nodes.writable())
 	{
 		if (node.id < 0 || node.attachments.size() < 3) continue;
 
@@ -1063,12 +1063,13 @@ bool RoadNetwork::resolveIntersections(int sinceEdgeId, Array<int>* trackedEdges
 	struct EdgeAABB { int id; float minX, minZ, maxX, maxZ; };
 
 	// AABB を計算するラムダ
-	auto computeAABB = [this](int edgeId) -> EdgeAABB
+	// 読むだけなので const で引く。複製した道路網と共有しているページを、ここで切り離さない。
+	auto computeAABB = [&self = std::as_const(*this)](int edgeId) -> EdgeAABB
 	{
-		const RoadEdge* e = getEdge(edgeId);
+		const RoadEdge* e = self.getEdge(edgeId);
 		if (!e) return { -1, 0, 0, 0, 0 };
-		const RoadNode* na = getNode(e->nodeA);
-		const RoadNode* nb = getNode(e->nodeB);
+		const RoadNode* na = self.getNode(e->nodeA);
+		const RoadNode* nb = self.getNode(e->nodeB);
 		if (!na || !nb) return { -1, 0, 0, 0, 0 };
 		const float x0 = static_cast<float>(Min({ na->position.x, nb->position.x, e->ctrlA.x, e->ctrlB.x }));
 		const float x1 = static_cast<float>(Max({ na->position.x, nb->position.x, e->ctrlA.x, e->ctrlB.x }));
@@ -1096,23 +1097,31 @@ bool RoadNetwork::resolveIntersections(int sinceEdgeId, Array<int>* trackedEdges
 		dirtyBatch.sort();
 		dirtyEdges.clear();
 
-		// 空間グリッドを構築（全有効エッジの AABB をセルに登録）
+		// 空間グリッドを構築する。候補を探すのはダーティエッジの周りだけなので、その外接範囲に触れるエッジだけをセルに登録する。
 		HashTable<int64, Array<int>> grid;
 		HashTable<int, EdgeAABB> aabbCache;
-		HashSet<int> allEdgeSet;
+		HashSet<int> removedEdges; ///< この回の途中で分割・統合されて消えたエッジ
+		int dirtyX0 = Largest<int>, dirtyZ0 = Largest<int>, dirtyX1 = Smallest<int>, dirtyZ1 = Smallest<int>;
+		for (const int id : dirtyBatch)
+		{
+			const auto aabb = computeAABB(id);
+			if (aabb.id < 0) continue;
+			dirtyX0 = Min(dirtyX0, static_cast<int>(std::floor(aabb.minX * INV_CELL))); dirtyX1 = Max(dirtyX1, static_cast<int>(std::floor(aabb.maxX * INV_CELL)));
+			dirtyZ0 = Min(dirtyZ0, static_cast<int>(std::floor(aabb.minZ * INV_CELL))); dirtyZ1 = Max(dirtyZ1, static_cast<int>(std::floor(aabb.maxZ * INV_CELL)));
+		}
 
 		for (const RoadEdge& e : m_edges)
 		{
 			if (e.id < 0) continue;
-			allEdgeSet.insert(e.id);
 			auto aabb = computeAABB(e.id);
 			if (aabb.id < 0) continue;
-			aabbCache[e.id] = aabb;
 
 			const int cx0 = static_cast<int>(std::floor(aabb.minX * INV_CELL));
 			const int cz0 = static_cast<int>(std::floor(aabb.minZ * INV_CELL));
 			const int cx1 = static_cast<int>(std::floor(aabb.maxX * INV_CELL));
 			const int cz1 = static_cast<int>(std::floor(aabb.maxZ * INV_CELL));
+			if (cx1 < dirtyX0 || cx0 > dirtyX1 || cz1 < dirtyZ0 || cz0 > dirtyZ1) continue;
+			aabbCache[e.id] = aabb;
 			for (int cz = cz0; cz <= cz1; ++cz)
 				for (int cx = cx0; cx <= cx1; ++cx)
 					grid[cellKey(cx, cz)] << e.id;
@@ -1120,7 +1129,7 @@ bool RoadNetwork::resolveIntersections(int sinceEdgeId, Array<int>* trackedEdges
 
 		for (const int dirtyId : dirtyBatch)
 		{
-			if (!allEdgeSet.contains(dirtyId)) continue;
+			if (removedEdges.contains(dirtyId)) continue;
 			const auto aabbIt = aabbCache.find(dirtyId);
 			if (aabbIt == aabbCache.end()) continue;
 			const auto& aabb1 = aabbIt->second;
@@ -1147,7 +1156,7 @@ bool RoadNetwork::resolveIntersections(int sinceEdgeId, Array<int>* trackedEdges
 			sortedCandidates.sort();
 			for (const int otherId : sortedCandidates)
 			{
-				if (!allEdgeSet.contains(otherId)) continue;
+				if (removedEdges.contains(otherId)) continue;
 
 				const RoadEdge* e2 = getEdge(otherId);
 				if (!e1 || !e2) break;
@@ -1254,9 +1263,9 @@ bool RoadNetwork::resolveIntersections(int sinceEdgeId, Array<int>* trackedEdges
 				getNode(splitNodeId)->type=getNode(splitNodeId)->attachments.size()>2 ? NodeType::Intersection : NodeType::Joint;
 				for (const int id : getNode(splitNodeId)->edgeIds()) dirtyEdges.insert(id);
 
-				// 削除済みエッジをセットから除去
-				allEdgeSet.erase(dirtyId);
-				allEdgeSet.erase(otherId);
+				// この回ではもう調べない
+				removedEdges.insert(dirtyId);
+				removedEdges.insert(otherId);
 
 				everFound = true;
 				break;  // e1 は削除されたのでこのダーティエッジの処理を終了
@@ -1394,7 +1403,7 @@ int RoadNetwork::mergeShortEdges(float minLength)
 	while (changed)
 	{
 		changed = false;
-		for (auto& edge : m_edges)
+		for (auto& edge : m_edges.writable())
 		{
 			if (edge.id < 0) continue;
 			if (edge.length > minLength) continue;

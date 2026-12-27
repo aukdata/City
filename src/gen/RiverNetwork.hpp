@@ -2,6 +2,7 @@
 #include "GenerationSettings.hpp"
 #include <Siv3D.hpp>
 #include <functional>
+#include "../sim/ParallelJobs.hpp"
 #include "../debug/DebugLog.hpp"
 
 /// @brief 流域の集水・合流・下流への河床低下を共有する河川網。単位はm。
@@ -22,15 +23,13 @@ public:
 	Sample nearest(Vec2 point) const
 	{
 		Sample result;
-		const auto found=m_index.find(key(static_cast<int>(point.x/512),static_cast<int>(point.y/512))); if (found==m_index.end()) { return result; }
-		for (const int id : found->second)
+		if (const int cell=fineCell(point); cell>=0)
 		{
-			const auto& reach=reaches[id]; const Vec2 a{reach.start.x,reach.start.z},b{reach.end.x,reach.end.z},delta=b-a;
-			const double t=Clamp((point-a).dot(delta)/Max(.01,delta.lengthSq()),0.0,1.0); const Vec2 center=a+delta*t;
-			const double distance=point.distanceFrom(center);
-			const double width=Math::Lerp(reach.halfWidth,reach.endHalfWidth,t);
-			if (distance-width<result.distance-result.halfWidth) { result={center,distance,Math::Lerp(reach.start.y,reach.end.y,t),width,id}; }
+			for (uint32 i=m_fineOffsets[cell]; i<m_fineOffsets[cell+1]; ++i) { consider(m_fineIds[i],point,result); }
+			return result;
 		}
+		const auto found=m_index.find(key(static_cast<int>(point.x/512),static_cast<int>(point.y/512))); if (found==m_index.end()) { return result; }
+		for (const int id : found->second) { consider(id,point,result); }
 		return result;
 	}
 	/// @brief 樹冠・根元とも水面と河岸の余裕幅に侵入させない。
@@ -52,7 +51,12 @@ public:
 		}
 		return result;
 	}
-	double waterLevel(Vec2 point) const { const auto sample=nearest(point); return sample.distance<=sample.halfWidth+GenerationSettings::get().rivers_waterEdgeMargin ? sample.surface : 0; }
+	double waterLevel(Vec2 point) const
+	{
+		// 川から離れた升では、最寄りの川を調べるまでもなく水面の外にある。
+		if (const int cell=fineCell(point); cell>=0 && m_fineClearance[cell]>GenerationSettings::get().rivers_waterEdgeMargin) { return 0; }
+		const auto sample=nearest(point); return sample.distance<=sample.halfWidth+GenerationSettings::get().rivers_waterEdgeMargin ? sample.surface : 0;
+	}
 	double carveHeight(Vec2 point,double original) const
 	{
 		const auto sample=nearest(point); if (sample.reach<0) { return original; }
@@ -103,6 +107,61 @@ public:
 	static constexpr double kLeveeInnerToe=18,kLeveeCrestInner=27,kLeveeCrestOuter=33,kLeveeOuterToe=43;
 private:
 	static int64 key(int x,int z) { return static_cast<int64>(x)*0x100000000LL+static_cast<uint32>(z); }
+	/// @brief 川1本と点の関係を求め、水際までの距離が最も近ければ結果を差し替える。
+	void consider(int id,Vec2 point,Sample& result) const
+	{
+		const auto& reach=reaches[id]; const Vec2 a{reach.start.x,reach.start.z},b{reach.end.x,reach.end.z},delta=b-a;
+		const double t=Clamp((point-a).dot(delta)/Max(.01,delta.lengthSq()),0.0,1.0); const Vec2 center=a+delta*t;
+		const double distance=point.distanceFrom(center);
+		const double width=Math::Lerp(reach.halfWidth,reach.endHalfWidth,t);
+		if (distance-width<result.distance-result.halfWidth) { result={center,distance,Math::Lerp(reach.start.y,reach.end.y,t),width,id}; }
+	}
+	static constexpr double kFineCell=64;
+	/// @brief 細かい升の番号。索引の範囲外なら -1。
+	int fineCell(Vec2 point) const
+	{
+		if (m_fineColumns==0 || !(point.x>=0 && point.y>=0 && point.x<m_fineColumns*kFineCell && point.y<m_fineRows*kFineCell)) { return -1; }
+		return static_cast<int>(point.y/kFineCell)*m_fineColumns+static_cast<int>(point.x/kFineCell);
+	}
+	/// @brief 512m の升に入る川のうち、64m の升の中で最寄りになり得るものだけを残す。
+	/// @details 水際までの距離は、点が r 動いても r＋川幅の変化より大きくは変わらない。升の中心での値から候補を安全側に絞るので、
+	///   nearest() の結果は絞り込む前と一致する。候補の順序も変えない。
+	void buildFineIndex(double width,double depth)
+	{
+		constexpr int kSplit=static_cast<int>(512/kFineCell);
+		const int bucketColumns=Max(1,static_cast<int>(Ceil(width/512))),bucketRows=Max(1,static_cast<int>(Ceil(depth/512)));
+		const int columns=bucketColumns*kSplit,rows=bucketRows*kSplit;
+		Array<Array<int>> cells(static_cast<size_t>(columns)*rows);
+		m_fineClearance.assign(cells.size(),std::numeric_limits<float>::max());
+		ParallelJobs::run(bucketColumns*bucketRows,[&](int bucket)
+		{
+			const int bx=bucket%bucketColumns,bz=bucket/bucketColumns;
+			const auto found=m_index.find(key(bx,bz)); if (found==m_index.end()) { return; }
+			const double reachOut=kFineCell*.5*Math::Sqrt2+1e-3;
+			Array<double> clearance(found->second.size());
+			for (int row=0;row<kSplit;++row) { for (int column=0;column<kSplit;++column)
+			{
+				const int cell=(bz*kSplit+row)*columns+bx*kSplit+column;
+				const Vec2 center{(bx*kSplit+column+.5)*kFineCell,(bz*kSplit+row+.5)*kFineCell};
+				double upper=Math::Inf,lower=Math::Inf;
+				for (size_t i=0;i<clearance.size();++i)
+				{
+					const auto& reach=reaches[found->second[i]]; Sample sample; consider(found->second[i],center,sample);
+					const double slack=reachOut+Abs(reach.endHalfWidth-reach.halfWidth);
+					clearance[i]=sample.distance-sample.halfWidth-slack; lower=Min(lower,clearance[i]); upper=Min(upper,clearance[i]+slack*2);
+				}
+				for (size_t i=0;i<clearance.size();++i) { if (clearance[i]<=upper) { cells[cell] << found->second[i]; } }
+				m_fineClearance[cell]=static_cast<float>(lower-.01);
+			} }
+		});
+		m_fineOffsets.assign(cells.size()+1,0);
+		for (size_t i=0;i<cells.size();++i) { m_fineOffsets[i+1]=m_fineOffsets[i]+static_cast<uint32>(cells[i].size()); }
+		m_fineIds.resize(m_fineOffsets.back());
+		for (size_t i=0;i<cells.size();++i) { std::copy(cells[i].begin(),cells[i].end(),m_fineIds.begin()+m_fineOffsets[i]); }
+		m_fineColumns=columns;m_fineRows=rows;
+	}
+	int m_fineColumns=0,m_fineRows=0;
+	Array<uint32> m_fineOffsets; Array<int> m_fineIds; Array<float> m_fineClearance;
 	HashTable<int64,Array<int>> m_index;
 	Statistics m_statistics;
 };

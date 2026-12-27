@@ -165,7 +165,7 @@ void RoadNetwork::rebuildEdgeRouteIndex()
 {
 	// セーブ復元や一括編集後に、路線→エッジ情報からエッジ側の逆引きを再構築する。
 	// 全 edge の routeIds をクリア
-	for (auto& e : m_edges)
+	for (auto& e : m_edges.writable())
 	{
 		if (e.id >= 0) e.routeIds.clear();
 	}

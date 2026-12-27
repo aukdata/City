@@ -1,4 +1,26 @@
 ﻿#include "BezierUtil.hpp"
+#include <emmintrin.h>
+
+namespace
+{
+	/// @brief 弧長テーブルの標本ごとの制御点の重み。evaluate(i / SAMPLES) と同じ式で求める。
+	struct SampleWeights
+	{
+		alignas(16) double b[CubicBezier::SAMPLES], c[CubicBezier::SAMPLES], d[CubicBezier::SAMPLES];
+
+		constexpr SampleWeights() : b{}, c{}, d{}
+		{
+			for (int i = 1; i <= CubicBezier::SAMPLES; ++i)
+			{
+				const double fraction = static_cast<float>(i) / CubicBezier::SAMPLES, remaining = 1.0 - fraction;
+				b[i - 1] = 3 * remaining * remaining * fraction;
+				c[i - 1] = 3 * remaining * fraction * fraction;
+				d[i - 1] = fraction * fraction * fraction;
+			}
+		}
+	};
+	constexpr SampleWeights kSampleWeights;
+}
 
 CubicBezier::CubicBezier(Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3)
 	: p0(p0), p1(p1), p2(p2), p3(p3)
@@ -9,16 +31,32 @@ CubicBezier::CubicBezier(Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3)
 void CubicBezier::buildTable()
 {
 	// 弧長パラメータ化を近似するため、等間隔 t サンプルの累積距離テーブルを先に作る。
-	arcTable.resize(SAMPLES + 1);
+	// 道路の処理では曲線を何百万本も作る。evaluate() と同じ計算を 2 標本ずつ行い、結果は変えない。
+	static_assert(SAMPLES % 2 == 0);
 	arcTable[0] = 0.0f;
-
-	for (int i = 1; i <= SAMPLES; ++i)
+	const Vec3 b = p1 - p0, c = p2 - p0, d = p3 - p0;
+	const auto splat = [](double value) { return _mm_set1_pd(value); };
+	const __m128d origin[3]{splat(p0.x), splat(p0.y), splat(p0.z)};
+	const __m128d towardB[3]{splat(b.x), splat(b.y), splat(b.z)};
+	const __m128d towardC[3]{splat(c.x), splat(c.y), splat(c.z)};
+	const __m128d towardD[3]{splat(d.x), splat(d.y), splat(d.z)};
+	__m128d previous[3]{origin[0], origin[1], origin[2]};
+	for (int i = 0; i < SAMPLES; i += 2)
 	{
-		const float tPrev = static_cast<float>(i - 1) / SAMPLES;
-		const float tCurr = static_cast<float>(i) / SAMPLES;
-		const Vec3 prev = evaluate(tPrev);
-		const Vec3 curr = evaluate(tCurr);
-		arcTable[i] = arcTable[i - 1] + static_cast<float>((curr - prev).length());
+		const __m128d weightB = _mm_load_pd(kSampleWeights.b + i), weightC = _mm_load_pd(kSampleWeights.c + i), weightD = _mm_load_pd(kSampleWeights.d + i);
+		__m128d squared[3];
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			const __m128d current = _mm_add_pd(_mm_add_pd(_mm_add_pd(origin[axis], _mm_mul_pd(towardB[axis], weightB)),
+				_mm_mul_pd(towardC[axis], weightC)), _mm_mul_pd(towardD[axis], weightD));
+			// 1 つ前の標本との差。上位は同じ組の下位、下位は前の組の上位。
+			const __m128d step = _mm_sub_pd(current, _mm_shuffle_pd(previous[axis], current, 1));
+			squared[axis] = _mm_mul_pd(step, step);
+			previous[axis] = current;
+		}
+		const __m128 lengths = _mm_cvtpd_ps(_mm_sqrt_pd(_mm_add_pd(_mm_add_pd(squared[0], squared[1]), squared[2])));
+		arcTable[i + 1] = arcTable[i] + _mm_cvtss_f32(lengths);
+		arcTable[i + 2] = arcTable[i + 1] + _mm_cvtss_f32(_mm_shuffle_ps(lengths, lengths, 1));
 	}
 
 	totalLength = arcTable[SAMPLES];

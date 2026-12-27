@@ -7,6 +7,7 @@
 #include "RoadTerrainFit.hpp"
 #include "../road/RoadPlanDraft.hpp"
 #include "../debug/DebugLog.hpp"
+#include "../sim/ParallelJobs.hpp"
 #include <queue>
 
 namespace AgriculturalLayout
@@ -122,6 +123,15 @@ namespace AgriculturalLayout
 		{
 			const auto& config=GenerationSettings::get();const double distance=settlementDistance(point,frames);
 			return distance>config.agriculture_maximumRadius ? 0 : Exp(-Square(distance/config.agriculture_densityRadius)*config.agriculture_densityFalloff);
+		}
+		/// @brief 互いに独立な添字の処理を、まとまりごとに並列で行う。
+		template <class Task>
+		void parallelFor(size_t count,Task&& task,size_t batch=512)
+		{
+			ParallelJobs::run(static_cast<int>((count+batch-1)/batch),[&](int index)
+			{
+				for (size_t i=index*batch;i<Min(count,(index+1)*batch);++i) { task(i); }
+			});
 		}
 		ParcelGeometry::Quad ribbon(Vec2 a,Vec2 b,double halfWidth)
 		{
@@ -340,9 +350,11 @@ namespace AgriculturalLayout
 			{
 				double sum=0; for (size_t i=0;i<polygon.size();++i) { const Vec2 a=polygon[i],b=polygon[(i+1)%polygon.size()]; sum+=a.x*b.y-b.x*a.y; } return Abs(sum)*.5;
 			};
-			for (const Point coord:chunks)
+			// 区画はチャンクごとに持つので、チャンク単位で並列に切り分ける。
+			const Array<Point> coords(chunks.begin(),chunks.end());
+			const auto clipChunk=[&](const Point coord)
 			{
-				auto* chunk=world.getChunk(coord); if (!chunk) { continue; }
+				auto* chunk=world.getChunk(coord); if (!chunk) { return; }
 				Array<LandPatch> pieces; bool changed=false;
 				for (auto& patch:chunk->landPatches)
 				{
@@ -387,7 +399,9 @@ namespace AgriculturalLayout
 					for (auto& piece:pieces) { piece.id=static_cast<int>(chunk->landPatches.size()); chunk->landPatches << std::move(piece); }
 					chunk->markMeshDirty();
 				}
-			}
+			};
+			if (coords.size()<=4) { for (const Point coord:coords) { clipChunk(coord); } }
+			else { ParallelJobs::run(static_cast<int>(coords.size()),[&](int index) { clipChunk(coords[index]); }); }
 		}
 		/// @brief 畦道の生成結果。
 		struct AzemichiResult
@@ -475,16 +489,19 @@ namespace AgriculturalLayout
 				if (!owners.contains(field)) { owners << field; }
 				return found->second;
 			};
-			for (size_t i=0;i<fields.size();++i)
+			// 辺ごとの探索は互いに独立なので並列に行い、畦の登録だけを区画の順に行う。
+			Array<Array<Array<std::pair<double,int>>>> edgeSplits(fields.size());
+			parallelFor(fields.size(),[&](size_t i)
 			{
 				const auto& ids=corners[i];
+				edgeSplits[i].resize(ids.size());
 				for (size_t k=0;k<ids.size();++k)
 				{
 					const int a=ids[k], b=ids[(k+1)%ids.size()];
 					if (a==b) { continue; }
 					const Vec2 pa=position[a], delta=position[b]-pa; const double lengthSq=delta.lengthSq();
 					if (lengthSq<1) { continue; }
-					Array<std::pair<double,int>> splits;
+					auto& splits=edgeSplits[i][k];
 					const Point low=vertexCell({Min(pa.x,position[b].x)-kMerge,Min(pa.y,position[b].y)-kMerge});
 					const Point high=vertexCell({Max(pa.x,position[b].x)+kMerge,Max(pa.y,position[b].y)+kMerge});
 					for (int cz=low.y;cz<=high.y;++cz) { for (int cx=low.x;cx<=high.x;++cx)
@@ -498,18 +515,27 @@ namespace AgriculturalLayout
 						}
 					} }
 					std::sort(splits.begin(),splits.end());
+				}
+			});
+			for (size_t i=0;i<fields.size();++i)
+			{
+				const auto& ids=corners[i];
+				for (size_t k=0;k<ids.size();++k)
+				{
+					const int a=ids[k], b=ids[(k+1)%ids.size()];
+					if (a==b || (position[b]-position[a]).lengthSq()<1) { continue; }
 					int previous=a;
-					for (const auto& split:splits) { addBund(previous,split.second,static_cast<int>(i)); previous=split.second; }
+					for (const auto& split:edgeSplits[i][k]) { addBund(previous,split.second,static_cast<int>(i)); previous=split.second; }
 					addBund(previous,b,static_cast<int>(i));
 				}
 			}
 			// 道路に取り付けられる交点と、すでに道路に面している田畑。
 			Array<double> gap(position.size());
-			for (size_t id=0;id<position.size();++id) { gap[id]=roadGap(position[id],kRoadReach); }
+			parallelFor(position.size(),[&](size_t id) { gap[id]=roadGap(position[id],kRoadReach); });
 			Array<double> frontageGap=gap; ///< 草地を横切って道路へ出す交点は、取り付け用の短い畦道を別に作る。
 			const auto atRoad=[&](int v) { return gap[v]<=kRoadReach; };
-			Array<bool> served(fields.size(),false);
-			for (size_t i=0;i<fields.size();++i)
+			Array<uint8> served(fields.size(),0);
+			parallelFor(fields.size(),[&](size_t i)
 			{
 				const auto& polygon=fields[i];
 				for (size_t k=0;k<polygon.size() && !served[i];++k)
@@ -517,8 +543,8 @@ namespace AgriculturalLayout
 					const Vec2 a=polygon[k], b=polygon[(k+1)%polygon.size()];
 					served[i]=a.distanceFrom(b)>=8 && roadGap((a+b)*.5,kFrontage)<=kFrontage;
 				}
-				result.frontage+=served[i];
-			}
+			});
+			for (const uint8 value:served) { result.frontage+=value; }
 			// 田畑の内部を横切る線は畦ではない。区画の境界から1m以上内側に入る標本があれば横切ると判定する。
 			constexpr double kFieldCell=64;
 			HashTable<Point,Array<int>> fieldGrid;
@@ -573,7 +599,7 @@ namespace AgriculturalLayout
 					&& Abs(groundPoint(world,pa).y-groundPoint(world,pb).y)<=Max(length,1.0)*.15;
 			};
 			result.phaseMs[0]=phase.msF();
-			for (auto& bund:bunds) { bund.usable=usableSegment(bund.a,bund.b); }
+			parallelFor(bunds.size(),[&](size_t index) { auto& bund=bunds[index]; bund.usable=usableSegment(bund.a,bund.b); });
 			result.phaseMs[1]=phase.msF();
 			// 道路沿いの交点から、曲がるたびに費用を足す最短経路木を伸ばす。状態は「どの畦をどちら向きに通ったか」。
 			const auto stateFrom=[&](int state) { return state&1 ? bunds[state>>1].b : bunds[state>>1].a; };
@@ -583,36 +609,73 @@ namespace AgriculturalLayout
 			Array<double> distance; Array<int> parent;
 			const auto search=[&]()
 			{
-				distance.assign(bunds.size()*2,Math::Inf); parent.assign(bunds.size()*2,-1);
-				std::priority_queue<std::pair<double,int>,std::vector<std::pair<double,int>>,std::greater<>> queue;
+				const size_t bundCount=bunds.size();
+				distance.assign(bundCount*2,Math::Inf); parent.assign(bundCount*2,-1);
+				// 探索で触れる値だけを詰めて並べる。
+				Array<Vec2> direction(bundCount*2);
+				Array<int> root(bundCount);
+				ParallelJobs::run(static_cast<int>(bundCount/4096+1),[&](int block)
+				{
+					for (size_t bund=static_cast<size_t>(block)*4096;bund<Min(bundCount,static_cast<size_t>(block+1)*4096);++bund)
+					{
+						root[bund]=static_cast<int>(bund);
+						direction[bund*2]=heading(static_cast<int>(bund*2)); direction[bund*2+1]=heading(static_cast<int>(bund*2+1));
+					}
+				});
+				// 経路は道路沿いの交点で止まるので、そこで切り離した畦の集まりどうしは互いに影響しない。集まりごとに並列に解く。
+				const auto find=[&](int bund) { while (root[bund]!=bund) { root[bund]=root[root[bund]]; bund=root[bund]; } return bund; };
+				Array<uint8> roadside(position.size());
 				for (size_t v=0;v<position.size();++v)
 				{
-					if (!atRoad(static_cast<int>(v))) { continue; }
+					roadside[v]=atRoad(static_cast<int>(v));
+					if (roadside[v]) { continue; }
+					int first=-1;
 					for (const int bund:adjacency[v])
 					{
 						if (!bunds[bund].usable) { continue; }
-						const int state=leaving(bund,static_cast<int>(v));
-						if (bunds[bund].length<distance[state]) { distance[state]=bunds[bund].length; queue.emplace(distance[state],state); }
+						if (first<0) { first=find(bund); }
+						else { root[find(bund)]=first; }
 					}
 				}
-				while (!queue.empty())
+				Array<int> groupOf(bundCount,-1); Array<Array<int>> starts;
+				for (size_t v=0;v<position.size();++v)
 				{
-					const auto [cost,state]=queue.top(); queue.pop();
-					if (cost>distance[state]) { continue; }
-					const int vertex=stateTo(state);
-					// 別の道路沿いに着いたら、そこから先はその道路を起点にした方が短い。
-					if (atRoad(vertex)) { continue; }
-					const Vec2 incoming=heading(state);
-					for (const int bund:adjacency[vertex])
+					if (!roadside[v]) { continue; }
+					for (const int bund:adjacency[v])
 					{
-						if (bund==(state>>1) || !bunds[bund].usable) { continue; }
-						const int next=leaving(bund,vertex);
-						const double turn=incoming.dot(heading(next));
-						if (turn<-.5) { continue; }
-						const double total=cost+bunds[bund].length+(turn<.94 ? config.agriculture_azemichiTurnPenalty : 0);
-						if (total<distance[next] && total<=config.agriculture_azemichiMaximumLength) { distance[next]=total; parent[next]=state; queue.emplace(total,next); }
+						if (!bunds[bund].usable) { continue; }
+						int& group=groupOf[find(bund)];
+						if (group<0) { group=static_cast<int>(starts.size()); starts.emplace_back(); }
+						starts[group] << leaving(bund,static_cast<int>(v));
 					}
 				}
+				ParallelJobs::run(static_cast<int>(starts.size()),[&](int group)
+				{
+					std::priority_queue<std::pair<double,int>,std::vector<std::pair<double,int>>,std::greater<>> queue;
+					for (const int state:starts[group])
+					{
+						const double length=bunds[state>>1].length;
+						if (length<distance[state]) { distance[state]=length; queue.emplace(length,state); }
+					}
+					while (!queue.empty())
+					{
+						const auto [cost,state]=queue.top(); queue.pop();
+						if (cost>distance[state]) { continue; }
+						const int vertex=stateTo(state);
+						// 別の道路沿いに着いたら、そこから先はその道路を起点にした方が短い。
+						if (roadside[vertex]) { continue; }
+						const Vec2 incoming=direction[state];
+						for (const int bund:adjacency[vertex])
+						{
+							if (bund==(state>>1) || !bunds[bund].usable) { continue; }
+							const int next=leaving(bund,vertex);
+							const double turn=incoming.dot(direction[next]);
+							if (turn<-.5) { continue; }
+							const double total=cost+bunds[bund].length+(turn<.94 ? config.agriculture_azemichiTurnPenalty : 0);
+							if (total<distance[next] && total<=config.agriculture_azemichiMaximumLength) { distance[next]=total; parent[next]=state; queue.emplace(total,next); }
+						}
+					}
+				});
 			};
 			search();
 			// 隣の田と角を共有しない離れた区画（家や道に挟まれた田、間に草地を挟む田など）は、近くの道路か
@@ -623,10 +686,10 @@ namespace AgriculturalLayout
 				Array<bool> reached(position.size(),false);
 				for (size_t v=0;v<position.size();++v) { reached[v]=atRoad(static_cast<int>(v)); }
 				for (size_t state=0;state<distance.size();++state) { if (distance[state]<Math::Inf) { reached[stateTo(static_cast<int>(state))]=true; } }
-				int bridges=0;
-				for (size_t field=0;field<fields.size();++field)
+				/// 1枚の田から出す畦道の候補と、選んだ1本。
+				struct Bridge { double length=0; int from=-1, to=-1; };
+				const auto findBridge=[&](size_t field) -> Optional<Bridge>
 				{
-					if (served[field] || corners[field].any([&](int v) { return reached[v]; })) { continue; }
 					// 近い順に候補を並べ、通れる最初の1本だけを足す。道路へ直接出られるなら、その角を道路への取り付け点にする。
 					Array<std::tuple<double,int,int>> candidates; ///< 距離・区画の角・接続先の交点（-1は道路）
 					for (const int v:corners[field])
@@ -655,7 +718,6 @@ namespace AgriculturalLayout
 						if (w>=0)
 						{
 							if (!usableSegment(v,w)) { continue; }
-							if (const int bund=addBund(v,w,static_cast<int>(field)); bund>=0) { bunds[bund].usable=true; }
 						}
 						else
 						{
@@ -669,11 +731,30 @@ namespace AgriculturalLayout
 								clear=!insideField(p) && groundPoint(world,p).y>world.waterPlanningHeight(p.x,p.y)+.3;
 							}
 							if (!clear || sites.occupied.overlaps(ribbon(position[v],position[v].lerp(target,.5),half+.5)) || rail.overlaps(ribbon(position[v],target,half+.5))) { continue; }
-							frontageGap[v]=Max(length,frontageGap[v]); gap[v]=0;
 						}
-						++bridges;
-						break;
+						return Bridge{length,v,w};
 					}
+					return none;
+				};
+				Array<int> isolated;
+				for (size_t field=0;field<fields.size();++field)
+				{
+					if (!served[field] && !corners[field].any([&](int v) { return reached[v]; })) { isolated << static_cast<int>(field); }
+				}
+				// 候補の検査は並列に行う。結果が変わりうるのは、先に足した畦道が道路への取り付け点に変えた角を使う田だけで、その田は調べ直す。
+				Array<Optional<Bridge>> proposals(isolated.size());
+				parallelFor(isolated.size(),[&](size_t index) { proposals[index]=findBridge(static_cast<size_t>(isolated[index])); });
+				HashSet<int> attached;
+				int bridges=0;
+				for (size_t index=0;index<isolated.size();++index)
+				{
+					const int field=isolated[index];
+					if (corners[field].any([&](int v) { return attached.contains(v); })) { proposals[index]=findBridge(static_cast<size_t>(field)); }
+					if (!proposals[index]) { continue; }
+					const auto [length,v,w]=*proposals[index];
+					if (w>=0) { if (const int bund=addBund(v,w,field); bund>=0) { bunds[bund].usable=true; } }
+					else { frontageGap[v]=Max(length,frontageGap[v]); gap[v]=0; attached.insert(v); }
+					++bridges;
 				}
 				result.bridges+=bridges;
 				if (bridges==0) { break; }
@@ -722,8 +803,8 @@ namespace AgriculturalLayout
 					}
 					return true;
 				};
-				int accesses=0;
-				for (const auto& [group,members]:groups)
+				struct Access { double length=0; int from=-1, to=-1, owner=-1; };
+				const auto findAccess=[&](const Array<int>& members) -> Optional<Access>
 				{
 					// 一団の角から近い道路と、一団の中心から近い到達済みの交点を候補にし、近い順に通れる1本を選ぶ。
 					Array<std::tuple<double,int,int>> candidates; ///< 距離・一団の角・接続先の交点（-1は道路）
@@ -766,7 +847,7 @@ namespace AgriculturalLayout
 							if (sites.occupied.overlaps(quad) || rail.overlaps(quad)) { continue; }
 							int owner=members.front();
 							for (const int member:members) { if (corners[member].contains(v)) { owner=member; break; } }
-							if (const int bund=addBund(v,w,owner); bund>=0) { bunds[bund].usable=true; }
+							return Access{length,v,w,owner};
 						}
 						else
 						{
@@ -776,11 +857,24 @@ namespace AgriculturalLayout
 							if (!clearPath(position[v],target,width*.5+6)) { continue; }
 							const auto quad=ribbon(position[v],target-(target-position[v]).normalized()*Min(position[v].distanceFrom(target)*.5,width*.5+2),half+.5);
 							if (sites.occupied.overlaps(quad) || rail.overlaps(quad)) { continue; }
-							gap[v]=0; frontageGap[v]=Max(length,kRoadReach+.1);
+							return Access{length,v,-1,-1};
 						}
-						++accesses;
-						break;
 					}
+					return none;
+				};
+				// 一団どうしは互いの結果に依らない。並列に調べ、反映は一団の順に行う。
+				Array<const Array<int>*> memberLists;
+				for (const auto& [group,members]:groups) { memberLists << &members; }
+				Array<Optional<Access>> proposals(memberLists.size());
+				parallelFor(memberLists.size(),[&](size_t index) { proposals[index]=findAccess(*memberLists[index]); },1);
+				int accesses=0;
+				for (const auto& proposal:proposals)
+				{
+					if (!proposal) { continue; }
+					const auto [length,v,w,owner]=*proposal;
+					if (w>=0) { if (const int bund=addBund(v,w,owner); bund>=0) { bunds[bund].usable=true; } }
+					else { gap[v]=0; frontageGap[v]=Max(length,kRoadReach+.1); }
+					++accesses;
 				}
 				result.accesses+=accesses;
 				if (accesses==0) { break; }
@@ -882,7 +976,7 @@ namespace AgriculturalLayout
 			{
 				const Vec3 pa=roads.getNode(a)->position, pb=roads.getNode(b)->position;
 				if (a==b || horizontal(pb-pa).length()<3) { return false; }
-				const auto id=roads.addEdge(a,b,pa.lerp(pb,1.0/3),pa.lerp(pb,2.0/3),RoadType::LocalRoad,2);
+				const auto id=roads.addEdge(a,b,pa.lerp(pb,1.0/3),pa.lerp(pb,2.0/3),RoadType::LocalRoad,2,false);
 				if (!id) { return false; }
 				auto* edge=roads.getEdge(*id);
 				GeneratedStreet::applyAzemichi(*edge); edge->edgeState=EdgeState::Existing;
@@ -966,7 +1060,10 @@ namespace AgriculturalLayout
 			}
 			// 端点のない孤立した節点（取り付けに失敗した交点）は残さない。
 			for (const int v:nodeOf) { if (v>=0 && roads.getNode(v) && roads.getNode(v)->attachments.isEmpty()) { roads.removeNode(v); touched.erase(v); } }
-			for (const int node:touched) { if (roads.getNode(node)) { roads.updateNodeCutoffs(node); roads.rebuildLaneConnections(node); } }
+			// 車線のつなぎ方は、その節点と接続する道路だけで決まるので並列に作る。
+			Array<int> touchedNodes;
+			for (const int node:touched) { if (roads.getNode(node)) { roads.updateNodeCutoffs(node); touchedNodes << node; } }
+			parallelFor(touchedNodes.size(),[&](size_t index) { roads.rebuildLaneConnections(touchedNodes[index]); });
 			result.phaseMs[4]=phase.msF();
 			if (!added.empty()) { RoadTerrainFit::apply(roads,world,added); }
 			result.phaseMs[5]=phase.msF();
@@ -1597,47 +1694,60 @@ namespace AgriculturalLayout
 		// 候補の田は互いに大きく重なり、同じ地点の地形・川・用途地域を何度も調べる。4m格子で結果を使い回す。
 		struct TerrainSample { double height=0; bool cultivable=false; };
 		constexpr double kSampleCache=4;
-		HashTable<Point,TerrainSample> sampleCache;
-		const auto terrainSample=[&](Vec2 raw)
+		using SampleCache=HashTable<Point,TerrainSample>;
+		const auto terrainSample=[&](Vec2 raw,SampleCache& cache)
 		{
 			const Point key{static_cast<int>(Floor(raw.x/kSampleCache)),static_cast<int>(Floor(raw.y/kSampleCache))};
-			if (const auto found=sampleCache.find(key);found!=sampleCache.end()) { return found->second; }
+			if (const auto found=cache.find(key);found!=cache.end()) { return found->second; }
 			const Vec2 point{(key.x+.5)*kSampleCache,(key.y+.5)*kSampleCache};
 			const double height=groundPoint(world,point).y;
 			const TerrainSample sample{height,agricultural(world,point) && height>world.waterPlanningHeight(point.x,point.y)+config.agriculture_minimumFreeboard};
-			sampleCache.emplace(key,sample);
+			cache.emplace(key,sample);
 			return sample;
 		};
-		const auto placeField=[&](const Array<Vec2>& outline,uint32 salt,double homeDistance)
+		/// @brief 1区画の外形と、既存の田畑との重なり以外を調べた結果。田畑を置いても変わらないので並列に求められる。
+		struct PlotDraft { Array<Vec2> polygon; Vec2 center{0,0}; double low=Math::Inf, high=-Math::Inf; Placement result=Placement::Crowded; };
+		const auto inspectPlot=[&](const Array<Vec2>& outline,double homeDistance,SampleCache& cache)
 		{
-			Vec2 center{0,0};for (const Vec2 vertex:outline) { center+=vertex; }center/=static_cast<double>(outline.size());
+			PlotDraft draft;
+			for (const Vec2 vertex:outline) { draft.center+=vertex; }draft.center/=static_cast<double>(outline.size());
 			// 隣の田との間に畦の幅を残す。
-			Array<Vec2> polygon;for (const Vec2 vertex:outline) { polygon << center.lerp(vertex,.97); }
-			if (overlapsAccepted(polygon,center)) { return Placement::Crowded; }
+			const Vec2 center=draft.center;auto& polygon=draft.polygon;polygon.reserve(outline.size());
+			for (const Vec2 vertex:outline) { polygon << center.lerp(vertex,.97); }
+			// 田畑は増える一方なので、今重なっている区画は後でも置けない。
+			if (overlapsAccepted(polygon,center)) { return draft; }
 			// 道路・建物との重なりは地形の標本より軽いので先に調べる。
-			bool valid=true;double low=Math::Inf,high=-Math::Inf;
-			for (size_t i=1;i+1<polygon.size() && valid;++i)
+			double& low=draft.low;double& high=draft.high;
+			for (size_t i=1;i+1<polygon.size();++i)
 			{
 				const ParcelGeometry::Quad triangle{polygon[0],polygon[i],polygon[i+1],polygon[i+1]};
-				valid &= !occupied.overlaps(triangle) && !sites.occupied.overlaps(triangle);
+				if (occupied.overlaps(triangle) || sites.occupied.overlaps(triangle)) { draft.result=Placement::Blocked;return draft; }
 			}
 			for (const Vec2 vertex:polygon)
 			{
 				const int samples=Max(1,static_cast<int>(Ceil(vertex.distanceFrom(center)/config.agriculture_sampleStep)));
-				for (int i=0;i<=samples && valid;++i)
+				for (int i=0;i<=samples;++i)
 				{
-					const auto sample=terrainSample(center.lerp(vertex,static_cast<double>(i)/samples));low=Min(low,sample.height);high=Max(high,sample.height);
-					valid &= sample.cultivable;
-					if (high-low>config.agriculture_maximumFieldRelief) { return Placement::Uneven; }
+					const auto sample=terrainSample(center.lerp(vertex,static_cast<double>(i)/samples),cache);low=Min(low,sample.height);high=Max(high,sample.height);
+					if (high-low>config.agriculture_maximumFieldRelief) { draft.result=Placement::Uneven;return draft; }
+					if (!sample.cultivable) { draft.result=Placement::Blocked;return draft; }
 				}
 			}
-			if (!valid) { return Placement::Blocked; }
-			if (high-low>config.agriculture_maximumFieldRelief) { return Placement::Uneven; }
-			if (!sites.served(polygon,homeDistance)) { return Placement::Disconnected; }
-			const Point coord{static_cast<int>(center.x/CHUNK_SIZE),static_cast<int>(center.y/CHUNK_SIZE)};auto* chunk=world.getChunk(coord);if (!chunk) { return Placement::Missing; }
+			if (!sites.served(polygon,homeDistance)) { draft.result=Placement::Disconnected;return draft; }
+			const Point coord{static_cast<int>(center.x/CHUNK_SIZE),static_cast<int>(center.y/CHUNK_SIZE)};
+			draft.result=world.getChunk(coord) ? Placement::Placed : Placement::Missing;
+			return draft;
+		};
+		/// @brief 調べ終えた区画を、採用済みの田畑と重ならなければ田または畑として登録する。
+		const auto placeField=[&](PlotDraft&& draft,uint32 salt)
+		{
+			const Vec2 center=draft.center;auto& polygon=draft.polygon;
+			if (draft.result==Placement::Crowded || overlapsAccepted(polygon,center)) { return Placement::Crowded; }
+			if (draft.result!=Placement::Placed) { return draft.result; }
+			auto* chunk=world.getChunk({static_cast<int>(center.x/CHUNK_SIZE),static_cast<int>(center.y/CHUNK_SIZE)});
 			accepted[bucket(center)] << AcceptedField{polygon,boundsOf(polygon)};
 			LandPatch patch;patch.id=static_cast<int>(chunk->landPatches.size());patch.polygon=std::move(polygon);patch.elevationOffset=config.agriculture_surfaceLift;
-			const bool paddy=high-low<config.agriculture_paddyRelief && salt%config.agriculture_dryFieldDivisor!=0;
+			const bool paddy=draft.high-draft.low<config.agriculture_paddyRelief && salt%config.agriculture_dryFieldDivisor!=0;
 			patch.type=paddy ? LandPatchType::PaddyField : LandPatchType::FarmField;patch.materialVariant=salt|kManagedField;
 			chunk->landPatches << std::move(patch);chunk->markMeshDirty();++stats.fields;stats.paddies+=paddy;
 			return Placement::Placed;
@@ -1646,22 +1756,40 @@ namespace AgriculturalLayout
 		{
 			crowded+=result==Placement::Crowded;blocked+=result==Placement::Blocked;uneven+=result==Placement::Uneven;stats.disconnected+=result==Placement::Disconnected;
 		};
-		for (const auto& candidate:candidates)
+		// 奥行き3通りの検査は並列に行い、手前の列から順に置くところだけを直列に進める。
+		constexpr std::array<double,3> kDepthFractions{1.0,.7,.45};
+		Array<std::array<Optional<PlotDraft>,kDepthFractions.size()>> drafts(candidates.size());
+		constexpr size_t kCandidateBatch=256;
+		ParallelJobs::run(static_cast<int>((candidates.size()+kCandidateBatch-1)/kCandidateBatch),[&](int batch)
 		{
-			for (const double fraction:{1.0,.7,.45})
+			SampleCache cache;
+			for (size_t index=batch*kCandidateBatch;index<Min(candidates.size(),(batch+1)*kCandidateBatch);++index)
 			{
-				const double depth=candidate.depth*fraction;
-				// 奥の畦は区画ごとにわずかに折れ、地形に沿った不整形さを残す。
-				const Vec2 farLeft=candidate.left+candidate.normalLeft*depth,farRight=candidate.right+candidate.normalRight*depth;
-				const double bend=depth*(static_cast<double>((candidate.salt>>12)%9)-4.0)*.012;
-				Array<Vec2> outline{candidate.left,candidate.right,farRight,farRight.lerp(farLeft,.5)+(candidate.normalLeft+candidate.normalRight)*.5*bend,farLeft};
-				UrbanParcel::normalize(outline);if (outline.size()<3) { break; }
-				double area=0;for (size_t i=0;i<outline.size();++i) { const Vec2 p0=outline[i],p1=outline[(i+1)%outline.size()]; area+=p0.x*p1.y-p1.x*p0.y; }
-				if (Abs(area)*.5<config.agriculture_minimumFieldArea) { break; }
-				const auto result=placeField(outline,candidate.salt,config.agriculture_homeMaximumDistance);count(result);
+				const auto& candidate=candidates[index];
+				for (size_t step=0;step<kDepthFractions.size();++step)
+				{
+					const double depth=candidate.depth*kDepthFractions[step];
+					// 奥の畦は区画ごとにわずかに折れ、地形に沿った不整形さを残す。
+					const Vec2 farLeft=candidate.left+candidate.normalLeft*depth,farRight=candidate.right+candidate.normalRight*depth;
+					const double bend=depth*(static_cast<double>((candidate.salt>>12)%9)-4.0)*.012;
+					Array<Vec2> outline{candidate.left,candidate.right,farRight,farRight.lerp(farLeft,.5)+(candidate.normalLeft+candidate.normalRight)*.5*bend,farLeft};
+					UrbanParcel::normalize(outline);if (outline.size()<3) { break; }
+					double area=0;for (size_t i=0;i<outline.size();++i) { const Vec2 p0=outline[i],p1=outline[(i+1)%outline.size()]; area+=p0.x*p1.y-p1.x*p0.y; }
+					if (Abs(area)*.5<config.agriculture_minimumFieldArea) { break; }
+					drafts[index][step]=inspectPlot(outline,config.agriculture_homeMaximumDistance,cache);
+				}
+			}
+		});
+		for (size_t index=0;index<candidates.size();++index)
+		{
+			for (auto& draft:drafts[index])
+			{
+				if (!draft) { break; }
+				const auto result=placeField(std::move(*draft),candidates[index].salt);count(result);
 				if (result==Placement::Placed || result==Placement::Disconnected || result==Placement::Missing) { break; }
 			}
 		}
+		drafts.release();
 		// 道路沿いの列で埋まらなかった平地を、最寄りの道路と同じ向きの格子に並ぶ短冊で埋める。
 		// 区画の格子は道路の起点を基準にするため、隣り合う区画は畦をはさんで揃う。
 		struct RoadLine { const Frame* frame=nullptr; double along=0, low=Math::Inf, high=-Math::Inf; int fields=0; };
@@ -1687,76 +1815,154 @@ namespace AgriculturalLayout
 			}
 			minX=Max(0.0,Floor(minX/kInfillStep)*kInfillStep);minZ=Max(0.0,Floor(minZ/kInfillStep)*kInfillStep);
 			maxX=Min(static_cast<double>(WORLD_SIZE),maxX);maxZ=Min(static_cast<double>(WORLD_SIZE),maxZ);
+			// 走査点の絞り込みと区画の検査は並列に行い、置くところだけを走査の順に進める。置いた田で埋まる点が増えるので、数行ずつ区切る。
+			const auto coveredByField=[&](Vec2 point)
 			{
-				for (double z=minZ;z<=maxZ;z+=kInfillStep) { for (double x=minX;x<=maxX;x+=kInfillStep)
+				for (int dz=-1;dz<=1;++dz) { for (int dx=-1;dx<=1;++dx)
 				{
-					const Vec2 point{x,z};
-					const uint32 salt=hash(seed,point)&~kManagedField;
-					const Vec2 districtCell{Floor(x/bucketSize)*bucketSize,Floor(z/bucketSize)*bucketSize};
-					const double roll=(hash(seed,districtCell)%10000)/10000.0*.72+(salt%10000)/10000.0*.28;
-					if (roll>Min(1.0,density(point,frames)*kFullCultivationDensity)) { continue; }
-					bool covered=false;
-					for (int dz=-1;dz<=1 && !covered;++dz) { for (int dx=-1;dx<=1 && !covered;++dx)
+					if (const auto found=accepted.find(bucket(point)+Point{dx,dz});found!=accepted.end())
 					{
-						if (const auto found=accepted.find(bucket(point)+Point{dx,dz});found!=accepted.end())
-						{
-							for (const auto& field:found->second) { if (field.bounds.contains(point) && inside(field.outline,point)) { covered=true;break; } }
-						}
-					} }
-					if (covered || !agricultural(world,point) || builtUp(world,urban,point) || insidePlannedTown(point,frames)) { continue; }
-					// 最寄り道路の探索は重いので、72m四方の区画ごとに1回だけ行い、区画内の田の向きをそろえる。
-					const Point tile{static_cast<int>(Floor(x/kRoadTile)),static_cast<int>(Floor(z/kRoadTile))};
-					auto cached=nearestRoad.find(tile);
-					if (cached==nearestRoad.end())
-					{
-						const Vec2 tileCenter{(tile.x+.5)*kRoadTile,(tile.y+.5)*kRoadTile};
-						cached=nearestRoad.emplace(tile,roadIndex.find(roads,groundPoint(world,tileCenter),kInfillSearch,Math::Inf,false,
-							[](const RoadEdge& edge) { return edge.hasRoadLanes() && !edge.useElevation; })).first;
+						for (const auto& field:found->second) { if (field.bounds.contains(point) && inside(field.outline,point)) { return true; } }
 					}
-					const auto& hit=cached->second;
-					if (!hit.edgeId)
+				} }
+				return false;
+			};
+			/// 道路から遠い平野の格子の1区画。
+			struct GridPlot { const Frame* frame=nullptr; uint64 key=0; double superBlock=0, block=0; int row=0; Vec2 origin{0,0}, along{0,0}, across{0,0}; };
+			struct ScanPoint { Vec2 point; uint32 salt=0; Point tile{0,0}; Optional<GridPlot> grid; uint64 roadsideKey=0; std::array<Optional<PlotDraft>,4> drafts; };
+			// 2列ごとの広い畦の中央に用排水路を通す。
+			constexpr double kWideBund=2.4,kDitch=.9;
+			const double period=plotWidth*2+kWideBund;
+			// 4列ごとに幹線農道の用地を空ける。農道は両端が既存の道路に届く列だけに後で通す。
+			constexpr int kColumnsPerRoad=4;constexpr double kRoadGap=7;
+			const double superPeriod=plotLength*kColumnsPerRoad+kRoadGap;
+			const auto districtCellOf=[&](Vec2 point) { return Vec2{Floor(point.x/bucketSize)*bucketSize,Floor(point.y/bucketSize)*bucketSize}; };
+			const auto gridPlot=[&](Vec2 point) -> Optional<GridPlot>
+			{
+				// 道路から遠い集落近くの平野も、ほ場整備のように格子に並べた田で埋める。格子の向きは最寄りの集落の町割に揃える。
+				// 耕作道は土地パッチでは作らない（仕様: 農道は道路網の farmAccess 道路）。田の2列ごとに広めの畦を残す。
+				// 整備範囲の縁は集落からの距離で一直線に切らず、256m四方の地区ごとにずらす。
+				const double districtRoll=(hash(seed,districtCellOf(point))%10000)/10000.0;
+				if (density(point,frames)<.35+.3*districtRoll) { return none; }
+				const Frame* nearest=nullptr;double nearestDistance=Math::Inf;
+				for (const auto& frame:frames) { const double d=frame.center.distanceFromSq(point); if (d<nearestDistance) { nearestDistance=d; nearest=&frame; } }
+				if (!nearest) { return none; }
+				const Vec2 along=nearest->axisX,across=nearest->axisZ,anchor=nearest->origin;
+				const double a=(point-anchor).dot(along),c=(point-anchor).dot(across);
+				const double superBlock=Floor(a/superPeriod),superOffset=a-superBlock*superPeriod;
+				if (superOffset<kRoadGap) { return none; }
+				const double column=Floor((superOffset-kRoadGap)/plotLength);
+				const double block=Floor(c/period),offset=c-block*period;
+				if (offset<kWideBund) { return none; }
+				const int row=offset<kWideBund+plotWidth ? 0 : 1;
+				const uint64 plotKey=(packed(nearest-frames.data(),16)<<40)|(packed(static_cast<int64>(superBlock),16)<<24)|(packed(static_cast<int64>(block),20)<<4)|(static_cast<uint64>(column)<<1)|static_cast<uint64>(row);
+				const Vec2 origin=anchor+along*(superBlock*superPeriod+kRoadGap+column*plotLength)+across*(block*period+kWideBund+row*plotWidth);
+				return GridPlot{nearest,plotKey,superBlock,block,row,origin,along,across};
+			};
+			/// 道路の向きにそろえた区画を、家や道に挟まれた土地では縮めた大きさも含めて調べる。
+			const auto inspectRoadside=[&](ScanPoint& scan,const RoadPlanSnapIndex::Hit& hit,SampleCache& cache)
+			{
+				const auto* edge=roads.getEdge(*hit.edgeId);const auto curve=roads.getBezier(*hit.edgeId);if (!edge || !curve) { return; }
+				Vec2 along=horizontal(curve->tangentAt(curve->totalLength*hit.curveT));if (along.lengthSq()<1e-6) { return; }
+				along.normalize();const Vec2 across{-along.y,along.x};
+				const Vec2 anchor=horizontal(roads.getNode(edge->nodeA)->position);
+				const double u=Floor((scan.point-anchor).dot(along)/plotLength)*plotLength,v=Floor((scan.point-anchor).dot(across)/plotWidth)*plotWidth;
+				scan.roadsideKey=(static_cast<uint64>(*hit.edgeId)<<32)|(packed(static_cast<int64>(Math::Round(u/plotLength)),16)<<16)|packed(static_cast<int64>(Math::Round(v/plotWidth)),16);
+				// 家や道に挟まれた土地では、町なかの小さな田のように短辺・長辺とも縮めて収める。
+				constexpr std::array<Vec2,4> kScales{Vec2{1.0,1.0},Vec2{.6,1.0},Vec2{.35,1.0},Vec2{.35,.6}};
+				for (size_t step=0;step<kScales.size();++step)
+				{
+					const Vec2 scale=kScales[step];
+					const double length=plotLength*scale.x,width=plotWidth*scale.y;
+					const Vec2 cellCenter=anchor+along*(u+plotLength*.5)+across*(v+plotWidth*.5);
+					const Vec2 toward=scan.point-cellCenter;
+					const Vec2 origin=cellCenter+along*Clamp(toward.dot(along),-(plotLength-length)*.5,(plotLength-length)*.5)
+						+across*Clamp(toward.dot(across),-(plotWidth-width)*.5,(plotWidth-width)*.5)-along*(length*.5)-across*(width*.5);
+					if (step==0 && rejectedRoadside.contains(scan.roadsideKey)) { continue; }
+					scan.drafts[step]=inspectPlot({origin,origin+along*length,origin+along*length+across*width,origin+across*width},config.agriculture_homeMaximumDistance,cache);
+				}
+			};
+			Array<double> scanX,scanZ;
+			for (double x=minX;x<=maxX;x+=kInfillStep) { scanX << x; }
+			for (double z=minZ;z<=maxZ;z+=kInfillStep) { scanZ << z; }
+			constexpr size_t kBandRows=12,kBandColumns=64;
+			const size_t columnTasks=(scanX.size()+kBandColumns-1)/kBandColumns;
+			for (size_t bandStart=0;bandStart<scanZ.size();bandStart+=kBandRows)
+			{
+				const size_t bandEnd=Min(scanZ.size(),bandStart+kBandRows);
+				// 1. 耕作しない点と、すでに田がある点を除く。
+				Array<Array<ScanPoint>> scans(columnTasks*(bandEnd-bandStart));
+				ParallelJobs::run(static_cast<int>(columnTasks),[&](int task)
+				{
+					for (size_t row=bandStart;row<bandEnd;++row)
 					{
-						// 道路から遠い集落近くの平野も、ほ場整備のように格子に並べた田で埋める。格子の向きは最寄りの集落の町割に揃える。
-						// 耕作道は土地パッチでは作らない（仕様: 農道は道路網の farmAccess 道路）。田の2列ごとに広めの畦を残す。
-						// 整備範囲の縁は集落からの距離で一直線に切らず、256m四方の地区ごとにずらす。
-						const double districtRoll=(hash(seed,districtCell)%10000)/10000.0;
-						if (density(point,frames)<.35+.3*districtRoll) { continue; }
-						const Frame* nearest=nullptr;double nearestDistance=Math::Inf;
-						for (const auto& frame:frames) { const double d=frame.center.distanceFromSq(point); if (d<nearestDistance) { nearestDistance=d; nearest=&frame; } }
-						if (!nearest) { continue; }
-						const Vec2 along=nearest->axisX,across=nearest->axisZ,anchor=nearest->origin;
-						// 2列ごとの広い畦の中央に用排水路を通す。
-						constexpr double kWideBund=2.4,kDitch=.9;
-						const double period=plotWidth*2+kWideBund;
-						// 4列ごとに幹線農道の用地を空ける。農道は両端が既存の道路に届く列だけに後で通す。
-						constexpr int kColumnsPerRoad=4;constexpr double kRoadGap=7;
-						const double superPeriod=plotLength*kColumnsPerRoad+kRoadGap;
-						const double a=(point-anchor).dot(along),c=(point-anchor).dot(across);
-						const double superBlock=Floor(a/superPeriod),superOffset=a-superBlock*superPeriod;
-						if (superOffset<kRoadGap) { continue; }
-						const double column=Floor((superOffset-kRoadGap)/plotLength);
-						const double block=Floor(c/period),offset=c-block*period;
-						if (offset<kWideBund) { continue; }
-						const int row=offset<kWideBund+plotWidth ? 0 : 1;
-						const uint64 plotKey=(packed(nearest-frames.data(),16)<<40)|(packed(static_cast<int64>(superBlock),16)<<24)|(packed(static_cast<int64>(block),20)<<4)|(static_cast<uint64>(column)<<1)|static_cast<uint64>(row);
-						if (rejectedGrid.contains(plotKey)) { continue; }
-						const Vec2 origin=anchor+along*(superBlock*superPeriod+kRoadGap+column*plotLength)+across*(block*period+kWideBund+row*plotWidth);
-						const Array<Vec2> outline{origin,origin+along*plotLength,origin+along*plotLength+across*plotWidth,origin+across*plotWidth};
-						// 整備された大区画は通い耕作もあるため、家からの距離は道路沿いの田畑の2.4倍まで許す。
-						constexpr double kGridHomeDistanceRatio=2.4;
-						const auto result=placeField(outline,salt,config.agriculture_homeMaximumDistance*kGridHomeDistanceRatio);
+						auto& found=scans[(row-bandStart)*columnTasks+task];
+						for (size_t column=task*kBandColumns;column<Min(scanX.size(),(task+1)*kBandColumns);++column)
+						{
+							const Vec2 point{scanX[column],scanZ[row]};
+							const uint32 salt=hash(seed,point)&~kManagedField;
+							const double roll=(hash(seed,districtCellOf(point))%10000)/10000.0*.72+(salt%10000)/10000.0*.28;
+							if (roll>Min(1.0,density(point,frames)*kFullCultivationDensity)) { continue; }
+							if (coveredByField(point) || !agricultural(world,point) || builtUp(world,urban,point) || insidePlannedTown(point,frames)) { continue; }
+							ScanPoint scan;scan.point=point;scan.salt=salt;
+							scan.tile={static_cast<int>(Floor(point.x/kRoadTile)),static_cast<int>(Floor(point.y/kRoadTile))};
+							found << std::move(scan);
+						}
+					}
+				});
+				// 2. 最寄り道路の探索は重いので、72m四方の区画ごとに1回だけ行い、区画内の田の向きをそろえる。
+				Array<Point> tiles;
+				for (const auto& row:scans) { for (const auto& scan:row) { if (nearestRoad.emplace(scan.tile,RoadPlanSnapIndex::Hit{}).second) { tiles << scan.tile; } } }
+				Array<RoadPlanSnapIndex::Hit> hits(tiles.size());
+				parallelFor(tiles.size(),[&](size_t index)
+				{
+					const Vec2 tileCenter{(tiles[index].x+.5)*kRoadTile,(tiles[index].y+.5)*kRoadTile};
+					hits[index]=roadIndex.find(roads,groundPoint(world,tileCenter),kInfillSearch,Math::Inf,false,
+						[](const RoadEdge& edge) { return edge.hasRoadLanes() && !edge.useElevation; });
+				},8);
+				for (size_t index=0;index<tiles.size();++index) { nearestRoad[tiles[index]]=hits[index]; }
+				// 3. 区画を地形・道路・建物と照合する。
+				ParallelJobs::run(static_cast<int>(columnTasks),[&](int task)
+				{
+					SampleCache cache;
+					for (size_t row=0;row<bandEnd-bandStart;++row)
+					{
+						for (auto& scan:scans[row*columnTasks+task])
+						{
+							const auto& hit=nearestRoad.at(scan.tile);
+							if (hit.edgeId) { inspectRoadside(scan,hit,cache);continue; }
+							scan.grid=gridPlot(scan.point);
+							if (!scan.grid || rejectedGrid.contains(scan.grid->key)) { continue; }
+							const auto& plot=*scan.grid;
+							// 整備された大区画は通い耕作もあるため、家からの距離は道路沿いの田畑の2.4倍まで許す。
+							constexpr double kGridHomeDistanceRatio=2.4;
+							scan.drafts[0]=inspectPlot({plot.origin,plot.origin+plot.along*plotLength,plot.origin+plot.along*plotLength+plot.across*plotWidth,plot.origin+plot.across*plotWidth},
+								config.agriculture_homeMaximumDistance*kGridHomeDistanceRatio,cache);
+						}
+					}
+				});
+				// 4. 走査の順に置く。
+				for (auto& row:scans) { for (auto& scan:row)
+				{
+					if (coveredByField(scan.point)) { continue; }
+					if (!nearestRoad.at(scan.tile).edgeId)
+					{
+						if (!scan.grid) { continue; }
+						const auto& plot=*scan.grid;
+						if (rejectedGrid.contains(plot.key)) { continue; }
+						const auto result=placeField(std::move(*scan.drafts[0]),scan.salt);
 						++infillGrid[static_cast<int>(result)];
-						if (result!=Placement::Placed) { rejectedGrid.insert(plotKey);continue; }
+						if (result!=Placement::Placed) { rejectedGrid.insert(plot.key);continue; }
 						++infill;
 						{
-							const int64 key=(static_cast<int64>(nearest-frames.data())<<40)^(static_cast<int64>(superBlock)&0xFFFFFFFFFFLL);
+							const int64 key=(static_cast<int64>(plot.frame-frames.data())<<40)^(static_cast<int64>(plot.superBlock)&0xFFFFFFFFFFLL);
 							auto& line=roadLines[key];
-							line.frame=nearest;line.along=superBlock*superPeriod+kRoadGap*.5;
-							line.low=Min(line.low,block*period);line.high=Max(line.high,(block+1)*period);++line.fields;
+							line.frame=plot.frame;line.along=plot.superBlock*superPeriod+kRoadGap*.5;
+							line.low=Min(line.low,plot.block*period);line.high=Max(line.high,(plot.block+1)*period);++line.fields;
 						}
-						if (row==0)
+						if (plot.row==0)
 						{
-							const Vec2 start=origin-across*((kWideBund+kDitch)*.5);
+							const Vec2 along=plot.along,across=plot.across,start=plot.origin-across*((kWideBund+kDitch)*.5);
 							const ParcelGeometry::Quad strip{start,start+along*plotLength,start+along*plotLength+across*kDitch,start+across*kDitch};
 							if (!occupied.overlaps(strip) && !sites.occupied.overlaps(strip))
 							{
@@ -1764,33 +1970,20 @@ namespace AgriculturalLayout
 								if (auto* chunk=world.getChunk({static_cast<int>(middle.x/CHUNK_SIZE),static_cast<int>(middle.y/CHUNK_SIZE)}))
 								{
 									LandPatch ditch;ditch.id=static_cast<int>(chunk->landPatches.size());ditch.type=LandPatchType::IrrigationDitch;
-									ditch.polygon={strip[0],strip[1],strip[2],strip[3]};ditch.elevationOffset=config.agriculture_surfaceLift*.5f;ditch.materialVariant=salt;
+									ditch.polygon={strip[0],strip[1],strip[2],strip[3]};ditch.elevationOffset=config.agriculture_surfaceLift*.5f;ditch.materialVariant=scan.salt;
 									chunk->landPatches << std::move(ditch);chunk->markMeshDirty();++gridDitches;
 								}
 							}
 						}
 						continue;
 					}
-					const auto* edge=roads.getEdge(*hit.edgeId);const auto curve=roads.getBezier(*hit.edgeId);if (!edge || !curve) { continue; }
-					Vec2 along=horizontal(curve->tangentAt(curve->totalLength*hit.curveT));if (along.lengthSq()<1e-6) { continue; }
-					along.normalize();const Vec2 across{-along.y,along.x};
-					const Vec2 anchor=horizontal(roads.getNode(edge->nodeA)->position);
-					const double u=Floor((point-anchor).dot(along)/plotLength)*plotLength,v=Floor((point-anchor).dot(across)/plotWidth)*plotWidth;
-					const uint64 plotKey=(static_cast<uint64>(*hit.edgeId)<<32)|(packed(static_cast<int64>(Math::Round(u/plotLength)),16)<<16)|packed(static_cast<int64>(Math::Round(v/plotWidth)),16);
-					// 家や道に挟まれた土地では、町なかの小さな田のように短辺・長辺とも縮めて収める。
-					for (const Vec2 scale:{Vec2{1.0,1.0},Vec2{.6,1.0},Vec2{.35,1.0},Vec2{.35,.6}})
+					for (size_t step=0;step<scan.drafts.size();++step)
 					{
-						const bool fullSize=scale.x==1.0 && scale.y==1.0;
-						if (fullSize && rejectedRoadside.contains(plotKey)) { continue; }
-						const double length=plotLength*scale.x,width=plotWidth*scale.y;
-						const Vec2 cellCenter=anchor+along*(u+plotLength*.5)+across*(v+plotWidth*.5);
-						const Vec2 toward=point-cellCenter;
-						const Vec2 origin=cellCenter+along*Clamp(toward.dot(along),-(plotLength-length)*.5,(plotLength-length)*.5)
-							+across*Clamp(toward.dot(across),-(plotWidth-width)*.5,(plotWidth-width)*.5)-along*(length*.5)-across*(width*.5);
-						const Array<Vec2> outline{origin,origin+along*length,origin+along*length+across*width,origin+across*width};
-						const auto result=placeField(outline,salt,config.agriculture_homeMaximumDistance);
+						const bool fullSize=step==0;
+						if (!scan.drafts[step] || (fullSize && rejectedRoadside.contains(scan.roadsideKey))) { continue; }
+						const auto result=placeField(std::move(*scan.drafts[step]),scan.salt);
 						if (result==Placement::Placed) { ++infill;break; }
-						if (fullSize) { rejectedRoadside.insert(plotKey); }
+						if (fullSize) { rejectedRoadside.insert(scan.roadsideKey); }
 						// 起伏で収まらない区画も、小さくすれば斜面の段々畑として収まる。
 						if (result!=Placement::Crowded && result!=Placement::Blocked && result!=Placement::Uneven) { break; }
 					}
@@ -1798,6 +1991,7 @@ namespace AgriculturalLayout
 			}
 			// 幹線農道：格子の農道用地を両方向へ延ばし、既存の道路に届く列だけを農道にする。行き止まりは作らない。
 			{
+				SampleCache sampleCache;
 				constexpr int kMinimumFields=12;constexpr double kStep=8,kReach=1500,kMaximumGrade=.06,kSnap=7,kExpresswayClearance=16;
 				for (const auto& [key,line] : roadLines)
 				{
@@ -1818,7 +2012,7 @@ namespace AgriculturalLayout
 								[](const RoadEdge& edge) { return edge.roadType==RoadType::Expressway && !edge.useElevation && !edge.tunnel; }).edgeId) { return none; }
 							if (hit.edgeId) { return hit; }
 							// 田の外の草地・林も通れる。水域と急勾配だけは避ける。
-							const auto sample=terrainSample(point);
+							const auto sample=terrainSample(point,sampleCache);
 							if (sample.height<=world.waterPlanningHeight(point.x,point.y)+config.agriculture_minimumFreeboard
 								|| Abs(sample.height-previous)/kStep>kMaximumGrade) { return none; }
 							const Vec2 side=along*(config.agriculture_trackWidth*.5+1);

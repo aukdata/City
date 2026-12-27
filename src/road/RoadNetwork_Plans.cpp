@@ -114,7 +114,7 @@ const RoadPlan* RoadNetwork::getPlan(int id) const
 
 void RoadNetwork::rebuildPlanEdgeLinks()
 {
-	for (auto& edge : m_edges)
+	for (auto& edge : m_edges.writable())
 	{
 		if (edge.id >= 0 && edge.planId >= 0 && !getPlan(edge.planId))
 			edge.planId = -1;

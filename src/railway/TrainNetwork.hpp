@@ -64,6 +64,8 @@ public:
 
 	/// @brief 接続された中間区間を含む最短経路。逆方向のエッジも通行できる。
 	Array<int> findRoute(int from,int to) const;
+	/// @brief 経路探索が参照する線路と駅の状態のハッシュ。同じ値なら経路も同じになる。
+	uint64 routingSignature() const;
 
 	/// @brief 閉塞区間を占有する（失敗なら false）
 	bool tryOccupy(int edgeId, int trainId, bool forward = true);

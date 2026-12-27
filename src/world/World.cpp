@@ -429,7 +429,7 @@ void World::prepareSourceWaterForNewGame()
 	const Stopwatch timer{StartImmediately::Yes};
 	// Real point-source supply creates the initial river; no water is painted onto dry land.
 	constexpr int kPreparationSteps=3600;
-	for (int step=0;step<kPreparationSteps;++step) { m_sourceWater->advance(6.0); }
+	m_sourceWater->advanceMany(kPreparationSteps,6.0);
 	m_lastWaterLog=m_sourceWater->elapsed();
 	DBG_LOG(U"[SourceWater] preparedNewGame t={}s steps={} sources={} injected={}m3 stored={}m3 seaOut={}m3 seaIn={}m3 balance={}m3 wallMs={:.2f}"_fmt(
 		m_sourceWater->elapsed(),kPreparationSteps,m_sourceWater->sourceCount(),m_sourceWater->injected(),m_sourceWater->ownedVolume(),
@@ -456,6 +456,39 @@ void World::advanceSourceWater(double gameSeconds)
 float World::computeHeight(float wx,float wz) const
 {
 	return static_cast<float>(m_rivers.carveHeight({wx,wz},computeBaseHeight(wx,wz)));
+}
+
+void World::setGridHeights(const Array<GridHeight>& values)
+{
+	for (const auto& value : values)
+	{
+		for (int cz=Max(0,(value.z-1)/HEIGHT_CELLS);cz<=Min(WORLD_CHUNKS-1,value.z/HEIGHT_CELLS);++cz)
+		{
+			for (int cx=Max(0,(value.x-1)/HEIGHT_CELLS);cx<=Min(WORLD_CHUNKS-1,value.x/HEIGHT_CELLS);++cx)
+			{
+				if (auto* chunk=getChunk({cx,cz})) { chunk->heightMap[{value.x-cx*HEIGHT_CELLS,value.z-cz*HEIGHT_CELLS}]=value.height; chunk->markMeshDirty(); }
+			}
+		}
+	}
+	if (!m_sourceWater || values.isEmpty()) { return; }
+	// 川床は周りの格子点の高さだけで決まる。高さをすべて書いた後に、影響するセルを1回ずつ更新する。
+	const auto& grid = m_sourceWater->grid();
+	const double spacing = grid.cellSize;
+	std::vector<bool> visited(static_cast<size_t>(grid.width)*grid.height,false);
+	for (const auto& value : values)
+	{
+		const int cx = static_cast<int>(value.x*16.0/spacing), cz = static_cast<int>(value.z*16.0/spacing);
+		for (int bz = Max(0,cz-1); bz <= Min(static_cast<int>(grid.height)-1,cz+1); ++bz)
+		{
+			for (int bx = Max(0,cx-1); bx <= Min(static_cast<int>(grid.width)-1,cx+1); ++bx)
+			{
+				const size_t index = static_cast<size_t>(bz)*grid.width+bx;
+				if (visited[index]) { continue; }
+				visited[index] = true;
+				m_sourceWater->setBed(bx,bz,waterBedHeight((bx+0.5)*spacing,(bz+0.5)*spacing));
+			}
+		}
+	}
 }
 
 void World::setGridHeight(int x,int z,float height)

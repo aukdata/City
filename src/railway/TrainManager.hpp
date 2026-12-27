@@ -47,6 +47,11 @@ private:
 
 	void spawnScheduledTrains(GameTime gameNow);
 	Array<int> buildServiceRoute(const TrainSchedule& schedule) const;
+	/// @brief 検証済みの経路。線路とダイヤが前回と同じなら計算し直さない。
+	/// @param network TrainNetwork::routingSignature() の値
+	Array<int> plannedServiceRoute(const TrainSchedule& schedule, uint64 network);
+	struct ServiceRoute { uint64 key = 0; Array<int> route; };
+	HashTable<int, ServiceRoute> m_serviceRoutes; ///< ダイヤ id → 直近の経路
 	bool canReserveRoute(const Array<int>& route, TrainType type, int origin) const;
 	Train makeScheduledTrain(const TrainSchedule& schedule, Array<int> route, GameTime now) const;
 };

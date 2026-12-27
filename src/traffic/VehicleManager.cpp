@@ -4,6 +4,7 @@
 #include "VehiclePose.hpp"
 #include <cmath>
 #include <chrono>
+#include "../sim/ParallelJobs.hpp"
 
 using namespace TrafficCommon;
 using namespace TrafficConfig;
@@ -233,6 +234,11 @@ Array<SimRequest> VehicleManager::collectRequests()
 
 // ===== メインフレーム更新 =====
 
+namespace
+{
+	int findRouteTargetLane(const Vehicle& v, const SimGraph& simGraph);
+}
+
 void VehicleManager::update(double dt, GameTime gameNow,
                             const SimGraph& simGraph,
                             const RoadNetwork& network,
@@ -267,8 +273,25 @@ void VehicleManager::update(double dt, GameTime gameNow,
 
 	double idmTotal = 0, lcTotal = 0;
 
+	// 経路上の次の車線は各車だけで決まり、ほかの車の移動に左右されない。先に並列で求める。
+	constexpr size_t kTargetBatch = 512;
+	m_routeTargetLanes.assign(m_vehicles.size(), -1);
+	ParallelJobs::run(static_cast<int>((m_vehicles.size() + kTargetBatch - 1) / kTargetBatch), [&](int batch)
+	{
+		const size_t end = Min(m_vehicles.size(), (batch + 1) * kTargetBatch);
+		for (size_t i = batch * kTargetBatch; i < end; ++i)
+		{
+			if (m_vehicles[i].location == VehicleLocation::OnLane) { m_routeTargetLanes[i] = findRouteTargetLane(m_vehicles[i], simGraph); }
+		}
+	});
+
+	// 計測そのものの負担を減らすため、内訳は一部の車だけを測って全体に換算する。
+	constexpr size_t kTimingStride = 16;
+	size_t vehicleIndex = 0;
 	for (auto& v : m_vehicles)
 	{
+		const size_t index = vehicleIndex++;
+		const bool timed = index % kTimingStride == 0;
 		// 描画範囲外も同じ追従・交差点更新を続け、車列を維持する。
 		if (v.currentEdge == -1 && v.location != VehicleLocation::OnConnection) continue;
 		if (v.location == VehicleLocation::OnLane || v.location == VehicleLocation::ChangingLane)
@@ -279,9 +302,9 @@ void VehicleManager::update(double dt, GameTime gameNow,
 		// Visibility controls rendering only. Signals and queues continue offscreen.
 		v.mode = visibleEdges.contains(v.currentEdge) || v.location == VehicleLocation::OnConnection
 			? VehicleMode::Active : VehicleMode::Dormant;
-		const auto laneStart = Clock::now();
-		if (v.location == VehicleLocation::OnLane) { tryLaneChange(v, simGraph); }
-		lcTotal += toMs(Clock::now() - laneStart);
+		const auto laneStart = timed ? Clock::now() : Clock::time_point{};
+		if (v.location == VehicleLocation::OnLane) { tryLaneChange(v, simGraph, m_routeTargetLanes[index]); }
+		if (timed) { lcTotal += toMs(Clock::now() - laneStart) * kTimingStride; }
 		if (v.location == VehicleLocation::ChangingLane)
 		{
 			v.laneChangeBlend += static_cast<float>(dt) / Max(.1f, v.laneChangeDuration);
@@ -291,10 +314,10 @@ void VehicleManager::update(double dt, GameTime gameNow,
 				v.laneChangeBlend = 0; v.laneFrom = -1; v.laneTo = -1;
 			}
 		}
-		const auto moveStart = Clock::now();
+		const auto moveStart = timed ? Clock::now() : Clock::time_point{};
 		// 住民を乗せた車は経路回答を待ってから発車し、未確定の交差点へ流さない。
 		if (!(v.passengerId >= 0 && v.routeRequested && v.routeWaypoints.isEmpty())) { updateActiveVehicle(v, dt, simGraph, network); }
-		idmTotal += toMs(Clock::now() - moveStart);
+		if (timed) { idmTotal += toMs(Clock::now() - moveStart) * kTimingStride; }
 
 		// 目的地エッジを実際に走り切った車両だけを完了履歴へ記録する。
 		if (v.tripCompleted)
@@ -881,7 +904,7 @@ bool VehicleManager::fallbackRandomTransit(Vehicle& v,
 
 // ===== 車線変更 =====
 
-void VehicleManager::tryLaneChange(Vehicle& v, const SimGraph& simGraph)
+void VehicleManager::tryLaneChange(Vehicle& v, const SimGraph& simGraph, int routedLane)
 {
 	if (v.currentEdge == -1) return;
 	const auto* edge = simGraph.getEdge(v.currentEdge);
@@ -894,7 +917,7 @@ void VehicleManager::tryLaneChange(Vehicle& v, const SimGraph& simGraph)
 
 	// ===== 1. 経路駆動: targetLane を計算 =====
 	const int routeTargetLane = v.goalArc >= 0 && v.currentEdge == v.goalEdgeId
-		? v.goalLane : findRouteTargetLane(v, simGraph);
+		? v.goalLane : routedLane;
 	const int routeNeeded = (routeTargetLane >= 0 && routeTargetLane != v.currentLane)
 		? std::abs(routeTargetLane - v.currentLane)
 		: 0;

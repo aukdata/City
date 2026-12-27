@@ -26,7 +26,7 @@ int RoadNetwork::addNode(Vec3 pos, NodeType type)
 
 Optional<int> RoadNetwork::addEdge(int nodeA, int nodeB,
 	Vec3 ctrlA, Vec3 ctrlB,
-	RoadType rt, int numLanes)
+	RoadType rt, int numLanes, bool rebuildConnectivity)
 {
 	// 自己ループ禁止
 	if (nodeA == nodeB || !getNode(nodeA) || !getNode(nodeB)) { return none; }
@@ -90,7 +90,7 @@ Optional<int> RoadNetwork::addEdge(int nodeA, int nodeB,
 		m_edges << e;
 	}
 
-	rebuildNodeConnectivity(nodeA, nodeB);
+	if (rebuildConnectivity) { rebuildNodeConnectivity(nodeA, nodeB); }
 	return e.id;
 }
 
@@ -343,7 +343,7 @@ void RoadNetwork::addTempOp(int edgeId, TempOp op)
 bool RoadNetwork::clearExpiredTempOps(GameTime now)
 {
 	bool changed = false;
-	for (auto& edge : m_edges)
+	for (auto& edge : m_edges.writable())
 	{
 		if (edge.id < 0) continue;
 		const int before = static_cast<int>(edge.tempOps.size());

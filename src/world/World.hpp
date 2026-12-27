@@ -45,6 +45,10 @@ public:
 	double waterPlanningHeight(double x,double z) const;
 	/// @brief 共有格子点を隣接チャンクにも反映する（地形整形用）。
 	void setGridHeight(int x,int z,float height);
+	/// @brief 地形格子の1点（隣り合うチャンクで共有する点は1つに数える）の新しい高さ。
+	struct GridHeight { int x=0, z=0; float height=0; };
+	/// @brief 多数の格子点の高さをまとめて変える。結果は setGridHeight を順に呼ぶのと同じ。
+	void setGridHeights(const Array<GridHeight>& values);
 
 
 	/// @brief 事前計算済みの HeightMapResult をチャンクにインストールする

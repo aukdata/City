@@ -1,4 +1,5 @@
 ﻿#include "TrainNetwork.hpp"
+#include <bit>
 #include "RailTimetable.hpp"
 #include <queue>
 
@@ -162,6 +163,24 @@ int TrainNetwork::nodeIndex(int id) const
 {
 	const auto found = m_nodeIndex.find(id);
 	return found == m_nodeIndex.end() ? -1 : found->second;
+}
+
+uint64 TrainNetwork::routingSignature() const
+{
+	uint64 hash=1469598103934665603ULL;
+	const auto add=[&](uint64 value) { hash=(hash^value)*1099511628211ULL; };
+	for (const auto& node:m_nodes)
+	{
+		add(static_cast<uint32>(node.id)); add(static_cast<uint64>(node.type));
+		for (const int id:node.edgeIds) { add(static_cast<uint32>(id)); }
+	}
+	for (const auto& edge:edges())
+	{
+		add(static_cast<uint32>(edge.id)); add(static_cast<uint32>(edge.nodeA)); add(static_cast<uint32>(edge.nodeB));
+		add(std::bit_cast<uint32>(edge.length)); add(std::bit_cast<uint32>(edge.speedLimit)); add(edge.electrified ? 1 : 2);
+		add(static_cast<uint64>((TransportCrossSection::railLane(edge,true)+1)*64+TransportCrossSection::railLane(edge,false)+1));
+	}
+	return hash;
 }
 
 Array<int> TrainNetwork::findRoute(int from,int to) const

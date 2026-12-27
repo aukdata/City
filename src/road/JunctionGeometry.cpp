@@ -2,6 +2,7 @@
 #include "RoadGeometry.hpp"
 #include "../world/World.hpp"
 #include "../debug/DebugLog.hpp"
+#include <mutex>
 
 namespace JunctionGeometry
 {
@@ -270,8 +271,10 @@ namespace JunctionGeometry
 				}
 				regions << pending;
 			}
+			// 交差点の形は複数のスレッドで同時に求める。
+			static std::mutex reportedMutex;
 			static HashSet<int> reported;
-			if (reported.insert(nodeId).second)
+			if (const std::lock_guard lock{reportedMutex}; reported.insert(nodeId).second)
 			{
 				DBG_LOG(U"[JunctionGeometry] repaired node={} approaches={} regions={} sourceFailure={}"_fmt(nodeId, approaches.size(), regions.size(), static_cast<int>(Polygon::Validate(localOutline))));
 			}

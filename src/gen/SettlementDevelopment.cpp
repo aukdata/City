@@ -1,5 +1,7 @@
 ﻿#include "GenerationSettings.hpp"
 #include "SettlementDevelopment.hpp"
+#include <atomic>
+#include <map>
 #include "AgriculturalLayout.hpp"
 #include "UrbanFacilities.hpp"
 #include "StreetBlocks.hpp"
@@ -10,6 +12,7 @@
 #include "ParcelRoadIndex.hpp"
 #include "../road/RoadGeometry.hpp"
 #include "../world/ZoneGrid.hpp"
+#include "../sim/ParallelJobs.hpp"
 #include "../debug/DebugLog.hpp"
 
 using ZoneGrid::zoneCellKey;
@@ -251,48 +254,47 @@ void SettlementDevelopment::applyZonesGlobal()
 		const int ccx = static_cast<int>(Math::Floor(scx / CHUNK_SIZE));
 		const int ccz = static_cast<int>(Math::Floor(scz / CHUNK_SIZE));
 
-		for (int dcy = -chunkRadius; dcy <= chunkRadius; ++dcy)
+		// チャンクごとに自分の用途だけを書き換えるので、チャンク単位で並列に進める。
+		const int span = chunkRadius * 2 + 1;
+		ParallelJobs::run(span * span, [&](int index)
 		{
-			for (int dcx = -chunkRadius; dcx <= chunkRadius; ++dcx)
+			const Point cc{ ccx - chunkRadius + index % span, ccz - chunkRadius + index / span };
+			Chunk* chunk = m_world.getChunk(cc);
+			if (!chunk) { return; }
+
+			const float chunkOriginX = static_cast<float>(cc.x * CHUNK_SIZE);
+			const float chunkOriginZ = static_cast<float>(cc.y * CHUNK_SIZE);
+			const int gxMin = Max(0, static_cast<int>((scx - outerDist - chunkOriginX) / cellSize));
+			const int gxMax = Min(ZONE_CELLS - 1, static_cast<int>((scx + outerDist - chunkOriginX) / cellSize));
+			const int gzMin = Max(0, static_cast<int>((scz - outerDist - chunkOriginZ) / cellSize));
+			const int gzMax = Min(ZONE_CELLS - 1, static_cast<int>((scz + outerDist - chunkOriginZ) / cellSize));
+			if (gxMin > gxMax || gzMin > gzMax) { return; }
+
+			for (int gz = gzMin; gz <= gzMax; ++gz)
 			{
-				const Point cc{ ccx + dcx, ccz + dcy };
-				Chunk* chunk = m_world.getChunk(cc);
-				if (!chunk) continue;
-
-				const float chunkOriginX = static_cast<float>(cc.x * CHUNK_SIZE);
-				const float chunkOriginZ = static_cast<float>(cc.y * CHUNK_SIZE);
-				const int gxMin = Max(0, static_cast<int>((scx - outerDist - chunkOriginX) / cellSize));
-				const int gxMax = Min(ZONE_CELLS - 1, static_cast<int>((scx + outerDist - chunkOriginX) / cellSize));
-				const int gzMin = Max(0, static_cast<int>((scz - outerDist - chunkOriginZ) / cellSize));
-				const int gzMax = Min(ZONE_CELLS - 1, static_cast<int>((scz + outerDist - chunkOriginZ) / cellSize));
-				if (gxMin > gxMax || gzMin > gzMax) continue;
-
-				for (int gz = gzMin; gz <= gzMax; ++gz)
+				for (int gx = gxMin; gx <= gxMax; ++gx)
 				{
-					for (int gx = gxMin; gx <= gxMax; ++gx)
+					const float wx = chunkOriginX + (gx + 0.5f) * cellSize;
+					const float wz = chunkOriginZ + (gz + 0.5f) * cellSize;
+					const int globalGX = cc.x * ZONE_CELLS + gx;
+					const int globalGZ = cc.y * ZONE_CELLS + gz;
+					const ZoneType candidate = pickInitialZone(m_seed, si, settlement,
+						*chunk, cc, globalGX, globalGZ, wx, wz);
+					if (candidate == ZoneType::Unzoned ||
+						(candidate == ZoneType::Agriculture &&
+							!m_options.enabled(GenerationOptions::Element::Farms)))
 					{
-						const float wx = chunkOriginX + (gx + 0.5f) * cellSize;
-						const float wz = chunkOriginZ + (gz + 0.5f) * cellSize;
-						const int globalGX = cc.x * ZONE_CELLS + gx;
-						const int globalGZ = cc.y * ZONE_CELLS + gz;
-						const ZoneType candidate = pickInitialZone(m_seed, si, settlement,
-							*chunk, cc, globalGX, globalGZ, wx, wz);
-						if (candidate == ZoneType::Unzoned ||
-							(candidate == ZoneType::Agriculture &&
-								!m_options.enabled(GenerationOptions::Element::Farms)))
-						{
-							continue;
-						}
+						continue;
+					}
 
-						ZoneType& current = chunk->zoneMap[{ gx, gz }];
-						if (zonePriority(candidate) >= zonePriority(current))
-						{
-							current = candidate;
-						}
+					ZoneType& current = chunk->zoneMap[{ gx, gz }];
+					if (zonePriority(candidate) >= zonePriority(current))
+					{
+						current = candidate;
 					}
 				}
 			}
-		}
+		});
 	}
 
 	DebugLog::print(U"[applyZonesGlobal] realistic land-use {:.0f}ms"_fmt(sw.msF()));
@@ -1684,16 +1686,37 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 			Array<Interval> pending;
 			for (int step=0;step<kAngleSteps;++step) { pending << Interval{step*Math::HalfPi/kAngleSteps,Math::HalfPi/kAngleSteps,0}; }
 			bool unresolved=false,unknown=false;
+			// 領域の計算は向きごとに独立しているので、次に調べる区間の分もまとめて並列に求めておく。
+			struct Regions { Optional<Array<s3d::Polygon>> bound, exact; };
+			std::map<std::pair<double,double>,Regions> regions;
+			const auto computeAhead=[&]
+			{
+				constexpr size_t kLookahead=24;
+				Array<std::pair<Interval,Regions>> jobs;
+				for (size_t i=pending.size();i>0 && jobs.size()<kLookahead;--i)
+				{
+					const Interval& next=pending[i-1];
+					if (!regions.contains({next.start,next.width})) { jobs.emplace_back(next,Regions{}); }
+				}
+				ParallelJobs::run(static_cast<int>(jobs.size()),[&](int job)
+				{
+					auto& [next,result]=jobs[job];
+					const double angle=next.start+next.width*.5;
+					const double shrink=1.0/(Math::Cos(next.width*.5)+Math::Sin(next.width*.5));
+					result.bound=StreetBlocks::freeCenterRegions(m_network,block,half*shrink,&roadIndex,angle);
+					if (result.bound && !result.bound->isEmpty()) { result.exact=StreetBlocks::freeCenterRegions(m_network,block,half,&roadIndex,angle); }
+				});
+				for (auto& [next,result] : jobs) { regions.emplace(std::pair{next.start,next.width},std::move(result)); }
+			};
 			while (!pending.isEmpty() && !occupied && !unknown)
 			{
+				if (!regions.contains({pending.back().start,pending.back().width})) { computeAhead(); }
 				const Interval interval=pending.back(); pending.pop_back();
 				const double angle=interval.start+interval.width*.5;
-				// 区間内のどの向きの正方形も、区間中央の向きで半辺を縮めた正方形を含む。
-				const double shrink=1.0/(Math::Cos(interval.width*.5)+Math::Sin(interval.width*.5));
-				const auto bound=StreetBlocks::freeCenterRegions(m_network,block,half*shrink,&roadIndex,angle);
+				// 区間内のどの向きの正方形も、区間中央の向きで半辺を縮めた正方形を含む。bound はその縮めた正方形の領域。
+				const auto& [bound,exact]=regions.at({interval.start,interval.width});
 				if (!bound) { unknown=true; break; }
 				if (bound->isEmpty()) { continue; }
-				const auto exact=StreetBlocks::freeCenterRegions(m_network,block,half,&roadIndex,angle);
 				if (!exact) { unknown=true; break; }
 				if (exact->isEmpty())
 				{
@@ -1994,6 +2017,91 @@ void SettlementDevelopment::generateLandPatches(bool preserveExisting)
 			}
 		}
 	}
+	/// 建物1棟の敷地。隣の建物との境で切り分けるので、周りの建物の配置で決まる。
+	const auto layOutLot = [&](const Chunk& chunk, int col, int row) -> Optional<LandPatch>
+	{
+		const Point coord = chunk.coord;
+		const ZoneType zone = chunk.zoneMap[{ col, row }];
+		const Building& building = chunk.buildingGrid[{ col, row }];
+		if (building.type == BuildingType::None || building.type == BuildingType::Farmland) { return none; }
+		const int64 cellKey = zoneCellKey(coord, col, row);
+		const uint32 salt = settlementCellHash(m_seed ^ 0xA24BAED5u, 211,
+			coord.x * ZONE_CELLS + col, coord.y * ZONE_CELLS + row);
+		const Vec2 sampleCenter = cellCenterXZ(coord, col, row) + Vec2{ building.offsetX, building.offsetZ };
+		EdgeProjection projection;
+		if (!projectPointToEdgeXZ(m_network, building.edgeId, sampleCenter, projection)) { return none; }
+		const RoadEdge* edge = m_network.getEdge(building.edgeId);
+		if (!edge || !edge->isRoadbedBuilt()) { return none; }
+		const RoadGeometry::LateralRange range = RoadGeometry::structuralRangeAt(*edge, projection.edgeT);
+		if (!range.valid) { return none; }
+		const bool rightSide = (sampleCenter - projection.position).dot(projection.right) >= 0.0;
+		const Vec2 frontageDir = rightSide ? projection.right : -projection.right;
+		const float structuralOuter = rightSide ? Max(0.0f, range.right) : Max(0.0f, -range.left);
+		constexpr float kCellSize = static_cast<float>(CHUNK_SIZE) / ZONE_CELLS;
+		const float buildingHalf = buildingFootprintXZ(building.type) * 0.5f;
+		const int districtIndex=nearestSettlementIndex(m_districts,static_cast<float>(sampleCenter.x),static_cast<float>(sampleCenter.y));
+		const auto use=districtIndex>=0 ? UrbanMorphology::sample(m_districts[districtIndex].plan,planLocal(m_districts[districtIndex],sampleCenter)) : UrbanMorphology::LandUse{};
+		const float plotDepth=use.district==UrbanMorphology::District::Industry ? GenerationSettings::get().development_industrialPlotDepth
+			: (use.district==UrbanMorphology::District::OldTown ? GenerationSettings::get().development_merchantPlotDepth : GenerationSettings::get().development_residentialPlotDepth);
+		const double density=districtIndex>=0 && !isCompleteSiteBuilding(building.type)
+			? UrbanMorphology::downtownIntensity(m_districts[districtIndex].plan,planLocal(m_districts[districtIndex],sampleCenter)) : 0;
+		const auto& settings=GenerationSettings::get();
+		// Dense street lots follow the building outline; the road gap belongs to the street.
+		const double roadFront=structuralOuter+settings.development_parcelRoadGap;
+		const double buildingFront=projection.distance-buildingHalf-settings.development_footprintMargin;
+		const double frontOffset=Math::Lerp(roadFront,Max(roadFront,buildingFront),density);
+		const double rawDepth=Math::Lerp(static_cast<double>(plotDepth),settings.urbanFabric_downtownPlotDepth,density);
+		const double depth=districtIndex>=0 && m_districts[districtIndex].plan.scale==1 && zone==ZoneType::Commercial
+			? Min(rawDepth,30.0) : rawDepth;
+		const double backMargin=Math::Lerp(static_cast<double>(settings.development_parcelBackMargin),settings.urbanFabric_downtownBackMargin,density);
+		const bool completeSite=isCompleteSiteBuilding(building.type);
+		const double backOffset=completeSite
+			? Max(frontOffset+2.0,projection.distance+buildingHalf+1.0)
+			: Max(structuralOuter+depth,projection.distance+buildingHalf+backMargin);
+		const double normalHalf=Max(buildingHalf+settings.development_parcelSideMargin,Max(kCellSize*settings.development_parcelCellHalfRatio,static_cast<float>(use.frontage)*settings.development_parcelFrontageHalfRatio));
+		const double halfAlong=completeSite ? buildingHalf+1.0 : Math::Lerp(normalHalf,buildingHalf+settings.urbanFabric_downtownSideMargin,density);
+		const Vec2 along = projection.tangent;
+		LandPatch patch;
+		patch.sourceParcelKey = cellKey;
+		patch.type = completeSite && building.type!=BuildingType::RuralHouse
+			? LandPatchType::ParcelAsphalt : parcelTypeFor(zone, building.type, salt);
+		patch.elevationOffset = GenerationSettings::get().development_parcelSurfaceLift;
+		patch.materialVariant = salt;
+		patch.polygon = {
+			projection.position - along * halfAlong + frontageDir * frontOffset,
+			projection.position + along * halfAlong + frontageDir * frontOffset,
+			projection.position + along * halfAlong + frontageDir * backOffset,
+			projection.position - along * halfAlong + frontageDir * backOffset
+		};
+		patch.polygon = UrbanParcel::partition(m_world, coord, col, row, sampleCenter, std::move(patch.polygon), density >= 0.5, true);
+		return patch;
+	};
+	Array<HashTable<int, LandPatch>> lots(WORLD_CHUNKS * WORLD_CHUNKS);
+	ParallelJobs::run(WORLD_CHUNKS * WORLD_CHUNKS, [&](int index)
+	{
+		const Chunk* chunk = m_world.getChunk(Point{ index % WORLD_CHUNKS, index / WORLD_CHUNKS });
+		if (!chunk || (preserveExisting && !chunk->landPatches.isEmpty())) { return; }
+		for (int row = 0; row < ZONE_CELLS; ++row)
+		{
+			for (int col = 0; col < ZONE_CELLS; ++col)
+			{
+				const ZoneType zone = chunk->zoneMap[{ col, row }];
+				if (chunk->buildingGrid[{ col, row }].type == BuildingType::None || (!isUrbanLandZone(zone) && zone != ZoneType::UrbanControl)) { continue; }
+				if (auto lot = layOutLot(*chunk, col, row)) { lots[index].emplace(row * ZONE_CELLS + col, std::move(*lot)); }
+			}
+		}
+	});
+	Array<Point> removedCells;
+	const auto lotOutdated = [&](Point coord, int col, int row)
+	{
+		const Point cell{ coord.x * ZONE_CELLS + col, coord.y * ZONE_CELLS + row };
+		return removedCells.any([&](Point removed)
+		{
+			// 敷地の割り付けで見る範囲より広めに取る。
+			constexpr int kReach = 64;
+			return Max(Abs(removed.x - cell.x), Abs(removed.y - cell.y)) <= kReach;
+		});
+	};
 	for (int chunkY = 0; chunkY < WORLD_CHUNKS; ++chunkY)
 	{
 		for (int chunkX = 0; chunkX < WORLD_CHUNKS; ++chunkX)
@@ -2217,65 +2325,20 @@ void SettlementDevelopment::generateLandPatches(bool preserveExisting)
 						}
 						continue;
 					}
-					const Building& building = chunk.buildingGrid[{ col, row }];
-					if (building.type == BuildingType::None || building.type == BuildingType::Farmland) { continue; }
-					const int64 cellKey = zoneCellKey(coord, col, row);
-					const uint32 salt = settlementCellHash(m_seed ^ 0xA24BAED5u, 211,
-						chunkX * ZONE_CELLS + col, chunkY * ZONE_CELLS + row);
-					const Vec2 sampleCenter = cellCenterXZ(coord, col, row) + Vec2{ building.offsetX, building.offsetZ };
-					EdgeProjection projection;
-					if (!projectPointToEdgeXZ(m_network, building.edgeId, sampleCenter, projection)) { continue; }
-					const RoadEdge* edge = m_network.getEdge(building.edgeId);
-					if (!edge || !edge->isRoadbedBuilt()) { continue; }
-					const RoadGeometry::LateralRange range = RoadGeometry::structuralRangeAt(*edge, projection.edgeT);
-					if (!range.valid) { continue; }
-					const bool rightSide = (sampleCenter - projection.position).dot(projection.right) >= 0.0;
-					const Vec2 frontageDir = rightSide ? projection.right : -projection.right;
-					const float structuralOuter = rightSide ? Max(0.0f, range.right) : Max(0.0f, -range.left);
-					constexpr float kCellSize = static_cast<float>(CHUNK_SIZE) / ZONE_CELLS;
-					const float buildingHalf = buildingFootprintXZ(building.type) * 0.5f;
-					const int districtIndex=nearestSettlementIndex(m_districts,static_cast<float>(sampleCenter.x),static_cast<float>(sampleCenter.y));
-					const auto use=districtIndex>=0 ? UrbanMorphology::sample(m_districts[districtIndex].plan,planLocal(m_districts[districtIndex],sampleCenter)) : UrbanMorphology::LandUse{};
-					const float plotDepth=use.district==UrbanMorphology::District::Industry ? GenerationSettings::get().development_industrialPlotDepth
-						: (use.district==UrbanMorphology::District::OldTown ? GenerationSettings::get().development_merchantPlotDepth : GenerationSettings::get().development_residentialPlotDepth);
-					const double density=districtIndex>=0 && !isCompleteSiteBuilding(building.type)
-						? UrbanMorphology::downtownIntensity(m_districts[districtIndex].plan,planLocal(m_districts[districtIndex],sampleCenter)) : 0;
-					const auto& settings=GenerationSettings::get();
-					// Dense street lots follow the building outline; the road gap belongs to the street.
-					const double roadFront=structuralOuter+settings.development_parcelRoadGap;
-					const double buildingFront=projection.distance-buildingHalf-settings.development_footprintMargin;
-					const double frontOffset=Math::Lerp(roadFront,Max(roadFront,buildingFront),density);
-					const double rawDepth=Math::Lerp(static_cast<double>(plotDepth),settings.urbanFabric_downtownPlotDepth,density);
-					const double depth=districtIndex>=0 && m_districts[districtIndex].plan.scale==1 && zone==ZoneType::Commercial
-						? Min(rawDepth,30.0) : rawDepth;
-					const double backMargin=Math::Lerp(static_cast<double>(settings.development_parcelBackMargin),settings.urbanFabric_downtownBackMargin,density);
-					const bool completeSite=isCompleteSiteBuilding(building.type);
-					const double backOffset=completeSite
-						? Max(frontOffset+2.0,projection.distance+buildingHalf+1.0)
-						: Max(structuralOuter+depth,projection.distance+buildingHalf+backMargin);
-					const double normalHalf=Max(buildingHalf+settings.development_parcelSideMargin,Max(kCellSize*settings.development_parcelCellHalfRatio,static_cast<float>(use.frontage)*settings.development_parcelFrontageHalfRatio));
-					const double halfAlong=completeSite ? buildingHalf+1.0 : Math::Lerp(normalHalf,buildingHalf+settings.urbanFabric_downtownSideMargin,density);
-					const Vec2 along = projection.tangent;
-					LandPatch patch;
+					// 敷地は先に並列で割り付けてある。周りの建物が取り除かれて隣との境が変わる時だけ割り付け直す。
+					Optional<LandPatch> lot;
+					if (lotOutdated(coord, col, row)) { lot = layOutLot(chunk, col, row); }
+					else if (const auto found = lots[chunkY * WORLD_CHUNKS + chunkX].find(row * ZONE_CELLS + col); found != lots[chunkY * WORLD_CHUNKS + chunkX].end()) { lot = std::move(found->second); }
+					if (!lot) { continue; }
+					LandPatch patch = std::move(*lot);
 					patch.id = static_cast<int>(patchIndex++);
-					patch.sourceParcelKey = cellKey;
-					patch.type = completeSite && building.type!=BuildingType::RuralHouse
-						? LandPatchType::ParcelAsphalt : parcelTypeFor(zone, building.type, salt);
-					patch.elevationOffset = GenerationSettings::get().development_parcelSurfaceLift;
-					patch.materialVariant = salt;
-					patch.polygon = {
-						projection.position - along * halfAlong + frontageDir * frontOffset,
-						projection.position + along * halfAlong + frontageDir * frontOffset,
-						projection.position + along * halfAlong + frontageDir * backOffset,
-						projection.position - along * halfAlong + frontageDir * backOffset
-					};
-					patch.polygon = UrbanParcel::partition(m_world, coord, col, row, sampleCenter, std::move(patch.polygon), density >= 0.5, true);
 					if (patch.polygon.size() >= 3) { chunk.landPatches << patch; }
 					else
 					{
 						// Neighboring lots left no frontage for this house; a building is never kept without its own parcel.
-						DBG_LOG(U"[LandPatches] removed lotless building chunk=({}, {}) cell=({}, {}) type={}"_fmt(chunkX, chunkY, col, row, static_cast<int>(building.type)));
+						DBG_LOG(U"[LandPatches] removed lotless building chunk=({}, {}) cell=({}, {}) type={}"_fmt(chunkX, chunkY, col, row, static_cast<int>(chunk.buildingGrid[{ col, row }].type)));
 						chunk.buildingGrid[{ col, row }] = Building{};
+						removedCells << Point{ chunkX * ZONE_CELLS + col, chunkY * ZONE_CELLS + row };
 						chunk.markMeshDirty();
 					}
 				}
@@ -2423,25 +2486,14 @@ SettlementDevelopment::Validation SettlementDevelopment::validateGeneratedCityCo
 {
 	ParcelRoadIndex roadIndex{ m_network,true };
 	roadIndex.addRailway(m_trainNetwork);
-	HashTable<int64, EdgeFacingSlot> edgeFacingSlotsByCell;
-	for (const auto& settlement : m_districts)
-	{
-		const Array<EdgeFacingSlot> slots = collectEdgeFacingSlots(settlement, m_world, m_network);
-		for (const EdgeFacingSlot& slot : slots)
-		{
-			const int64 key = zoneCellKey(slot.chunkCoord, slot.col, slot.row);
-			const auto it = edgeFacingSlotsByCell.find(key);
-			if (it == edgeFacingSlotsByCell.end() || slot.frontageScore < it->second.frontageScore)
-			{
-				edgeFacingSlotsByCell[key] = slot;
-			}
-		}
-	}
-
 	HashSet<int64> generatedParcelKeys;
 	HashTable<int, int> parcelFailures;
-	for (int chunkY = 0; chunkY < WORLD_CHUNKS; ++chunkY)
+	// 検査は読み取りだけなので、チャンクの行ごとに並列に行い、件数だけを合わせる。
+	struct ParcelRow { Array<int64> keys; HashTable<int, int> failures; };
+	Array<ParcelRow> parcelRows(WORLD_CHUNKS);
+	ParallelJobs::run(WORLD_CHUNKS, [&](int chunkY)
 	{
+		auto& result = parcelRows[chunkY];
 		for (int chunkX = 0; chunkX < WORLD_CHUNKS; ++chunkX)
 		{
 			const Chunk* chunk = m_world.getChunk(Point{ chunkX, chunkY });
@@ -2451,27 +2503,32 @@ SettlementDevelopment::Validation SettlementDevelopment::validateGeneratedCityCo
 				if ((patch.type == LandPatchType::ParcelAsphalt || patch.type == LandPatchType::ParcelGravel || patch.type == LandPatchType::GardenSoil)
 					&& patch.sourceParcelKey >= 0)
 				{
-					generatedParcelKeys.insert(patch.sourceParcelKey);
-					++parcelFailures[static_cast<int>(Polygon::Validate(patch.polygon))];
+					result.keys << patch.sourceParcelKey;
+					++result.failures[static_cast<int>(Polygon::Validate(patch.polygon))];
 				}
 			}
 		}
+	});
+	for (const auto& row : parcelRows)
+	{
+		generatedParcelKeys.insert(row.keys.begin(), row.keys.end());
+		for (const auto& [failure, count] : row.failures) { parcelFailures[failure] += count; }
 	}
 
 	for (const auto& [failure, count] : parcelFailures)
 	{
 		DebugLog::print(U"[ParcelValidation] failure={} count={}"_fmt(failure, count));
 	}
-	int buildingCount = 0;
-	int noFrontageCount = 0;
-	int missingEdgeCount = 0;
-	int roadOverlapCount = 0;
-	int buildingOverlapCount = 0;
-	int frontageDistanceCount = 0;
-	int coastalBuildingCount = 0;
-	int floodedBuildingCount = 0;
-	int missingParcelCount = 0;
-	for (int chunkY = 0; chunkY < WORLD_CHUNKS; ++chunkY)
+	std::atomic<int> buildingCount = 0;
+	std::atomic<int> noFrontageCount = 0;
+	std::atomic<int> missingEdgeCount = 0;
+	std::atomic<int> roadOverlapCount = 0;
+	std::atomic<int> buildingOverlapCount = 0;
+	std::atomic<int> frontageDistanceCount = 0;
+	std::atomic<int> coastalBuildingCount = 0;
+	std::atomic<int> floodedBuildingCount = 0;
+	std::atomic<int> missingParcelCount = 0;
+	ParallelJobs::run(WORLD_CHUNKS, [&](int chunkY)
 	{
 		for (int chunkX = 0; chunkX < WORLD_CHUNKS; ++chunkX)
 		{
@@ -2567,12 +2624,12 @@ SettlementDevelopment::Validation SettlementDevelopment::validateGeneratedCityCo
 				}
 			}
 		}
-	}
+	});
 	const bool parcelsValid = parcelFailures.size() == 1 && parcelFailures.contains(static_cast<int>(PolygonFailureType::OK));
 	const bool passed = (parcelsValid && noFrontageCount == 0 && missingEdgeCount == 0 && missingParcelCount == 0 && roadOverlapCount == 0
 		&& frontageDistanceCount == 0 && coastalBuildingCount == 0 && buildingOverlapCount == 0 && floodedBuildingCount == 0);
 	const String summary = U"buildings={} noFrontage={} missingEdge={} missingParcel={} roadOverlap={} buildingOverlap={} frontageDistance={} coastal={} flooded={} passed={}"_fmt(
-		buildingCount, noFrontageCount, missingEdgeCount, missingParcelCount, roadOverlapCount, buildingOverlapCount, frontageDistanceCount, coastalBuildingCount, floodedBuildingCount, passed);
+		buildingCount.load(), noFrontageCount.load(), missingEdgeCount.load(), missingParcelCount.load(), roadOverlapCount.load(), buildingOverlapCount.load(), frontageDistanceCount.load(), coastalBuildingCount.load(), floodedBuildingCount.load(), passed);
 	DebugLog::print(U"[CityConstraintValidation] " + summary);
 	return Validation{ passed, summary };
 }

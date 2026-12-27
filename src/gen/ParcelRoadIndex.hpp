@@ -5,6 +5,7 @@
 #include "../road/RoadGeometry.hpp"
 #include "../railway/TrainNetwork.hpp"
 #include "../railway/RailwaySite.hpp"
+#include "../sim/ParallelJobs.hpp"
 
 /// @brief Canonical road-clearance quads shared by placement and developability diagnostics.
 namespace ParcelRoadGeometry
@@ -38,22 +39,25 @@ class ParcelRoadIndex
 public:
 	explicit ParcelRoadIndex(const RoadNetwork& network,bool includeElevated=false,bool includeRailway=true)
 	{
-		for (const RoadEdge& edge : network.edges())
+		// 帯の形は道路ごとに独立しているので並列に求め、登録だけを道路の並び順に行う。
+		constexpr size_t kBatch=512;
+		const auto& edges=network.edges();
+		Array<Array<std::pair<int64,ParcelGeometry::Quad>>> batches((edges.size()+kBatch-1)/kBatch);
+		ParallelJobs::run(static_cast<int>(batches.size()),[&](int batch)
 		{
-			if ((!includeRailway && !edge.hasRoadLanes()) || edge.id < 0 || !edge.isRoadbedBuilt() || (edge.useElevation && !includeElevated))
+			for (size_t i=batch*kBatch;i<Min(edges.size(),(batch+1)*kBatch);++i)
 			{
-				continue;
+				const RoadEdge& edge=edges[i];
+				if ((!includeRailway && !edge.hasRoadLanes()) || edge.id < 0 || !edge.isRoadbedBuilt() || (edge.useElevation && !includeElevated)) { continue; }
+				const auto bezier = network.getBezier(edge.id);
+				if (!bezier || bezier->totalLength < 0.1f) { continue; }
+				ParcelRoadGeometry::forEachRibbon(edge,*bezier,[&](const ParcelGeometry::Quad& quad)
+				{
+					visitBuckets(quad,[&](int64 key) { batches[batch].emplace_back(key,quad); });
+				});
 			}
-			const auto bezier = network.getBezier(edge.id);
-			if (!bezier || bezier->totalLength < 0.1f)
-			{
-				continue;
-			}
-			ParcelRoadGeometry::forEachRibbon(edge,*bezier,[&](const ParcelGeometry::Quad& quad)
-			{
-				visitBuckets(quad,[&](int64 key) { m_buckets[key] << quad; });
-			});
-		}
+		});
+		for (const auto& batch : batches) { for (const auto& [key,quad] : batch) { m_buckets[key] << quad; } }
 	}
 
 	void addRailway(const TrainNetwork& network)
