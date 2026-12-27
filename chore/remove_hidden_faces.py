@@ -3,7 +3,8 @@
     python chore/remove_hidden_faces.py
 
 Buildings are drawn from both sides. The back of a thin window band sits against its wall, and once the distance model
-flattens the band, that unlit back flickers through the glass as black dashes. Nobody can see such a face, so it goes.
+flattens the band, that unlit back flickers through the glass as black dashes. The underside of a ground slab does the
+same to its paving. Nobody can see such faces, so they go.
 Run again after rebuilding the near models or `build_model_lods.py`; a second run changes nothing.
 """
 import json
@@ -69,9 +70,20 @@ def hidden_faces(points, faces, least):
     return {o for o, c, s in zip(owner, covered, sound) if s and c} - visible
 
 
+def undersides(points, faces):
+    """Numbers of the level faces that lie on the ground and look down."""
+    result = set()
+    for number, face in faces:
+        p = points[[c[0] for c in face]]
+        normal = sum(np.cross(p[i] - p[0], p[i + 1] - p[0]) for i in range(1, len(p) - 1))
+        if normal[1] < -.99 * np.linalg.norm(normal) and p[:, 1].max() < .05:
+            result.add(number)
+    return result
+
+
 def clean(path, least):
     lines, points, _, faces = read(path)
-    drop = {faces[i][0] for i in hidden_faces(points, faces, least)}
+    drop = undersides(points, faces) | {faces[i][0] for i in hidden_faces(points, faces, least)}
     if not drop:
         return
     keep = [face for number, face in faces if number not in drop]

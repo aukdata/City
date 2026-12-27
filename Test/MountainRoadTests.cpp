@@ -109,6 +109,13 @@ void registerMountainRoadTests(TestRunner& runner)
 	});
 	runner.add(U"MountainRoad.DesignGradePavementVisibility",[](TestContext& context)
 	{
+		// 樹木シェーダーは App からの相対パスで読む。出力はテストのフォルダへ残す。
+		struct AppDirectory
+		{
+			FilePath previous = FileSystem::CurrentDirectory();
+			AppDirectory() { FileSystem::ChangeCurrentDirectory(previous + U"../../App/"); }
+			~AppDirectory() { FileSystem::ChangeCurrentDirectory(previous); }
+		} directory;
 		World world;installMountain(world,72);
 		RoadNetwork roads;
 		const Vec3 start{33180,70,33280},end{33380,70,33280};
@@ -132,7 +139,7 @@ void registerMountainRoadTests(TestRunner& runner)
 				pavement.draw(ColorF{.9,.1,.6});
 			}
 			Graphics3D::Flush();Image image;target.readAsImage(image);
-			image.save(U"Screenshot/mountain_road_ground_{}.png"_fmt(pass));captures<<std::move(image);
+			image.save(directory.previous + U"Screenshot/mountain_road_ground_{}.png"_fmt(pass));captures<<std::move(image);
 		}
 		int visible=0,checked=0;
 		for (int x=-80;x<=80;x+=2) for (const double z : {-2.0,0.0,2.0})
@@ -142,7 +149,7 @@ void registerMountainRoadTests(TestRunner& runner)
 			const Color first=captures[0][pixel],second=captures[1][pixel];
 			++checked;visible+=Abs(static_cast<int>(first.r)-second.r)+Abs(static_cast<int>(first.g)-second.g)+Abs(static_cast<int>(first.b)-second.b)<8;
 		}
-		TextWriter{U"TestResults/mountain_ground.txt"}.write(U"visible={}/{}"_fmt(visible,checked));
+		TextWriter{directory.previous + U"TestResults/mountain_ground.txt"}.write(U"visible={}/{}"_fmt(visible,checked));
 		context.expect(visible>=checked*.99,U"Terrain must not obscure a ground road using its designed vertical alignment");
 	});
 	runner.add(U"MountainRoad.CurvedExcavationContinuity",[](TestContext& context)

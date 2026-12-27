@@ -110,7 +110,7 @@ void registerModelLodTests(TestRunner& runner)
 			{
 				const Model model{path};
 				context.expect(!model.isEmpty(), U"Tower loads: " + path);
-				double backs = 0;
+				double backs = 0, undersides = 0;
 				for (const auto& part : loadModelMeshSource(path, model))
 				{
 					const auto& vertices = part.geometry.vertices;
@@ -118,12 +118,14 @@ void registerModelLodTests(TestRunner& runner)
 					{
 						const Vec3 a{vertices[triangle.i0].pos}, b{vertices[triangle.i1].pos}, c{vertices[triangle.i2].pos};
 						const Vec3 centre = (a + b + c) / 3, area = (b - a).cross(c - a) / 2;
+						if (area.y < -5 && Max({a.y, b.y, c.y}) < .05) { undersides += area.length(); }
 						// 塔屋と低層部を除いた胴体は z = 1 を軸に立つ。
 						if (Min({a.y, b.y, c.y}) < 9.5 || Max({a.y, b.y, c.y}) > model.boundingBox().size.y - 7.5 || area.length() < 5) { continue; }
 						if (area.dot(Vec3{centre.x, 0, centre.z - 1}) < 0) { backs += area.length(); }
 					}
 				}
 				context.expectNear(backs, 0, .01, U"No unlit window backs behind the glass: " + path);
+				context.expectNear(undersides, 0, .01, U"No unlit slab underside against the paving: " + path);
 			}
 		}
 	});
