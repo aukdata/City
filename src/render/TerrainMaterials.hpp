@@ -59,6 +59,8 @@ namespace TerrainMaterials
 			const auto type = chunk.buildingGrid[{nx,nz}].type;
 			built += type!=BuildingType::None && type!=BuildingType::Farmland && type!=BuildingType::ParkBuilding;
 		}
+		// 商業地は建物の間も舗装する。駐車場や通路として使われ、草地は残らない。
+		if (zone==ZoneType::Commercial && built>=1) { return kUrbanPaving; }
 		// 町の中で建物のない土地は芝生ではなく、雑草地・空き地になる。
 		if (built<2) { return kVacantLot; }
 		if (zone==ZoneType::Industrial) { return kUrbanGround; }

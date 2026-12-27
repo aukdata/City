@@ -87,13 +87,13 @@ namespace UrbanStructure
 			for (const auto entry : centers)
 			{
 				const auto value = entry.value;
-				keys(value, {U"x", U"z", U"radius", U"role", U"rail"});
+				keys(value, {U"x", U"z", U"radius", U"role", U"rail", U"strength"});
 				const double role = number(value, U"role", 0, 2);
 				require(std::trunc(role) == role, U"中心の役割");
 				const auto rail = value[U"rail"].getOpt<bool>();
 				require(rail.has_value(), U"駅フラグ");
 				target.centers << Center{{number(value, U"x", -.85, .85), number(value, U"z", -.85, .85)},
-					number(value, U"radius", .1, .8), static_cast<CenterRole>(static_cast<int>(role)), *rail};
+					number(value, U"radius", .1, .8), static_cast<CenterRole>(static_cast<int>(role)), *rail, number(value, U"strength", .1, 1)};
 			}
 			require(target.centers.any([](const Center& center) { return center.rail; }), U"少なくとも1つの駅拠点");
 			const auto green = item[U"greenAreas"];
@@ -181,6 +181,14 @@ namespace UrbanStructure
 		{
 			const Vec2 end{x[nearestIndex(x, center.position.x)], z[nearestIndex(z, center.position.y)]};
 			const Vec2 corner{end.x, start.y};
+			// 市の中心どうしは商店街でつなぐ。周辺の核は、その前の通りに短い商店街を持つだけにする。
+			const bool local = !isPrimary(center), mainStation = center.rail && center.position.distanceFromSq(*plan.station) < 1;
+			if (local || mainStation)
+			{
+				const Vec2 half{center.radius, 0};
+				plan.commercialStreets << Line{end - half, end + half};
+			}
+			if (local) { continue; }
 			for (const Line segment : {Line{start, corner}, Line{corner, end}})
 			{
 				if (segment.begin.distanceFromSq(segment.end) > .01) { plan.commercialStreets << segment; }
@@ -278,12 +286,13 @@ namespace UrbanStructure
 			plan.neighborhoodParks << Polygon{{scaled.tl(), scaled.tr(), scaled.br(), scaled.bl()}};
 		}
 		alignCenters(plan);
+		double strongest = 0;
 		for (const auto& center : plan.centers)
 		{
-			if (center.role == CenterRole::Shopping)
+			if (center.role == CenterRole::Shopping && center.strength > strongest)
 			{
 				plan.oldCore = center.position;
-				break;
+				strongest = center.strength;
 			}
 		}
 	}
@@ -294,7 +303,7 @@ namespace UrbanStructure
 		for (const auto& center : plan.centers)
 		{
 			const double distance = point.distanceFrom(center.position) / Max(1.0, center.radius);
-			peak = Max(peak, std::exp(-distance * distance));
+			peak = Max(peak, center.strength * std::exp(-distance * distance));
 		}
 		const double edge = Max(Abs(point.x) / plan.halfExtent.x, Abs(point.y) / plan.halfExtent.y);
 		return Max(peak, settings.backgroundIntensity) *
@@ -309,7 +318,7 @@ namespace UrbanStructure
 		{
 			if (point.distanceFrom(center.position) < center.radius * settings.coreRadiusRatio)
 			{
-				return {center.role == CenterRole::Business ? District::Station : District::OldTown, Generation::Modern,
+				return {center.role == CenterRole::Business && isPrimary(center) ? District::Station : District::OldTown, Generation::Modern,
 					1, settings.coreFrontage};
 			}
 		}
@@ -411,6 +420,31 @@ namespace UrbanStructure
 		if (rowA==0 || rowA+1==static_cast<int>(z.size())) { return true; }
 		return (rowA%2==0 || colA%settings.staggerEvery!=(rowA/2)%settings.staggerEvery);
 	}
+	Vec2 streetBend(const UrbanMorphology::Plan& plan, Vec2 local)
+	{
+		const auto& settings = profile(plan.structure);
+		const auto fade = [](double value, double from, double to)
+		{
+			const double t = Clamp((value - from) / (to - from), 0.0, 1.0);
+			return t * t * (3 - 2 * t);
+		};
+		// 駅前は区画整理された整形の街区、中央の大通りと外周は幹線の線形を保つ。
+		double calm = settings.crossBoulevard ? fade(Abs(local.x), 0, 160) : 1.0;
+		calm *= fade(Abs(local.y), 0, 160);
+		calm *= fade(plan.halfExtent.x - Abs(local.x), 0, 160) * fade(plan.halfExtent.y - Abs(local.y), 0, 160);
+		// 川岸や斜面の際では、交差点が水際へずれて橋との接続が切れるため曲げない。
+		if (!plan.footprint.empty()) { calm *= fade(plan.footprint.outlineDistance(local), 30, 150); }
+		for (const auto& center : plan.centers)
+		{
+			if (center.rail) { calm *= fade(local.distanceFrom(center.position), 110, isPrimary(center) ? center.radius * settings.coreRadiusRatio + 120 : 230); }
+		}
+		const auto phase = [&](int index) { return static_cast<double>((UrbanMorphology::mix(plan.salt ^ 0xBE4DULL) >> (index * 8)) & 255u) / 255.0 * Math::TwoPi; };
+		const double old = 1.0 - fade(local.distanceFrom(plan.oldCore), 260, 520);
+		const Vec2 narrow{Sin(local.y / 47.0 + phase(0)) * .6 + Sin(local.y / 24.0 + phase(1)) * .4,
+			Sin(local.x / 53.0 + phase(2)) * .6 + Sin(local.x / 27.0 + phase(3)) * .4};
+		const Vec2 wide{Sin(local.y / 128.0 + phase(4)), Sin(local.x / 141.0 + phase(5))};
+		return (narrow * (settings.oldTownBend * old) + wide * (settings.suburbBend * (1 - old))) * calm;
+	}
 	void adaptBuilding(Building& building, const UrbanMorphology::Plan& plan, Vec2 local, uint32 roll)
 	{
 		if (plan.structure == Type::None || building.type == BuildingType::None)
@@ -419,8 +453,11 @@ namespace UrbanStructure
 		}
 		const auto use = UrbanMorphology::sample(plan, local);
 		const auto& settings = profile(plan.structure);
-		const double choice = roll * .01;
-		if (use.district == UrbanMorphology::District::Station || use.district == UrbanMorphology::District::OldTown)
+		// 1棟ずつ抽選すると高層・店・戸建てがまだらに並ぶ。同じ区域では同じ高さの建物が続くようにし、一部だけを混ぜる。
+		const bool core = use.district == UrbanMorphology::District::Station || use.district == UrbanMorphology::District::OldTown;
+		const bool mixed = roll % 10u < static_cast<uint32>(settings.mixedPlotShare * 10 + .5);
+		const double choice = mixed ? (roll / 10u) * .1 + .05 : UrbanMorphology::patchValue(plan, local, core ? settings.corePatchSize : settings.housingPatchSize, 0x7A3BULL);
+		if (core)
 		{
 			const double peak = intensity(plan, local);
 			const double high = settings.coreHighShare * peak;
@@ -494,6 +531,7 @@ namespace UrbanStructure
 			row[U"radius"] = center.radius;
 			row[U"role"] = static_cast<int>(center.role);
 			row[U"rail"] = center.rail;
+			row[U"strength"] = center.strength;
 			result[U"centers"].push_back(row);
 		}
 		for (const auto& park : plan.neighborhoodParks)
@@ -545,7 +583,7 @@ namespace UrbanStructure
 		{
 			const auto row = item.value;
 			plan.centers << Center{{row[U"x"].get<double>(), row[U"z"].get<double>()}, row[U"radius"].get<double>(),
-				static_cast<CenterRole>(row[U"role"].get<int>()), row[U"rail"].get<bool>()};
+				static_cast<CenterRole>(row[U"role"].get<int>()), row[U"rail"].get<bool>(), row[U"strength"].get<double>()};
 		}
 		for (const auto item : state[U"parks"])
 		{

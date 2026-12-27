@@ -1570,6 +1570,7 @@ namespace DistrictRoads
 			// 自然発生的な町は、街路の列ごとに緩く傾き曲がる。軸方向のずれは南北の位置だけで決め、直交方向のずれは
 			// 町の軸（街道）から外向きにだけ広げるので、交差点の間隔は元の格子より短くならない。街道の近くの列はずらさない。
 			// 城下町の地割と工業団地は整列を保つ。
+			if (plan.structure != UrbanStructure::Type::None) { return UrbanStructure::streetBend(plan, { lx, lz }); }
 			if (organicStreets)
 			{
 				constexpr double kShear = 9.0, kAxisCalm = 120.0;

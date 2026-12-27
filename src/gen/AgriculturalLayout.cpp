@@ -195,17 +195,54 @@ namespace AgriculturalLayout
 			const Vec2 region{Floor(point.x/kRegionSize),Floor(point.y/kRegionSize)};
 			return (hash(seed^kRegionSalt,region*kRegionSize)%10000)/10000.0<GenerationSettings::get().agriculture_dispersedHomeRegionRatio;
 		}
+		/// @brief 街道沿いに家が続く度合い（0〜1）。集落どうしの間は田畑のまま空ける。
+		double hamletStrength(uint64 seed,Vec2 point)
+		{
+			// 平野の集落は数百mおきに現れる。格子ごとに中心をずらし、集落のない格子も残す。
+			constexpr double kSpacing=820,kExistence=.68,kMinimumRadius=110,kRadiusVariation=150;
+			constexpr uint64 kHamletSalt=0x4A3E7ULL;
+			const Point cell{static_cast<int>(Floor(point.x/kSpacing)),static_cast<int>(Floor(point.y/kSpacing))};
+			double strength=0;
+			for (int z=-1;z<=1;++z) { for (int x=-1;x<=1;++x)
+			{
+				const Vec2 corner=Vec2{cell+Point{x,z}}*kSpacing;
+				const uint64 value=UrbanMorphology::mix(seed^kHamletSalt^hash(seed,corner));
+				if ((value%1000)/1000.0>=kExistence) { continue; }
+				const Vec2 center=corner+Vec2{((value>>10)%1000)/1000.0,((value>>20)%1000)/1000.0}*kSpacing;
+				const double radius=kMinimumRadius+((value>>30)%1000)/1000.0*kRadiusVariation;
+				strength=Max(strength,1-point.distanceFrom(center)/radius);
+			} }
+			return strength;
+		}
+		/// @brief 街から延びる街道の沿道に家と店が続く度合い。市街地の縁で最も強く、外へ向けて薄れる。
+		double ribbonStrength(Vec2 point,const Array<Frame>& frames)
+		{
+			constexpr double kFade=420,kMaximum=.85;
+			double strength=0;
+			for (const auto& frame:frames)
+			{
+				if (frame.townHalfExtent.x<=0) { continue; }
+				const Vec2 delta=point-frame.center,local{delta.dot(frame.axisX),delta.dot(frame.axisZ)};
+				if (Abs(local.x)>frame.townHalfExtent.x+kFade*4 || Abs(local.y)>frame.townHalfExtent.y+kFade*4) { continue; }
+				double outside=Vec2{Max(0.0,Abs(local.x)-frame.townHalfExtent.x),Max(0.0,Abs(local.y)-frame.townHalfExtent.y)}.length();
+				if (outside<=0 && !frame.townFootprint.empty()) { outside=Max(0.0,-frame.townFootprint.builtDistance(local)); }
+				strength=Max(strength,kMaximum*Exp(-outside/kFade));
+			}
+			return strength;
+		}
 		int prepareHomes(World& world,const RoadNetwork& roads,uint64 seed,const TrainNetwork* railway,const Array<Frame>& frames)
 		{
 			const auto& config=GenerationSettings::get();ParcelRoadIndex occupied{roads,true};if (railway) { occupied.addRailway(*railway); }
 			Sites sites{world};int placed=0;
 			const double half=buildingFootprintXZ(BuildingType::RuralHouse)*.5;
 			/// 道路の指定位置の左右どちらかへ、道に面した農家を1軒置く。
-			const auto place=[&](const RoadEdge& edge,const CubicBezier& curve,float arc,bool farmRoad,int firstSide=-1)
+			const auto place=[&](const RoadEdge& edge,const CubicBezier& curve,float arc,bool farmRoad,int firstSide=-1,bool bothSides=true,BuildingType type=BuildingType::RuralHouse)
 			{
+				const double half=buildingFootprintXZ(type)*.5;
 				const Vec3 road=curve.positionAt(arc),right3=tangentToRight(curve.tangentAt(arc));
 				for (const int side:{firstSide,-firstSide})
 				{
+					if (side!=firstSide && !bothSides) { break; }
 					const Vec2 outward=horizontal(right3)*side,point=horizontal(road)+outward*(edge.totalWidth()*.5+half+config.agriculture_homeSetback);
 					if (!agricultural(world,point) || (!farmRoad && !farmingZone(world,point))) { continue; }
 					const double angle=Atan2(-outward.x,outward.y);const auto footprint=ParcelGeometry::footprint(point,half+config.agriculture_homeFootprintMargin,angle);
@@ -220,14 +257,43 @@ namespace AgriculturalLayout
 					const Point cell{static_cast<int>(point.x/kCellSize),static_cast<int>(point.y/kCellSize)};
 					auto* chunk=world.getChunk({cell.x/ZONE_CELLS,cell.y/ZONE_CELLS});auto& building=chunk->buildingGrid[{cell.x%ZONE_CELLS,cell.y%ZONE_CELLS}];
 					if (building.type!=BuildingType::None && building.type!=BuildingType::Farmland) { continue; }
-					building.type=BuildingType::RuralHouse;building.angle=static_cast<float>(angle);building.edgeId=edge.id;building.edgeT=curve.tFromArcLength(arc);
+					building.type=type;building.angle=static_cast<float>(angle);building.edgeId=edge.id;building.edgeT=curve.tFromArcLength(arc);
 					building.offsetX=static_cast<float>(point.x-(cell.x+.5)*kCellSize);building.offsetZ=static_cast<float>(point.y-(cell.y+.5)*kCellSize);
-					chunk->zoneMap[{cell.x%ZONE_CELLS,cell.y%ZONE_CELLS}]=ZoneType::LowResidential;chunk->markMeshDirty();
+					chunk->zoneMap[{cell.x%ZONE_CELLS,cell.y%ZONE_CELLS}]=type==BuildingType::Shop ? ZoneType::Commercial : ZoneType::LowResidential;chunk->markMeshDirty();
 					sites.occupied.add(footprint);sites.addHome(point);++placed;
 					return true;
 				}
 				return false;
 			};
+			// 街の出口から続く街道沿いの家並みと、平野に点々とある集落を先に作る。市街地の中は、あとの用途配置に任せる。空き区画には車庫と菜園が入る。
+			constexpr double kLotWidth=19;
+			int roadsideHomes=0;
+			for (const auto& edge:roads.edges())
+			{
+				if (edge.id<0 || edge.useElevation || edge.tunnel || !edge.hasRoadLanes() || !edge.isRoadbedBuilt()) { continue; }
+				const bool trunk=edge.roadType==RoadType::Arterial;
+				if (!trunk && edge.roadType!=RoadType::LocalRoad) { continue; }
+				const auto curve=roads.getBezier(edge.id);if (!curve || curve->totalLength<kLotWidth*.5) { continue; }
+				const Vec2 middle=horizontal(curve->positionAt(curve->totalLength*.5f));
+				if (settlementDistance(middle,frames)>config.agriculture_maximumRadius || insidePlannedTown(middle,frames) || insideTown(middle,frames)) { continue; }
+				const double hamlet=hamletStrength(seed,middle),ribbon=edge.farmAccess ? 0 : ribbonStrength(middle,frames);
+				if (hamlet<=0 && ribbon<.05) { continue; }
+				const int lots=Max(1,static_cast<int>(curve->totalLength/kLotWidth));
+				for (int lot=0;lot<lots;++lot) { for (const int side:{-1,1})
+				{
+					const float arc=curve->totalLength*(lot+.5f)/lots;
+					const uint32 roll=hash(seed^(side>0 ? 0x51DEULL : 0),horizontal(curve->positionAt(arc)));
+					// 集落の中心ほど家が隙間なく並ぶ。農道沿いは一段まばらにする。
+					const double chance=Max(ribbon,hamlet>0 ? (edge.farmAccess ? .3 : .5)+.45*hamlet : 0.0);
+					if ((roll%1000)/1000.0>=chance) { continue; }
+					const uint32 use=(roll/1000)%100;
+					const bool nearTown=ribbon>hamlet;
+					const BuildingType type=use<(trunk ? (nearTown ? 26u : 10u) : (nearTown ? 8u : 3u)) ? BuildingType::Shop
+						: (use<(nearTown ? 78u : 30u) ? BuildingType::Detached : BuildingType::RuralHouse);
+					roadsideHomes+=place(edge,*curve,arc,true,side,false,type);
+				} }
+			}
+			DBG_LOG(U"[RoadsideHamlets] buildings={}"_fmt(roadsideHomes));
 			// 日本の平野の農家は等間隔に散らばらず、数軒が道沿いに寄り合う小さな集落をつくる。
 			constexpr int kMaximumNeighbors=4;
 			constexpr double kNeighborGap=8;

@@ -503,6 +503,44 @@ void GameScene::processPlaytestCommand()
 			DBG_LOG(U"[EdgeNear] edge={} type={} farm={} roadbed={} lanes={} nodes={}-{} len={:.0f} nearest={:.1f} elev={} tunnel={} a=({:.0f},{:.1f},{:.0f}) b=({:.0f},{:.1f},{:.0f})"_fmt(edge.id,static_cast<int>(edge.roadType),edge.farmAccess,roadbed,edge.lanes.size(),edge.nodeA,edge.nodeB,bez->totalLength,nearest,edge.useElevation,edge.tunnel,a.x,a.y,a.z,z.x,z.y,z.z));
 		}
 	}
+	else if (action==U"dump_city")
+	{
+		// 街の配置を CSV に書き出す（配置の統計と地図の検証用）。S: 地区、E: 道路、B: 建物、R: 駅、P: 農地以外の敷地。
+		TextWriter csv{command[U"path"].getOr<String>(U"city_dump.csv")};
+		for (const auto& town : m_districts)
+		{
+			csv.writeln(U"S,{},{},{},{},{},{},{:.1f},{:.1f},{:.4f},{:.4f},{:.0f},{:.0f}"_fmt(town.name,static_cast<int>(town.kind),static_cast<int>(town.plan.origin),static_cast<int>(town.plan.structure),
+				town.serviceCenter ? static_cast<int>(*town.serviceCenter) : -1,static_cast<int>(town.plan.ruralForm),town.center.x,town.center.y,town.gridAxisX.x,town.gridAxisX.y,town.plan.halfExtent.x,town.plan.halfExtent.y));
+		}
+		for (const auto& edge : m_network.edges())
+		{
+			if (edge.id<0) { continue; }
+			const auto bez=m_network.getBezier(edge.id);if (!bez) { continue; }
+			String line=U"E,{},{},{},{:.1f}"_fmt(static_cast<int>(edge.roadType),static_cast<int>(edge.farmAccess),edge.lanes.size(),edge.totalWidth());
+			const int count=Clamp(static_cast<int>(bez->totalLength/40)+1,1,64);
+			for (int i=0;i<=count;++i) { const Vec3 p=bez->positionAt(bez->totalLength*i/count);line+=U",{:.0f},{:.0f}"_fmt(p.x,p.z); }
+			csv.writeln(line);
+		}
+		for (const auto& station : m_trainNetwork.nodes()) { if (station.id>=0 && station.type==TrackNodeType::Station) { csv.writeln(U"R,{:.0f},{:.0f}"_fmt(station.position.x,station.position.z)); } }
+		for (int z=0;z<WORLD_CHUNKS;++z) for (int x=0;x<WORLD_CHUNKS;++x)
+		{
+			const auto* chunk=m_world.getChunk({x,z});if (!chunk) { continue; }
+			for (int row=0;row<ZONE_CELLS;++row) for (int col=0;col<ZONE_CELLS;++col)
+			{
+				const auto& building=chunk->buildingGrid[{col,row}];
+				if (building.type==BuildingType::None || building.type==BuildingType::Farmland) { continue; }
+				csv.writeln(U"B,{},{},{:.1f},{:.1f},{:.2f},{}"_fmt(static_cast<int>(building.type),static_cast<int>(chunk->zoneMap[{col,row}]),
+					x*CHUNK_SIZE+(col+.5)*CHUNK_SIZE/ZONE_CELLS+building.offsetX,z*CHUNK_SIZE+(row+.5)*CHUNK_SIZE/ZONE_CELLS+building.offsetZ,building.angle,building.edgeId));
+			}
+			for (const auto& patch : chunk->landPatches)
+			{
+				if (patch.type>LandPatchType::GardenSoil) { continue; }
+				String line=U"P,{}"_fmt(static_cast<int>(patch.type));
+				for (const auto& point : patch.polygon) { line+=U",{:.0f},{:.0f}"_fmt(point.x,point.y); }
+				csv.writeln(line);
+			}
+		}
+	}
 	else if (action==U"dump_junctions")
 	{
 		// 自動の分合流区画線を引く節点（高速道路の分岐・合流）の位置と、つながる道路の向きを debug.log へ出す。

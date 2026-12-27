@@ -488,8 +488,15 @@ namespace VillageConnections
 			ParallelJobs::run(static_cast<int>(searches.size()), [&](int i)
 			{
 				const auto& search = searches[i];
-				*search.output = RoadAlignment::find(world, search.attempt.from.position, search.attempt.to.position, search.type,
+				auto direct = RoadAlignment::find(world, search.attempt.from.position, search.attempt.to.position, search.type,
 					config.routing_generatedExpansionLimit, TransportMode::Road, config.roads_maximumGeneratedViaductHeight);
+				if (direct)
+				{
+					constexpr double kMeanderCostLimit = 1.25;
+					auto natural = RoadAlignment::meander(world, direct->curves, search.type);
+					if (natural && natural->cost < direct->cost * kMeanderCostLimit) { direct = std::move(natural); }
+				}
+				*search.output = std::move(direct);
 			});
 		};
 		for (size_t pairIndex = 0; pairIndex < candidates.size(); ++pairIndex)

@@ -36,7 +36,10 @@ namespace UrbanStructure
 		double radius = 0;
 		CenterRole role = CenterRole::Business;
 		bool rail = false;
+		double strength = 1; ///< 1が市の中心。小さい核は駅前商店街や生活拠点で、高層化も再開発もしない。
 	};
+	/// @brief 市の中心（駅前・中心商店街）として扱う核か。
+	inline bool isPrimary(const Center& center) { return center.strength >= .75; }
 	struct Profile
 	{
 		String name;
@@ -63,6 +66,8 @@ namespace UrbanStructure
 		int colA, int rowA, int colB, int rowB);
 	bool allowStreet(const UrbanMorphology::Plan& plan, const Array<float>& x, const Array<float>& z, int colA,
 		int rowA, int colB, int rowB);
+	/// @brief 街路の交差点を格子からずらす量[m]。旧市街は細かく曲がり、駅前と幹線は真っすぐ、郊外の住宅地は大きく緩く曲がる。
+	Vec2 streetBend(const UrbanMorphology::Plan& plan, Vec2 local);
 	void adaptBuilding(Building& building, const UrbanMorphology::Plan& plan, Vec2 local, uint32 roll);
 	Array<Vec2> stationPositions(const UrbanMorphology::Plan& plan);
 	/// @brief 保存時は生成結果を保持し、再読込時に乱数や最新設定で配置を変えない。
