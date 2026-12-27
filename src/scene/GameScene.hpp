@@ -110,6 +110,8 @@ private:
 	std::future<void> m_generationFuture;
 	bool m_buildingModelsPreloaded = false; ///< 建物模型は生成と並行して一度だけ読み込む。
 	bool m_singleConstructionActive = false; ///< 計画に属さない工事中の道路があるか。
+	std::atomic<bool> m_railReady{false};   ///< 生成スレッドが線路を確定し、以後は読むだけになった。
+	bool m_railGeometryPreloaded = false;   ///< 線路と駅の形を用意し終えた。
 	int m_nextLoadingAsset = 0;             ///< 生成と並行して用意する素材の、次の番号。
 	String m_loadingGlyphs;                 ///< 生成スレッドが決めた地名の文字。m_loadingTextMutex で保護する。
 	/// @brief 生成と並行して用意できる素材を1つ用意する。今できるものが残っていなければ false。

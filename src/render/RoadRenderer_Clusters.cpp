@@ -260,8 +260,7 @@ void RoadRenderer::updateFarCells()
 			for (const auto& group : groups)
 			{
 				if (group.data.indices.isEmpty()) { continue; }
-				auto entry = group.visual; const Mesh mesh{group.data}; entry.meshPair = {mesh, mesh};
-				found->second.batches << std::move(entry);
+				found->second.batches << group.visual.entry(Mesh{group.data});
 			}
 			found->second.ready = true;
 		}

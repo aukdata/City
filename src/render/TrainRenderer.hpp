@@ -15,6 +15,8 @@ public:
 	/// @brief 線路を描画する
 	/// @brief Prepare both track tiers, facilities and rolling-stock assets during loading.
 	void preloadGeometry(const TrainNetwork& network,const World& world);
+	/// @brief 車両の模型とその画像を読み込む。街の内容に依存しない。
+	void preloadModels();
 	void renderTracks(const TrainNetwork& network,const World& world,Vec3 eye,const RoadNetwork& roads);
 
 	/// @brief 列車を描画する

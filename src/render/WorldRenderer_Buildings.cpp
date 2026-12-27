@@ -2181,7 +2181,7 @@ void WorldRenderer::drawCachedBuildings(Key key)
 			const Model& model = distantModel ? asset.distantModel : asset.model;
 			ModelTextureCache& textures = distantModel ? asset.distantTextures : asset.modelTextures;
 			const uint64 batchKey = (static_cast<uint64>(inst.type) << 9) | (static_cast<uint64>(inst.modelVariant) << 1) | (distantModel ? 1 : 0);
-			if (m_buildingInstances.submit(batchKey, asset.path, distantModel ? 1 : 0, model, worldMat, buildingTintVariant(inst.pos)))
+			if (m_buildingInstances.submit(batchKey, asset.path, distantModel ? 1 : 0, model, worldMat, buildingTintVariant(inst.type, inst.pos)))
 			{
 				drawFrontage(asset,inst,false);
 				continue;
@@ -2319,16 +2319,17 @@ void WorldRenderer::renderShadowCasters(Vec3 focus, double radius) const
 			}
 			const Mat4x4 transform = (Mat4x4::Scale(instance.scale) * Mat4x4::RotateY(buildingModelYaw(instance.angle)))
 				.translated(instance.pos.x, instance.pos.y, instance.pos.z);
-			const uint64 batchKey = (static_cast<uint64>(instance.type) << 9) | (static_cast<uint64>(instance.modelVariant) << 1);
-			if (!m_buildingInstances.submit(batchKey, asset->second.path, 0, asset->second.model, transform, 0))
+			// 影には色が要らないので、材質を引かずに形だけを描く。遠い棟は遠景用の形で足りる。
+			const auto& bounds = asset->second.model.boundingBox();
+			const double dimension = Max({ bounds.size.x * instance.scale.x, bounds.size.y * instance.scale.y, bounds.size.z * instance.scale.z });
+			const bool distantModel = !asset->second.distantModel.isEmpty()
+				&& m_buildingEye.distanceFromSq(Vec3{ instance.pos }) > Square(BuildingLod::detailDistance(dimension));
+			const Model& model = distantModel ? asset->second.distantModel : asset->second.model;
+			const uint64 batchKey = (static_cast<uint64>(instance.type) << 9) | (static_cast<uint64>(instance.modelVariant) << 1) | (distantModel ? 1 : 0);
+			if (!m_buildingInstances.submit(batchKey, asset->second.path, distantModel ? 1 : 0, model, transform, 0))
 			{
 				const Transformer3D worldTransform{ transform };
-				// 影には色が要らないので、材質を引かずに形だけを描く。遠い棟は遠景用の形で足りる。
-				const auto& bounds = asset->second.model.boundingBox();
-				const double dimension = Max({ bounds.size.x * instance.scale.x, bounds.size.y * instance.scale.y, bounds.size.z * instance.scale.z });
-				const bool distantModel = !asset->second.distantModel.isEmpty()
-					&& m_buildingEye.distanceFromSq(Vec3{ instance.pos }) > Square(BuildingLod::detailDistance(dimension));
-				for (const auto& object : (distantModel ? asset->second.distantModel : asset->second.model).objects())
+				for (const auto& object : model.objects())
 				{
 					for (const auto& part : object.parts) { part.mesh.draw(); }
 				}

@@ -317,22 +317,29 @@ namespace AgriculturalLayout
 			struct Corridor { Vec2 from, normal; Polygon band; RectF bounds; };
 			constexpr double kCell=32;
 			const auto cellOf=[](Vec2 p) { return Point{static_cast<int>(Floor(p.x/kCell)),static_cast<int>(Floor(p.y/kCell))}; };
-			Array<Corridor> corridors; HashTable<Point,Array<int>> grid; HashSet<Point> chunks;
-			for (const auto& [from,to]:lines)
+			HashTable<Point,Array<int>> grid; HashSet<Point> chunks;
+			Array<Corridor> corridors(lines.size());
+			const auto makeCorridor=[&](size_t index)
 			{
-				if (from.distanceFromSq(to)<1e-6) { continue; }
+				const auto& [from,to]=lines[index];
+				if (from.distanceFromSq(to)<1e-6) { return; }
 				const Vec2 direction=(to-from).normalized(),normal{-direction.y,direction.x};
 				const Vec2 trim=trimEnds && from.distanceFrom(to)>half*4 ? direction*half : Vec2{0,0};
-				Corridor corridor{from,normal,Polygon{Array<Vec2>{from+trim-normal*half,to-trim-normal*half,to-trim+normal*half,from+trim+normal*half}},
+				corridors[index]=Corridor{from,normal,Polygon{Array<Vec2>{from+trim-normal*half,to-trim-normal*half,to-trim+normal*half,from+trim+normal*half}},
 					RectF{Vec2{Min(from.x,to.x),Min(from.y,to.y)},Vec2{Abs(to.x-from.x),Abs(to.y-from.y)}}.stretched(half+1)};
-				const int index=static_cast<int>(corridors.size());
+			};
+			if (lines.size()<=16) { for (size_t index=0;index<lines.size();++index) { makeCorridor(index); } }
+			else { parallelFor(lines.size(),makeCorridor); }
+			for (int index=0;index<static_cast<int>(corridors.size());++index)
+			{
+				const auto& corridor=corridors[index];
+				if (corridor.band.isEmpty()) { continue; }
 				const Point low=cellOf(corridor.bounds.tl()), high=cellOf(corridor.bounds.br());
 				for (int z=low.y;z<=high.y;++z) { for (int x=low.x;x<=high.x;++x) { grid[Point{x,z}] << index; } }
 				for (int z=static_cast<int>(corridor.bounds.y/CHUNK_SIZE);z<=static_cast<int>((corridor.bounds.y+corridor.bounds.h)/CHUNK_SIZE);++z)
 				{
 					for (int x=static_cast<int>(corridor.bounds.x/CHUNK_SIZE);x<=static_cast<int>((corridor.bounds.x+corridor.bounds.w)/CHUNK_SIZE);++x) { chunks.insert(Point{x,z}); }
 				}
-				corridors << std::move(corridor);
 			}
 			const auto clip=[](const Array<Vec2>& polygon,Vec2 origin,Vec2 keep)
 			{
@@ -1062,7 +1069,9 @@ namespace AgriculturalLayout
 			for (const int v:nodeOf) { if (v>=0 && roads.getNode(v) && roads.getNode(v)->attachments.isEmpty()) { roads.removeNode(v); touched.erase(v); } }
 			// 車線のつなぎ方は、その節点と接続する道路だけで決まるので並列に作る。
 			Array<int> touchedNodes;
-			for (const int node:touched) { if (roads.getNode(node)) { roads.updateNodeCutoffs(node); touchedNodes << node; } }
+			for (const int node:touched) { if (roads.getNode(node)) { touchedNodes << node; } }
+			// 切り詰める長さは道路の自分側の端だけに書き、相手側は読まない。
+			parallelFor(touchedNodes.size(),[&](size_t index) { roads.updateNodeCutoffs(touchedNodes[index]); });
 			parallelFor(touchedNodes.size(),[&](size_t index) { roads.rebuildLaneConnections(touchedNodes[index]); });
 			result.phaseMs[4]=phase.msF();
 			if (!added.empty()) { RoadTerrainFit::apply(roads,world,added); }
@@ -1100,13 +1109,15 @@ namespace AgriculturalLayout
 			}
 		}
 		if (cells.empty()) { return 0; }
-		Array<int> crossing;
-		for (const auto& edge:roads.edges())
+		const RoadNetwork& readRoads=roads;
+		Array<uint8> crosses(readRoads.edges().size());
+		ParallelJobs::run(static_cast<int>(crosses.size()),[&](int index)
 		{
-			if (edge.id<0 || edge.useElevation || edge.tunnel || edge.roadType==RoadType::Expressway) { continue; }
+			const auto& edge=readRoads.edges()[index];
+			if (edge.id<0 || edge.useElevation || edge.tunnel || edge.roadType==RoadType::Expressway) { return; }
 			const bool earth=edge.parts.any([](const RoadPart& part) { return part.type==RoadPartType::Roadbed && part.defId==U"roadbed_earth"; });
-			if (!edge.farmAccess && !earth) { continue; }
-			const auto curve=roads.getBezier(edge.id);if (!curve) { continue; }
+			if (!edge.farmAccess && !earth) { return; }
+			const auto curve=readRoads.getBezier(edge.id);if (!curve) { return; }
 			const double farmHalf=edge.totalWidth()*.5;
 			bool hits=false;
 			for (float s=0;s<=curve->totalLength && !hits;s+=2)
@@ -1119,8 +1130,10 @@ namespace AgriculturalLayout
 					if ((segment.a+d*t).distanceFrom(p)<segment.half+farmHalf) { hits=true;break; }
 				}
 			}
-			if (hits) { crossing << edge.id; }
-		}
+			crosses[index]=hits;
+		});
+		Array<int> crossing;
+		for (size_t index=0;index<crosses.size();++index) { if (crosses[index]) { crossing << readRoads.edges()[index].id; } }
 		for (const int id:crossing)
 		{
 			const auto* edge=roads.getEdge(id);if (!edge) { continue; }
@@ -1605,13 +1618,20 @@ namespace AgriculturalLayout
 		Array<Candidate> candidates;
 		const double bucketSize=config.agriculture_plotLength*2;
 		const auto bucket=[&](Vec2 p){return Point{static_cast<int>(Floor(p.x/bucketSize)),static_cast<int>(Floor(p.y/bucketSize))};};
-		for (const auto& edge:roads.edges())
+		// 候補の抽出は道路ごとに独立なので並列に行い、道路の順につなぐ。
+		struct EdgeCandidates { Array<Candidate> found; int candidates=0, sparse=0, unsuitable=0, tracks=0; };
+		const auto edgeCount=static_cast<int>(roads.edges().size());
+		Array<EdgeCandidates> edgeCandidates(edgeCount);
+		const RoadNetwork& readRoads=roads;
+		ParallelJobs::run(edgeCount,[&](int edgeIndex)
 		{
-			if (edge.id<0) { continue; }
+			const auto& edge=readRoads.edges()[edgeIndex];
+			auto& output=edgeCandidates[edgeIndex];
+			if (edge.id<0) { return; }
 			// 平野の田畑は農道だけでなく一般の生活道路・県道の両側にも連続して広がる。
-			if (!edge.farmAccess && (edge.roadType==RoadType::Expressway || edge.useElevation)) { continue; }
-			if (!prepareAccess && edge.farmAccess) { ++stats.tracks;stats.drains+=2; }
-			const auto curve=roads.getBezier(edge.id);if (!curve) { continue; }
+			if (!edge.farmAccess && (edge.roadType==RoadType::Expressway || edge.useElevation)) { return; }
+			if (!prepareAccess && edge.farmAccess) { ++output.tracks; }
+			const auto curve=readRoads.getBezier(edge.id);if (!curve) { return; }
 			const int count=Max(1,static_cast<int>(Round(curve->totalLength/(config.agriculture_plotLength*.5))));
 			// 平野の田畑は道路沿いの1列目から奥へ、畦道でつながって途切れずに続く。
 			constexpr int kFieldTiers=7;
@@ -1627,20 +1647,26 @@ namespace AgriculturalLayout
 				const Vec2 districtCell{Floor(center.x/bucketSize)*bucketSize,Floor(center.y/bucketSize)*bucketSize};
 				const double districtRoll=(hash(seed,districtCell)%10000)/10000.0;
 				const double plotRoll=(salt%10000)/10000.0;
-				++stats.candidates;
+				++output.candidates;
 				// 集落に近い平野はほぼ全面が耕作地になり、遠い縁辺部だけ地区単位で耕作放棄地や原野が混じる。
-				if (districtRoll*.72+plotRoll*.28>Min(1.0,density(center,frames)*kFullCultivationDensity)) { ++sparse;continue; }
+				if (districtRoll*.72+plotRoll*.28>Min(1.0,density(center,frames)*kFullCultivationDensity)) { ++output.sparse;continue; }
 				constexpr int kTownFieldTiers=2;
 				if (!agricultural(world,center) || builtUp(world,urban,center) || insidePlannedTown(center,frames) || (tier>=kTownFieldTiers && insideTown(center,frames)))
 				{
-					++unsuitable;
+					++output.unsuitable;
 					continue;
 				}
 				const double near=(tier==0 ? edge.totalWidth()*.5+config.agriculture_drainWidth : 0.0)+config.agriculture_bundWidth;
 				const double depth=config.agriculture_plotWidth*2*(1+config.agriculture_fieldShapeVariation*(static_cast<double>((salt>>8)%100)/50-1))-config.agriculture_bundWidth;
-				candidates << Candidate{center,horizontal(a+n1*near),horizontal(b+n2*near),horizontal(n1),horizontal(n2),depth,tier,salt};
+				output.found << Candidate{center,horizontal(a+n1*near),horizontal(b+n2*near),horizontal(n1),horizontal(n2),depth,tier,salt};
 			} }
+		});
+		for (const auto& output:edgeCandidates)
+		{
+			candidates.append(output.found);
+			stats.candidates+=output.candidates;sparse+=output.sparse;unsuitable+=output.unsuitable;stats.tracks+=output.tracks;stats.drains+=output.tracks*2;
 		}
+		edgeCandidates.release();
 		candidates.stable_sort_by([](const Candidate& x,const Candidate& y){ return x.tier<y.tier; });
 		/// @brief 採用済みの田畑。多角形どうしの交差判定は重いので、外接矩形で先に除外する。
 		// 田畑はほぼ凸の四〜五角形なので、三角形分割を伴う汎用の多角形演算を使わず分離軸で判定する。
@@ -1887,8 +1913,11 @@ namespace AgriculturalLayout
 			for (double z=minZ;z<=maxZ;z+=kInfillStep) { scanZ << z; }
 			constexpr size_t kBandRows=12,kBandColumns=64;
 			const size_t columnTasks=(scanX.size()+kBandColumns-1)/kBandColumns;
+			std::array<double,4> stepMs{};
 			for (size_t bandStart=0;bandStart<scanZ.size();bandStart+=kBandRows)
 			{
+				Stopwatch stepTimer{StartImmediately::Yes};
+				const auto lap=[&](int step) { stepMs[step]+=stepTimer.msF();stepTimer.restart(); };
 				const size_t bandEnd=Min(scanZ.size(),bandStart+kBandRows);
 				// 1. 耕作しない点と、すでに田がある点を除く。
 				Array<Array<ScanPoint>> scans(columnTasks*(bandEnd-bandStart));
@@ -1910,6 +1939,7 @@ namespace AgriculturalLayout
 						}
 					}
 				});
+				lap(0);
 				// 2. 最寄り道路の探索は重いので、72m四方の区画ごとに1回だけ行い、区画内の田の向きをそろえる。
 				Array<Point> tiles;
 				for (const auto& row:scans) { for (const auto& scan:row) { if (nearestRoad.emplace(scan.tile,RoadPlanSnapIndex::Hit{}).second) { tiles << scan.tile; } } }
@@ -1921,6 +1951,7 @@ namespace AgriculturalLayout
 						[](const RoadEdge& edge) { return edge.hasRoadLanes() && !edge.useElevation; });
 				},8);
 				for (size_t index=0;index<tiles.size();++index) { nearestRoad[tiles[index]]=hits[index]; }
+				lap(1);
 				// 3. 区画を地形・道路・建物と照合する。
 				ParallelJobs::run(static_cast<int>(columnTasks),[&](int task)
 				{
@@ -1941,6 +1972,7 @@ namespace AgriculturalLayout
 						}
 					}
 				});
+				lap(2);
 				// 4. 走査の順に置く。
 				for (auto& row:scans) { for (auto& scan:row)
 				{
@@ -1988,7 +2020,9 @@ namespace AgriculturalLayout
 						if (result!=Placement::Crowded && result!=Placement::Blocked && result!=Placement::Uneven) { break; }
 					}
 				} }
+				lap(3);
 			}
+			DBG_LOG(U"[AgriculturalInfill] scanMs={:.0f} roadMs={:.0f} inspectMs={:.0f} placeMs={:.0f}"_fmt(stepMs[0],stepMs[1],stepMs[2],stepMs[3]));
 			// 幹線農道：格子の農道用地を両方向へ延ばし、既存の道路に届く列だけを農道にする。行き止まりは作らない。
 			{
 				SampleCache sampleCache;

@@ -285,6 +285,15 @@ void TrainRenderer::drawTrainSilhouette(const Train& train, const TrainNetwork& 
 	}
 }
 
+void TrainRenderer::preloadModels()
+{
+	for(const auto stem:{U"regional_cab",U"regional_trailer",U"urban_cab",U"urban_trailer"}) for(int level=0;level<3;++level)
+	{
+		const auto& model=ensureModel(stem,level);
+		for(const auto& material:model.materials()) { if(!material.diffuseTextureName.isEmpty()) { (void)TextureAsset{material.diffuseTextureName}.size(); } }
+	}
+}
+
 void TrainRenderer::preloadGeometry(const TrainNetwork& network,const World& world)
 {
 	for(const auto& edge:network.edges())
@@ -297,10 +306,6 @@ void TrainRenderer::preloadGeometry(const TrainNetwork& network,const World& wor
 	for(const auto& depot:network.depots()) { m_depots[depot.stationNodeId]=buildFacility(RailFacilities::depot(network,world,depot)); }
 	for(const auto& [id,facility]:m_stations) { for(const auto& [board,name]:facility.signs) { m_pendingFacilityNames.insert(name); } }
 	for(const auto& [id,facility]:m_depots) { for(const auto& [board,name]:facility.signs) { m_pendingFacilityNames.insert(name); } }
-	for(const auto stem:{U"regional_cab",U"regional_trailer",U"urban_cab",U"urban_trailer"}) for(int level=0;level<3;++level)
-	{
-		const auto& model=ensureModel(stem,level);
-		for(const auto& material:model.materials()) { if(!material.diffuseTextureName.isEmpty()) { (void)TextureAsset{material.diffuseTextureName}.size(); } }
-	}
+	preloadModels();
 	prepareFacilityTextures();
 }

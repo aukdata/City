@@ -16,7 +16,18 @@ namespace
 	}
 }
 
-void RoadRenderer::preloadFallbacks(const RoadNetwork& network,const World& world,Optional<Vec3> focus)
+void RoadRenderer::advanceDeferredMeshes()
+{
+	constexpr double kBudgetMs=1.5;
+	const Stopwatch timer{StartImmediately::Yes};
+	while(!m_deferredMeshes.isEmpty() && timer.msF()<kBudgetMs)
+	{
+		materializeFallbackEdge(m_deferredMeshes.back());
+		m_deferredMeshes.pop_back();
+	}
+}
+
+void RoadRenderer::preloadFallbacks(const RoadNetwork& network,const World& world,Optional<Vec3> focus,const ViewFrustum* view)
 {
 	const Stopwatch timer{StartImmediately::Yes};
 	// 頂点計算は読み取り専用なので複数スレッドへ分け、GPU メッシュの作成と登録だけを描画スレッドで行う。
@@ -44,15 +55,73 @@ void RoadRenderer::preloadFallbacks(const RoadNetwork& network,const World& worl
 	const auto nearFocus=[&](Vec3 position) { return !focus || Vec2{position.x-focus->x,position.z-focus->z}.lengthSq()<kEagerMeshRadius*kEagerMeshRadius; };
 	m_overviewSources.reserve(m_overviewSources.size()+edges.size()+nodes.size());
 	m_fallbackEdges.reserve(m_fallbackEdges.size()+edges.size());m_fallbackNodes.reserve(m_fallbackNodes.size()+nodes.size());m_boundsCache.reserve(m_boundsCache.size()+edges.size());
+	Array<Array<std::shared_ptr<const MeshData>>> pendingEdges(edges.size());
+	Array<uint8> deferred(edges.size());
+	ParallelJobs::run(static_cast<int>(edges.size()),[&](int i)
+	{
+		if(nearFocus(network.getNode(network.getEdge(edges[i])->nodeA)->position))
+		{
+			if(!view || view->intersects(Sphere{Vec3{bounds[i].center},Sqrt(bounds[i].radiusSq)})) { return; }
+			deferred[i]=1;
+		}
+		for(const auto& part:edgeData[i].overview.parts) { pendingEdges[i] << part.data; }
+	});
+	for(size_t i=0;i<edges.size();++i) { if(deferred[i]) { m_deferredMeshes << edges[i]; } }
+	const auto createMesh=[](PartMeshEntry& entry,const MeshData& data) { const Mesh mesh{data};entry.meshPair={mesh,mesh}; };
 	for(size_t i=0;i<edges.size();++i)
 	{
-		const auto* edge=network.getEdge(edges[i]);
-		commitFallbackEdge(edges[i],std::move(edgeData[i]),nearFocus(network.getNode(edge->nodeA)->position));
+		if(!pendingEdges[i].isEmpty()) { continue; }
+		for(size_t part=0;part<edgeData[i].entries.size();++part) { createMesh(edgeData[i].entries[part],*edgeData[i].overview.parts[part].data); }
 	}
-	for(size_t i=0;i<edges.size();++i) { m_boundsCache[edges[i]]=std::move(bounds[i]); }
-	for(size_t i=0;i<nodes.size();++i) { commitFallbackNode(nodes[i],std::move(nodeData[i]),nearFocus(network.getNode(nodes[i])->position)); }
+	const double edgeMeshMs=timer.msF();
+	Array<uint8> nodePending(nodes.size());
+	for(size_t i=0;i<nodes.size();++i)
+	{
+		if(nodeData[i].data->indices.isEmpty()) { continue; }
+		if(nearFocus(network.getNode(nodes[i])->position)) { createMesh(nodeData[i].entry,*nodeData[i].data); }
+		else { nodePending[i]=1; }
+	}
+	const double meshMs=timer.msF();
+	// 登録先の表は互いに独立なので、表ごとに分けて同時に書き込む。
+	m_farCells.clear();
+	const std::array<std::function<void()>,5> registrations{
+		[&]
+		{
+			for(size_t i=0;i<edges.size();++i)
+			{
+				const int64 owner=static_cast<int64>(edges[i])*2,chunk=edgeData[i].overview.chunk;
+				m_overviewDirty.insert(chunk);m_overviewOwners[chunk].insert(owner);
+			}
+			for(size_t i=0;i<nodes.size();++i)
+			{
+				if(!nodeData[i].valid) { continue; }
+				m_overviewDirty.insert(nodeData[i].chunk);m_overviewOwners[nodeData[i].chunk].insert(static_cast<int64>(nodes[i])*2+1);
+			}
+		},
+		[&] { for(size_t i=0;i<edges.size();++i) { if(!pendingEdges[i].isEmpty()) { m_pendingFallbackEdges[edges[i]]=std::move(pendingEdges[i]); } } },
+		[&] { for(size_t i=0;i<edges.size();++i) { m_fallbackEdges.emplace(edges[i],std::move(edgeData[i].entries)); } },
+		[&] { for(size_t i=0;i<edges.size();++i) { m_boundsCache[edges[i]]=std::move(bounds[i]); } },
+		[&]
+		{
+			for(size_t i=0;i<nodes.size();++i)
+			{
+				if(nodePending[i]) { m_pendingFallbackNodes[nodes[i]]=nodeData[i].data; }
+				m_fallbackNodes.emplace(nodes[i],nodeData[i].entry);
+			}
+		}};
+	std::array<double,5> registrationMs{};
+	ParallelJobs::run(static_cast<int>(registrations.size()),[&](int i) { registrations[i]();registrationMs[i]=timer.msF()-meshMs; });
+	// 遠景の元データは、上の登録が読み終えてから移す。
+	for(size_t i=0;i<edges.size();++i) { m_overviewSources[static_cast<int64>(edges[i])*2]=std::move(edgeData[i].overview); }
+	for(size_t i=0;i<nodes.size();++i)
+	{
+		auto& data=nodeData[i];
+		if(data.valid) { m_overviewSources[static_cast<int64>(nodes[i])*2+1]=OverviewSource{data.chunk,{OverviewPart{std::move(data.data),data.entry}},-1,-1,data.cell}; }
+	}
+	m_geometryRevision+=edges.size();
 	for(size_t i=0;i<chunks.size();++i) { m_preloadedHeights[chunkCoordToKey(chunks[i]->coord)]=signatures[i]; }
-	DBG_LOG(U"[RoadFallback] preload edges={} nodes={} cpuMs={:.2f} ms={:.2f}"_fmt(m_fallbackEdges.size(),m_fallbackNodes.size(),cpuMs,timer.msF()));
+	DBG_LOG(U"[RoadFallback] preload edges={} nodes={} cpuMs={:.2f} edgeMeshMs={:.0f} meshMs={:.0f} registerMs={} ms={:.2f}"_fmt(
+		m_fallbackEdges.size(),m_fallbackNodes.size(),cpuMs,edgeMeshMs,meshMs,Array<double>(registrationMs.begin(),registrationMs.end()),timer.msF()));
 	const double commitMs=timer.msF();
 	const Array<int64> overviewKeys(m_overviewDirty.begin(),m_overviewDirty.end());
 	Array<Array<OverviewGroup>> overviews(overviewKeys.size());
@@ -74,6 +143,7 @@ void RoadRenderer::render(const RoadNetwork& network, const World& world,
 	uploadCompletedDetails();
 	updateClusters();
 	updateFarCells();
+	advanceDeferredMeshes();
 	m_visibleRoads.clear();
 	const Size viewport = Scene::Size();
 	m_cableView->viewport = Float4{ static_cast<float>(viewport.x), static_cast<float>(viewport.y),
@@ -391,6 +461,7 @@ void RoadRenderer::invalidateAllCaches()
 	m_preloadedHeights.clear();
 	m_constructionCache.clear();
 	m_fallbackEdges.clear();
+	m_deferredMeshes.clear();
 	m_pendingFallbackEdges.clear();
 	m_drawnFallbackEdges.clear();
 	m_fallbackNodes.clear();

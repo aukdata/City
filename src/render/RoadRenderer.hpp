@@ -70,9 +70,11 @@ public:
 	/// @brief 道路部品アセットをロードする
 	bool loadAssets();
 	/// @brief 読み込み中に地域全体の簡略路面を準備し、視点移動時の一斉生成を避ける。
-	void preloadFallbacks(const RoadNetwork& network,const World& world,Optional<Vec3> focus=none);
+	/// @param view 指定すると、注視点の周りでも最初の画面に入る道路だけ GPU メッシュを作り、残りは表示の合間に少しずつ作る。
+	void preloadFallbacks(const RoadNetwork& network,const World& world,Optional<Vec3> focus=none,const ViewFrustum* view=nullptr);
 	/// @brief Prepare the initial nearby equipment before play; later visits use frame-bounded streaming.
-	void preloadDetails(const RoadNetwork& network, const World& world, Vec3 eye);
+	/// @param view 指定すると、最初の画面に入る道路だけを用意する。残りは通常の先読みに任せる。
+	void preloadDetails(const RoadNetwork& network, const World& world, Vec3 eye, const ViewFrustum* view = nullptr);
 	/// @brief Construction uses the paused/resumed game clock, never wall time.
 	void setConstructionTime(GameTime now) { m_constructionNow = now; }
 
@@ -254,7 +256,15 @@ private:
 	Array<int> querySpatial(Vec3 eye,const ViewFrustum& frustum,bool nodes) const;
 	Array<int> queryNearbyNodes(const RoadNetwork& network, Vec3 eye, double radius);
 	/// @brief Source strips stay indexed by owner so edits invalidate only their batch.
-	struct OverviewPart { std::shared_ptr<const MeshData> data; PartMeshEntry visual; };
+	/// @brief メッシュを持たない見た目だけの情報。既定の Mesh も確保と参照数の更新を伴うので、大量に複製する所では持たせない。
+	struct SurfaceVisual
+	{
+		ColorF color{ 0.35 }; const Texture* texture = nullptr; RoadPartType materialType = RoadPartType::Shoulder; bool asphalt = true;
+		SurfaceVisual() = default;
+		SurfaceVisual(const PartMeshEntry& entry) : color{entry.color}, texture{entry.texture}, materialType{entry.materialType}, asphalt{entry.asphalt} {}
+		[[nodiscard]] PartMeshEntry entry(const Mesh& mesh) const { return PartMeshEntry{{mesh, mesh}, color, texture, materialType, asphalt}; }
+	};
+	struct OverviewPart { std::shared_ptr<const MeshData> data; SurfaceVisual visual; };
 	struct OverviewSource { int64 chunk; Array<OverviewPart> parts; int nodeA = -1, nodeB = -1; int64 cell = 0; };
 	IdTable<OverviewSource, int64> m_overviewSources;
 	HashTable<int64,HashSet<int64>> m_overviewOwners;
@@ -265,7 +275,7 @@ private:
 	size_t m_overviewDrawCalls = 0;
 	void rebuildOverview(int64 chunk);
 	/// @brief 区画内の道路を材質ごとに1つの頂点列へまとめる。GPU には触れない。
-	struct OverviewGroup { MeshData data; PartMeshEntry visual; };
+	struct OverviewGroup { MeshData data; SurfaceVisual visual; };
 	Array<OverviewGroup> mergeOverview(int64 chunk) const;
 	void uploadOverview(int64 chunk, const Array<OverviewGroup>& groups);
 	void invalidateOverview(int64 owner);
@@ -352,6 +362,9 @@ private:
 	void commitFallbackNode(int nodeId, FallbackNodeEntry&& data, bool createMeshes = true);
 	/// @brief 読み込み時に作らなかった遠景用メッシュを、描く直前に作る。
 	void materializeFallbackEdge(int edgeId);
+	/// @brief 開始時に画面の外だった近くの道路のメッシュを、毎フレームの短い時間で作り進める。
+	void advanceDeferredMeshes();
+	Array<int> m_deferredMeshes;
 	void materializeFallbackNode(int nodeId);
 	HashTable<int,Array<std::shared_ptr<const MeshData>>> m_pendingFallbackEdges;
 	HashTable<int,std::shared_ptr<const MeshData>> m_pendingFallbackNodes;

@@ -8,6 +8,7 @@
 #include "../asset/AssetRegistrar.hpp"
 #include "../ui/LoadingRecovery.hpp"
 #include "../gen/SettlementNames.hpp"
+#include "../sim/ParallelJobs.hpp"
 
 /// @file
 /// @brief ロード状態の管理。生成処理の完了を確認してから通常更新へ遷移する。
@@ -101,6 +102,7 @@ void GameScene::initNewGame()
 			const std::lock_guard lock(m_loadingTextMutex);
 			m_loadingGlyphs = std::move(glyphs);
 		}
+		m_railReady = true;
 		stage(U"names and signs");
 		// 建物は計画水位だけでなく、実際に流した初期の川の水面も避けて配置・検証する。
 		setLoadingStatus(U"川の流れを準備中...");
@@ -115,11 +117,14 @@ void GameScene::initNewGame()
 		stage(U"buildings");
 		// 送電線は建物の配置後に、道路・建物・水面を避けて鉄塔を立てる。
 		setLoadingStatus(U"送電線を配置中...");
-		m_powerLines = PowerLines::generate(getData().seed, m_world, m_network, m_districts);
-		publishForestCover();
-		stage(U"power lines and forest");
-		WorldDigest::print(m_world, m_network);
-		stage(U"digest");
+		// どれも完成した街を読むだけなので同時に進める。
+		ParallelJobs::run(3, [this](int job)
+		{
+			if (job == 0) { m_powerLines = PowerLines::generate(getData().seed, m_world, m_network, m_districts); }
+			else if (job == 1) { publishForestCover(); }
+			else { WorldDigest::print(m_world, m_network); }
+		});
+		stage(U"power lines, forest and digest");
 	});
 	DebugLog::print(U"[Loading] {} チャンク生成開始"_fmt(m_totalInitChunks));
 }
@@ -160,6 +165,8 @@ void GameScene::startLoadingPhase(LoadingTask task, StringView title, StringView
 	m_loadGameResult = false;
 	setLoadingTitleAndStatus(title, status);
 	m_genProgress.store(0.0f);
+	m_railReady = false;
+	m_railGeometryPreloaded = false;
 	m_generationFuture = std::async(std::launch::async, std::move(pipeline));
 	m_phase = GamePhase::Loading;
 }
@@ -186,13 +193,19 @@ bool GameScene::prepareNextLoadingAsset()
 	case 1: (void)m_cityLighting.initialize(); return true;
 	case 2: m_vehicleRenderer.preload(); return true;
 	case 3: m_pedestrianRenderer.preload(); return true;
-	case 4: m_trainRenderer.prepareFacilityTextures(); return true;
+	case 4: m_trainRenderer.preloadModels(); m_trainRenderer.prepareFacilityTextures(); return true;
 	case 5:
 		FontAsset(Asset::Small16).preload(U"街の情報交通通知停止再開操作速度人口資金周辺地図混雑平均最大住宅充足率月次収支幸福度道路工事中同じタブを押すと閉じます0123456789×億円年月日時分−＋?…/.: ");
 		return true;
 	default: break;
 	}
 	--m_nextLoadingAsset;
+	if (m_railReady && !m_railGeometryPreloaded)
+	{
+		m_trainRenderer.preloadGeometry(m_trainNetwork, m_world);
+		m_railGeometryPreloaded = true;
+		return true;
+	}
 	String glyphs;
 	{
 		const std::lock_guard lock(m_loadingTextMutex);
@@ -326,14 +339,16 @@ void GameScene::updateLoading()
 			if (!m_buildingModelsPreloaded) { m_worldRenderer.preloadBuildingModels(); m_buildingModelsPreloaded = true; }
 			m_worldRenderer.setTransportSites(m_trainNetwork, m_network, m_world);
 			m_worldRenderer.prepareWorld(m_world, m_network);
-			m_roadRenderer.preloadFallbacks(m_network,m_world,m_camera.focusPoint());
-			m_roadRenderer.preloadDetails(m_network,m_world,m_camera.eyePosition());
+			// 最初の画面に入る道路だけを先に作る。周りの道路は遊び始めてから少しずつ加わる。
+			const ViewFrustum firstView{m_camera.camera3D(), 24000.0};
+			m_roadRenderer.preloadFallbacks(m_network,m_world,m_camera.focusPoint(),&firstView);
+			m_roadRenderer.preloadDetails(m_network,m_world,m_camera.eyePosition(),&firstView);
 			const String placeGlyphs = placeNameGlyphs();
 			FontAsset(Asset::CJK24).preload(placeGlyphs);
 			FontAsset(Asset::CJK14).preload(placeGlyphs);
 			m_roadRenderer.prepareSignTextures();
 			m_roadRenderer.prepareGuideSignTextures(m_network);
-			m_trainRenderer.preloadGeometry(m_trainNetwork,m_world);
+			if (!m_railGeometryPreloaded) { m_trainRenderer.preloadGeometry(m_trainNetwork, m_world); m_railGeometryPreloaded = true; }
 			m_minimapRenderer.preload(m_camera,m_network,m_trainNetwork,m_districts);
 			String debugGlyphs = U"全体秒へ遷移ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789[]{}()=:_.,+-/<> ";
 			for (const auto& entry : DebugLog::entries()) { debugGlyphs += entry.text; }

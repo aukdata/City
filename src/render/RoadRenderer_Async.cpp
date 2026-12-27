@@ -134,7 +134,7 @@ void RoadRenderer::uploadCompletedDetails()
 	m_cacheBuildStats.furnitureMs += timer.msF();
 }
 
-void RoadRenderer::preloadDetails(const RoadNetwork& network, const World& world, Vec3 eye)
+void RoadRenderer::preloadDetails(const RoadNetwork& network, const World& world, Vec3 eye, const ViewFrustum* view)
 {
 	if (!m_asyncDetails) { return; }
 	const Stopwatch timer{StartImmediately::Yes};
@@ -145,6 +145,7 @@ void RoadRenderer::preloadDetails(const RoadNetwork& network, const World& world
 			(edge.edgeState != EdgeState::Open && edge.edgeState != EdgeState::Existing)) { continue; }
 		const auto bounds = edgeBounds(network, edge.id);
 		if (Vec3{bounds.center}.distanceFrom(eye) > kPrepareDist + Sqrt(bounds.radiusSq)) { continue; }
+		if (view && !view->intersects(Sphere{Vec3{bounds.center}, Sqrt(bounds.radiusSq)})) { continue; }
 		edges << edge.id;
 	}
 	edges.remove_if([&](int id) { return hasPublishedDetails(id) || m_detailJobs.any([&](const DetailJob& job) { return job.edge == id; }); });

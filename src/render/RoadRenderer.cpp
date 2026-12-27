@@ -749,7 +749,7 @@ void RoadRenderer::commitFallbackNode(int nodeId, FallbackNodeEntry&& data, bool
 		const int64 owner = static_cast<int64>(nodeId) * 2 + 1;
 		m_overviewDirty.insert(data.chunk);
 		m_farCells.erase(data.cell);
-		m_overviewSources[owner] = OverviewSource{data.chunk, {{data.data, data.entry}}, -1, -1, data.cell};
+		m_overviewSources[owner] = OverviewSource{data.chunk, {OverviewPart{data.data, data.entry}}, -1, -1, data.cell};
 		m_overviewOwners[data.chunk].insert(owner);
 	}
 	if (drawable && createMeshes) { const Mesh mesh{*data.data}; data.entry.meshPair = {mesh, mesh}; }
@@ -810,7 +810,7 @@ void RoadRenderer::uploadOverview(int64 chunk, const Array<OverviewGroup>& group
 	for (const auto& group : groups)
 	{
 		if (group.data.indices.isEmpty()) { continue; }
-		auto entry = group.visual; const Mesh mesh{group.data}; entry.meshPair = {mesh, mesh}; batches << std::move(entry);
+		batches << group.visual.entry(Mesh{group.data});
 	}
 	m_overviewBatches[chunk] = std::move(batches);
 	m_overviewDirty.erase(chunk);
