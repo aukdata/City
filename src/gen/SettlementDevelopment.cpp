@@ -1908,7 +1908,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 							const Vec2 position = Vec2{ point.x, point.z } + direction * (outer + half + (corner ? kCornerSetback : kSetback));
 							if (!block.contains(position)) { continue; }
 							// 1マスに1棟しか記録できないので、真下のマスが埋まっていれば隣の空いたマスに記録し、建物は間口どおりに詰めて建てる。
-							Point coord; int col = -1, row = -1; Chunk* chunk = nullptr; double nearest = Math::Inf;
+							Point coord{ 0, 0 }; int col = -1, row = -1; Chunk* chunk = nullptr; double nearest = Math::Inf;
 							for (const Point offset : step(Point{ -1, -1 }, Size{ 3, 3 }))
 							{
 								constexpr double kCell = static_cast<double>(CHUNK_SIZE) / ZONE_CELLS;
