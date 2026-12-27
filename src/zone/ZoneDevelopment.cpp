@@ -333,6 +333,8 @@ ZoneDevelopmentResult ZoneManager::updateDevelopment(World& world, const RoadNet
 				bool changed=false;
 				for (auto& field:neighbor->landPatches)
 				{
+					// 平面駐車場は、建物が建つ所の1組を丸ごと取り除く。
+					if (field.type==LandPatchType::OpenParking && field.polygon.size()>=3 && Polygon{field.polygon}.intersects(lot)) { field.polygon.clear();changed=true;continue; }
 					if ((field.type!=LandPatchType::PaddyField && field.type!=LandPatchType::FarmField) || field.polygon.size()<3 || !Polygon{field.polygon}.intersects(lot)) { continue; }
 					field.polygon=trimFieldBehindLot(field.polygon,patch.polygon);changed=true;
 				}

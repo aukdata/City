@@ -2,6 +2,8 @@
 #include "MapGenerator.hpp"
 #include "AgriculturalLayout.hpp"
 #include "GenerationOptions.hpp"
+#include "StreetBlocks.hpp"
+#include "ParcelRoadIndex.hpp"
 
 /// @brief 集落の土地利用・建物・敷地を生成する。画面や描画資産を所有しない。
 class SettlementDevelopment
@@ -30,6 +32,10 @@ public:
 	Validation validateGeneratedCityConstraints() const;
 
 private:
+	/// @brief 中心街の街区の奥に残った広い空き地を、平面駐車場にする。
+	/// @param occupied 道路・線路・駅前広場の範囲
+	/// @return 置いた組の数
+	int placeOpenParking(const Array<StreetBlocks::Block>& blocks, const ParcelRoadIndex& occupied);
 	Array<AgriculturalLayout::Frame> agriculturalFrames() const;
 	World& m_world;
 	RoadNetwork& m_network;

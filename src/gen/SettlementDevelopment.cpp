@@ -2026,12 +2026,121 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 			} }
 			DBG_LOG(U"[BuildingsOnFarmRoads] removed={} rears={}"_fmt(removed,removedRears));
 		}
+		placeOpenParking(blocks,builtRoads);
 	}
 	Validation result = validateGeneratedCityConstraints();
 	result.unfilledBlocks=std::move(unfilledBlocks); result.landscapedPockets=std::move(landscapedPockets);
 	result.passed = result.passed && emptyAfter == 0;
 	result.summary+=U" greenTrafficIslands={} unbuildablePockets={} transportCoveredFaces={} fineFrontageCandidates={} fineFrontageInfill={} refinedPocketInfill={} parkingOccupiedFaces={} landscapedPockets={} emptyDevelopableBlocks={} generationPassed={}"_fmt(greenTrafficIslands,unbuildablePockets,transportCoveredFaces,fineFrontageCandidates,fineFrontageInfill,refinedPocketInfill,parkingOccupiedFaces,landscapedPocketCount,emptyAfter,result.passed);
 	return result;
+}
+
+int SettlementDevelopment::placeOpenParking(const Array<StreetBlocks::Block>& blocks, const ParcelRoadIndex& occupied)
+{
+	// 1組は、向かい合わせの車室4台分を2列と、前の通路の半分ずつ。車室は幅2.5m・奥行き5m、通路は幅6mほど。
+	constexpr double kHalfLength = 5.2, kHalfWidth = 8.8, kInset = .1;
+	constexpr double kMinimumIntensity = .35, kMaximumRelief = 1.5;
+	constexpr int kPhases = 4;
+	constexpr size_t kMinimumModules = 3;
+	const Stopwatch timer{ StartImmediately::Yes };
+	int modules = 0, lots = 0, searched = 0;
+	for (const auto& block : blocks)
+	{
+		const bool downtown = m_districts.any([&](const MapGenerator::Settlement& town)
+		{
+			if (!town.plan.ready || town.plan.scale != 0) { return false; }
+			const Vec2 local = planLocal(town, block.center);
+			return Abs(local.x) <= town.plan.halfExtent.x && Abs(local.y) <= town.plan.halfExtent.y
+				&& UrbanMorphology::downtownIntensity(town.plan, local) >= kMinimumIntensity;
+		});
+		if (!downtown || block.outline.size() < 3) { continue; }
+		// 建物のない商業地のマスがまとまって残る街区だけを調べる。
+		int open = 0;
+		for (double z = block.bounds.y + 8; z < block.bounds.y + block.bounds.h; z += 16) for (double x = block.bounds.x + 8; x < block.bounds.x + block.bounds.w; x += 16)
+		{
+			Point coord{ 0, 0 }; int col = 0, row = 0;
+			worldToZoneCell(static_cast<float>(x), static_cast<float>(z), coord, col, row);
+			const auto* chunk = m_world.getChunk(coord);
+			open += chunk && chunk->zoneMap[{ col, row }] == ZoneType::Commercial && chunk->buildingGrid[{ col, row }].type == BuildingType::None && block.contains({ x, z });
+		}
+		if (open < static_cast<int>(kMinimumModules)) { continue; }
+		// 向きは街区のいちばん長い辺に揃える。
+		Vec2 along{ 1, 0 }; double longest = 0;
+		for (size_t i = 0; i < block.outline.size(); ++i)
+		{
+			const Vec2 side = block.outline[(i + 1) % block.outline.size()] - block.outline[i];
+			if (side.length() > longest) { longest = side.length(); along = side / longest; }
+		}
+		const Vec2 across{ -along.y, along.x };
+		double left = Math::Inf, right = -Math::Inf, top = Math::Inf, bottom = -Math::Inf;
+		for (const Vec2 point : block.outline)
+		{
+			left = Min(left, point.dot(along)); right = Max(right, point.dot(along));
+			top = Min(top, point.dot(across)); bottom = Max(bottom, point.dot(across));
+		}
+		Array<Polygon> lotsInUse;
+		const Point low{ static_cast<int>(Floor(block.bounds.x / CHUNK_SIZE)), static_cast<int>(Floor(block.bounds.y / CHUNK_SIZE)) };
+		const Point high{ static_cast<int>(Floor(block.bounds.br().x / CHUNK_SIZE)), static_cast<int>(Floor(block.bounds.br().y / CHUNK_SIZE)) };
+		for (int z = low.y; z <= high.y; ++z) for (int x = low.x; x <= high.x; ++x)
+		{
+			const auto* chunk = m_world.getChunk({ x, z }); if (!chunk) { continue; }
+			for (const auto& patch : chunk->landPatches)
+			{
+				// 多角形への変換は重いので、街区にかかる敷地だけを変換する。
+				if (patch.polygon.size() < 3 || !Geometry2D::BoundingRect(patch.polygon).intersects(block.bounds)) { continue; }
+				const Polygon shape{ patch.polygon };
+				if (!shape.isEmpty()) { lotsInUse << shape; }
+			}
+		}
+		const auto fits = [&](Vec2 center)
+		{
+			Point coord{ 0, 0 }; int col = 0, row = 0;
+			worldToZoneCell(static_cast<float>(center.x), static_cast<float>(center.y), coord, col, row);
+			const auto* chunk = m_world.getChunk(coord);
+			if (!chunk || chunk->zoneMap[{ col, row }] != ZoneType::Commercial) { return false; }
+			const Vec2 u = along * (kHalfLength - kInset), v = across * (kHalfWidth - kInset);
+			const ParcelGeometry::Quad quad{ center - u - v, center + u - v, center + u + v, center - u + v };
+			double lowest = Math::Inf, highest = -Math::Inf;
+			for (const Vec2 corner : quad)
+			{
+				if (!block.contains(corner)) { return false; }
+				const double height = m_world.sampleHeight(static_cast<float>(corner.x), static_cast<float>(corner.y));
+				lowest = Min(lowest, height); highest = Max(highest, height);
+			}
+			if (highest - lowest > kMaximumRelief || occupied.overlaps(quad)) { return false; }
+			const Polygon shape{ Array<Vec2>(quad.begin(), quad.end()) };
+			return lotsInUse.none([&](const Polygon& lot) { return lot.intersects(shape); });
+		};
+		++searched;
+		// 格子の位置を少しずつずらし、いちばん多く入る置き方を使う。
+		Array<Vec2> best;
+		for (int phase = 0; phase < kPhases * kPhases; ++phase)
+		{
+			Array<Vec2> centers;
+			const double startU = left + kHalfLength * (1 + 2.0 * (phase % kPhases) / kPhases), startV = top + kHalfWidth * (1 + 2.0 * (phase / kPhases) / kPhases);
+			for (double v = startV; v <= bottom - kHalfWidth; v += kHalfWidth * 2) for (double u = startU; u <= right - kHalfLength; u += kHalfLength * 2)
+			{
+				const Vec2 center = along * u + across * v;
+				if (fits(center)) { centers << center; }
+			}
+			if (centers.size() > best.size()) { best = std::move(centers); }
+		}
+		// 小さな空きは、建物の隣の小さな駐車場として描かれるので対象にしない。
+		if (best.size() < kMinimumModules) { continue; }
+		++lots;
+		for (const Vec2 center : best)
+		{
+			auto* chunk = m_world.getChunk({ static_cast<int>(Floor(center.x / CHUNK_SIZE)), static_cast<int>(Floor(center.y / CHUNK_SIZE)) });
+			const Vec2 u = along * kHalfLength, v = across * kHalfWidth;
+			LandPatch patch; patch.type = LandPatchType::OpenParking; patch.elevationOffset = .03f; patch.id = 0;
+			patch.polygon = { center - u - v, center + u - v, center + u + v, center - u + v };
+			patch.materialVariant = settlementCellHash(m_seed ^ 0x7C15B9ULL, 0, static_cast<int>(center.x), static_cast<int>(center.y));
+			for (const auto& existing : chunk->landPatches) { patch.id = Max(patch.id, existing.id + 1); }
+			chunk->landPatches << std::move(patch); chunk->markMeshDirty(); ++modules;
+		}
+	}
+	DebugLog::print(U"[OpenParking] lots={} modules={} searched={} elapsedMs={:.0f}"_fmt(lots, modules, searched, timer.msF()));
+	return modules;
 }
 
 void SettlementDevelopment::generateLandPatches(bool preserveExisting)

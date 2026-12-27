@@ -1697,6 +1697,25 @@ void registerUrbanStructureTests(TestRunner& runner)
 					report[U"centralOccupiedCells"] = centralOccupiedCells;
 					report[U"central600mRoofFraction"] = centralFootprintArea / 360000.0;
 					report[U"roads"] = streetCount;
+					// 平面駐車場は、道路・線路・駅前広場にも、建物の敷地にも重ならない。
+					ParcelRoadIndex transport{roads,true}; transport.addRailway(trains,&world);
+					Array<Polygon> parkings, parcels;
+					int blockedParking = 0;
+					for (int z = 24; z < 40; ++z) for (int x = 24; x < 40; ++x)
+					{
+						const auto* chunk = world.getChunk({x,z}); if (!chunk) { continue; }
+						for (const auto& patch : chunk->landPatches)
+						{
+							if (patch.polygon.size() < 3) { continue; }
+							if (patch.type != LandPatchType::OpenParking) { if (patch.sourceParcelKey >= 0) { parcels << Polygon{patch.polygon}; } continue; }
+							parkings << Polygon{patch.polygon}.scaledAt(patch.polygon[0] + (patch.polygon[2] - patch.polygon[0]) * .5,.95);
+							const Vec2 middle = (patch.polygon[0] + patch.polygon[2]) * .5;
+							blockedParking += transport.overlaps(ParcelGeometry::footprint(middle,4,std::atan2(patch.polygon[1].y - patch.polygon[0].y,patch.polygon[1].x - patch.polygon[0].x)));
+						}
+					}
+					for (const auto& parking : parkings) { blockedParking += parcels.any([&](const Polygon& parcel) { return parcel.boundingRect().intersects(parking.boundingRect()) && parcel.intersects(parking); }); }
+					context.expectEqual(blockedParking, 0, U"Open parking uses only land that nothing else occupies");
+					report[U"openParking"] = parkings.size();
 					report[U"arterials"] = arterials;
 					report[U"threeWay"] = threeWay;
 					report[U"junctions"] = junctions;

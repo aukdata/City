@@ -81,6 +81,7 @@ enum class LandPatchType : uint8
 	Seawall = 6,
 	FarmTrack = 7,       ///< 耕作道。一般車の経路とは別の地表アクセス網。
 	IrrigationDitch = 8, ///< ほ場に沿う用排水路。
+	OpenParking = 9,     ///< 街区の奥の広い空き地を使う平面駐車場。1枚が車室2列と通路の1組。
 };
 
 /// @brief 道路・海岸・農地境界から生成される土地ポリゴン

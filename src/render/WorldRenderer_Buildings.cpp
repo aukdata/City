@@ -164,6 +164,7 @@ namespace
 		switch (type)
 		{
 		case LandPatchType::ParcelAsphalt: return 119;
+		case LandPatchType::OpenParking: return 119;
 		case LandPatchType::ParcelGravel:  return 120;
 		case LandPatchType::FarmTrack: return 120;
 		case LandPatchType::IrrigationDitch: return 135;
@@ -368,6 +369,37 @@ namespace
 		}
 	}
 
+	/// @brief 平面駐車場の1組分の区画線と車。通路は、隣の組との間に残る舗装面が兼ねる。
+	template<class HeightSource>
+	void appendParkingStalls(LandscapeGeometry& groups, const HeightSource& world, const LandPatch& patch,
+		const Array<LandRoadMask>& roadMasks)
+	{
+		if (patch.polygon.size() != 4) { return; }
+		constexpr int kStalls = 4;
+		const Vec2 along = (patch.polygon[1] - patch.polygon[0]).normalized(), across{ -along.y, along.x };
+		const Vec2 center = (patch.polygon[0] + patch.polygon[2]) * .5;
+		const double stall = patch.polygon[0].distanceFrom(patch.polygon[1]) / kStalls;
+		const float angle = static_cast<float>(std::atan2(along.y, along.x));
+		// あとから道路が通った所には、線も車も残さない。
+		if (roadMasks.any([&](const auto& road) { return Circle{ center, 6 }.intersects(road.shape); })) { return; }
+		const auto place = [&](int material, Vec2 position, float lift, float sizeX, float sizeY, float sizeZ)
+		{
+			appendRotatedBox(groups[material], static_cast<float>(position.x),
+				world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y)) + lift, static_cast<float>(position.y), sizeX, sizeY, sizeZ, angle);
+		};
+		for (int line = 0; line < kStalls; ++line)
+		{
+			for (const double side : { -1.0, 1.0 }) { place(102, center + along * ((line - kStalls / 2) * stall) + across * (side * 2.6), .045f, .10f, .012f, 5.0f); }
+		}
+		for (int index = 0; index < kStalls * 2; ++index)
+		{
+			if ((patch.materialVariant >> index) % 3u != 0) { continue; }
+			const Vec2 position = center + along * ((index % kStalls - (kStalls - 1) * .5) * stall) + across * (index < kStalls ? 2.7 : -2.7);
+			place((patch.materialVariant >> (index + 12)) % 3u == 0 ? 108 : 107, position, .62f, 1.7f, .75f, 4.3f);
+			place(109, position, 1.20f, 1.5f, .48f, 2.3f);
+		}
+	}
+
 	template<class HeightSource>
 	void appendLandPatchMesh(LandscapeGeometry& groups, const HeightSource& world, const Chunk& chunk, const LandPatch& patch,
 		const Array<LandRoadMask>& roadMasks)
@@ -376,7 +408,7 @@ namespace
 			|| patch.type == LandPatchType::PaddyField
 			|| patch.type == LandPatchType::FarmTrack || patch.type == LandPatchType::IrrigationDitch
 			|| patch.type == LandPatchType::Seawall || patch.type == LandPatchType::ParcelAsphalt
-			|| patch.type == LandPatchType::ParcelGravel || patch.type == LandPatchType::GardenSoil);
+			|| patch.type == LandPatchType::ParcelGravel || patch.type == LandPatchType::GardenSoil || patch.type == LandPatchType::OpenParking);
 		if (groups.surfaces && drawSurface)
 		{
 			int materialKey = landPatchMaterialKey(patch.type, patch.materialVariant);
@@ -390,6 +422,7 @@ namespace
 				}
 			}
 			appendLandPatchSurface(groups[materialKey], world, patch, roadMasks);
+			if (patch.type == LandPatchType::OpenParking) { appendParkingStalls(groups, world, patch, roadMasks); }
 		}
 		const RectF bounds = boundsOfPolygon(patch.polygon);
 		const float cx = static_cast<float>(bounds.x + bounds.w * 0.5);
@@ -909,6 +942,15 @@ namespace
 			}
 			return true;
 		};
+		const auto cover=[&](Vec2 center,Vec2 along,Vec2 across,double length,double width)
+		{
+			for (double x=-length;x<=length;x+=2) for (double z=-width;z<=width;z+=2)
+			{
+				const Vec2 local=(center+along*x+across*z-chunkOrigin)/4;
+				const Point cell{static_cast<int>(Floor(local.x)),static_cast<int>(Floor(local.y))};
+				if (InRange(cell.x,0,kPatchCells-1) && InRange(cell.y,0,kPatchCells-1)) { (*covered)[cell]=true; }
+			}
+		};
 		for (int row=1;row<ZONE_CELLS-1;++row) for (int col=1;col<ZONE_CELLS-1;++col)
 		{
 			const ZoneType zone=chunk.zoneMap[{col,row}];
@@ -952,12 +994,7 @@ namespace
 			if (commercial)
 			{
 				// 隣のマスからずらした駐車場と重ねない。
-				for (double x=-length;x<=length;x+=2) for (double z=-width;z<=width;z+=2)
-				{
-					const Vec2 local=(center+along*x+across*z-chunkOrigin)/4;
-					const Point cell{static_cast<int>(Floor(local.x)),static_cast<int>(Floor(local.y))};
-					if (InRange(cell.x,0,kPatchCells-1) && InRange(cell.y,0,kPatchCells-1)) { (*covered)[cell]=true; }
-				}
+				cover(center,along,across,length,width);
 			}
 			LandPatch lot;lot.polygon=std::move(outline);lot.materialVariant=hash;lot.elevationOffset=.03f;
 			if (garden)

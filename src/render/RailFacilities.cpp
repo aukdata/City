@@ -129,11 +129,11 @@ namespace RailFacilities
 			const double middle = (walkLeft + 5.0 + right) * .5;
 			// 広い広場では、木と腰掛けの列を2列にする。
 			const Array<double> rows = right - walkLeft > 38 ? Array<double>{walkLeft + 13.0,right - 9.0} : Array<double>{middle};
-			for (const double middle : rows)
+			for (const double row : rows)
 			for (double z = 11; z < depth - 9; z += 8.5)
 			{
-				furniture(Concrete,{middle,.30,z},{3.0,.60,3.6}); furniture(Greenery,{middle,.68,z},{2.6,.28,3.2}); plant(middle,z,6.0);
-				for (const double side : {-1.0,1.0}) { furniture(Timber,{middle + side * 1.95,.48,z},{.5,.10,2.8}); furniture(Steel,{middle + side * 1.95,.26,z},{.1,.36,2.2}); }
+				furniture(Concrete,{row,.30,z},{3.0,.60,3.6}); furniture(Greenery,{row,.68,z},{2.6,.28,3.2}); plant(row,z,6.0);
+				for (const double side : {-1.0,1.0}) { furniture(Timber,{row + side * 1.95,.48,z},{.5,.10,2.8}); furniture(Steel,{row + side * 1.95,.26,z},{.1,.36,2.2}); }
 			}
 			furniture(Steel,{walkLeft + 6.0,2.4,7.0},{.16,4.8,.16}); furniture(Light,{walkLeft + 6.0,4.6,7.0},{1.1,1.1,.22});
 			const double cycleZ = depth - 3.4;

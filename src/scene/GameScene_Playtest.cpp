@@ -506,7 +506,7 @@ void GameScene::processPlaytestCommand()
 	}
 	else if (action==U"dump_city")
 	{
-		// 街の配置を CSV に書き出す（配置の統計と地図の検証用）。S: 地区、E: 道路、B: 建物、R: 駅、P: 農地以外の敷地。
+		// 街の配置を CSV に書き出す（配置の統計と地図の検証用）。S: 地区、E: 道路、B: 建物、R: 駅、P: 農地以外の敷地、Z: 用途だけ決まった空きマス。
 		TextWriter csv{command[U"path"].getOr<String>(U"city_dump.csv")};
 		for (const auto& town : m_districts)
 		{
@@ -539,6 +539,10 @@ void GameScene::processPlaytestCommand()
 			for (int row=0;row<ZONE_CELLS;++row) for (int col=0;col<ZONE_CELLS;++col)
 			{
 				const auto& building=chunk->buildingGrid[{col,row}];
+				if (building.type==BuildingType::None && chunk->zoneMap[{col,row}]!=ZoneType::Unzoned && chunk->zoneMap[{col,row}]!=ZoneType::Agriculture)
+				{
+					csv.writeln(U"Z,{},{:.0f},{:.0f}"_fmt(static_cast<int>(chunk->zoneMap[{col,row}]),(x+(col+.5)/ZONE_CELLS)*CHUNK_SIZE,(z+(row+.5)/ZONE_CELLS)*CHUNK_SIZE));
+				}
 				if (building.type==BuildingType::None || building.type==BuildingType::Farmland) { continue; }
 				csv.writeln(U"B,{},{},{:.1f},{:.1f},{:.2f},{}"_fmt(static_cast<int>(building.type),static_cast<int>(chunk->zoneMap[{col,row}]),
 					x*CHUNK_SIZE+(col+.5)*CHUNK_SIZE/ZONE_CELLS+building.offsetX,z*CHUNK_SIZE+(row+.5)*CHUNK_SIZE/ZONE_CELLS+building.offsetZ,building.angle,building.edgeId));
