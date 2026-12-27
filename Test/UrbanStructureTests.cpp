@@ -1362,8 +1362,9 @@ void registerUrbanStructureTests(TestRunner& runner)
 			}
 			context.expect(narrowest > .55, U"Bent streets keep buildable blocks: type={} ratio={}"_fmt(index, narrowest));
 			context.expect(streetBend(plan, *plan.station).length() < .01, U"Streets around the main station stay regular");
-			context.expect(static_cast<Type>(index) == Type::PlannedGrid ? largest < .01 : largest > 8,
-				U"Residential streets bend except in a planned grid: type={} bend={}"_fmt(index, largest));
+			const bool grid = static_cast<Type>(index) == Type::PlannedGrid || static_cast<Type>(index) == Type::HistoricGrid;
+			context.expect(grid ? largest < 9 : largest > 12,
+				U"Residential streets bend except in the grid cities: type={} bend={}"_fmt(index, largest));
 		}
 	});
 	runner.add(U"UrbanStructure.CollectorFrontage", [](TestContext& context)

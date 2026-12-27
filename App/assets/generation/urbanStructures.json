@@ -84,14 +84,14 @@
     "staggerEvery": 0,
     "ringRatio": 0,
     "crossBoulevard": 1,
-    "backgroundIntensity": 0.3,
+    "backgroundIntensity": 0.76,
     "outerOccupancy": 0.91,
     "coreFrontage": 13.8,
     "outerFrontage": 18,
     "coreHighShare": 0.0,
     "coreOfficeShare": 0.0,
-    "coreMidShare": 0.18,
-    "innerDetachedShare": 0.42,
+    "coreMidShare": 0.24,
+    "innerDetachedShare": 0.38,
     "outerDetachedShare": 0.88,
     "housingMidShare": 0.06,
     "centers": [
@@ -121,7 +121,7 @@
     "housingPatchSize": 96,
     "mixedPlotShare": 0.3,
     "oldTownBend": 0,
-    "suburbBend": 26
+    "suburbBend": 6
   },
   "transit_corridor": {
     "name": "交通軸・沿線拠点型（富山）",

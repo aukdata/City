@@ -442,12 +442,12 @@ void registerGenerationRevisionTests(TestRunner& runner)
 			const int a = roads.addNode(p), b = roads.addNode(q);
 			return *roads.addEdge(a,b,p.lerp(q,1.0/3),p.lerp(q,2.0/3),RoadType::LocalRoad,2);
 		};
-		join({32000,30,32000},{31900,30,32000}); join({32500,30,32000},{32600,30,32000});
-		const int existing = join({32250,30.9,31999},{32250,30.9,32100});
+		join({32000,30,32000},{31980,30,32000}); join({32360,30,32000},{32380,30,32000});
+		const int existing = join({32180,30.9,31999},{32180,30.9,32100});
 		const int national = roads.addRoute(RoadRouteKind::NationalRoute,U"高さを保つ国道",{existing},42);
 		const int nextNode = roads.nextNodeId(), nextEdge = roads.nextEdgeId();
 		Array<MapGenerator::Settlement> places(2);
-		places[0].center = {32000,32000}; places[1].center = {32500,32000};
+		places[0].center = {32000,32000}; places[1].center = {32360,32000};
 		for (auto& place : places) { place.kind = MapGenerator::SettlementKind::LocalTown; }
 		const auto result = VillageConnections::improve(42,places,world,roads);
 		context.expect(result.connected == 0 && result.failed > 0,
