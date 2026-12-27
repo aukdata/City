@@ -25,6 +25,8 @@ namespace RoadAlignment
 	Array<CubicBezier> fit(const Array<Vec3>& points);
 	/// @brief 地形回廊を曲率まで連続する曲線へ変換し、実地盤で勾配と土工を検証する。
 	Optional<Result> fitTerrain(const World& world, const Array<Vec3>& points, RoadType type, TransportMode mode = TransportMode::Road);
+	/// @brief 2点を、それぞれの向きに接する1本の曲線で結ぶ。半径・勾配・水面からの高さを守れなければ none。
+	Optional<Result> joinSmoothly(const World& world, Vec3 start, Vec3 startTangent, Vec3 goal, Vec3 goalTangent, RoadType type, double maximumViaductHeight);
 	/// @brief 平地をまっすぐ横切る旧道を、田の区画に沿うように緩く曲げる。急斜面と水際は動かさず、線形が成立しなければ none。
 	Optional<Result> meander(const World& world, const Array<CubicBezier>& curves, RoadType type);
 	/// @brief 曲線全体の勾配・曲率を検証する。

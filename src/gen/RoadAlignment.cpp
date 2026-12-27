@@ -193,13 +193,93 @@ double RoadAlignment::maximumClearance(const World& world,const Array<CubicBezie
 	return result;
 }
 
+/// @brief 平面線形を短い区間に分け、地盤と水面に沿って勾配の上下包絡線を解く。
+static Optional<RoadAlignment::Result> gradeCurves(const World& world, const Array<CubicBezier>& horizontalCurves, double startLevel, double endLevel,
+	RoadType type, TransportMode mode, bool logInfeasible)
+{
+	const auto& settings = GenerationSettings::get();
+	const double grade = RoadDesignLimits::forType(type, mode).maximumGrade * settings.routing_gradeReserve;
+	Array<CubicBezier> pieces;
+	for (auto curve : horizontalCurves)
+	{
+		const int count = Max(1,static_cast<int>(Ceil(curve.totalLength/settings.routing_terrainProfileSpacing)));
+		for (int remaining=count; remaining>1; --remaining)
+		{
+			auto pair=curve.split(1.0f/remaining); pieces << pair.first; curve=pair.second;
+		}
+		pieces << curve;
+	}
+	Array<double> requiredWater(pieces.size()+1,-Math::Inf);
+	for (size_t i=0;i<pieces.size();++i)
+	{
+		const auto& piece=pieces[i];
+		const int samples=Max(1,static_cast<int>(Ceil(piece.totalLength/settings.crossings_waterSampleStep)));
+		for (int sample=0;sample<samples;++sample)
+		{
+			const Vec3 p=piece.positionAt(piece.totalLength*(static_cast<float>(sample)+.5f)/samples);
+			const double ground=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
+			const double water=world.waterPlanningHeight(p.x,p.z);
+			if (ground>=water+settings.crossings_waterBankMargin) { continue; }
+			const double safe=water+Max(5.5,settings.crossings_waterClearance)+1;
+			requiredWater[i]=Max(requiredWater[i],safe);
+			requiredWater[i+1]=Max(requiredWater[i+1],safe);
+		}
+	}
+	Array<double> levels, lower, upper, rises;
+	for (size_t i=0; i<=pieces.size(); ++i)
+	{
+		const Vec3 p=i<pieces.size() ? pieces[i].p0 : pieces.back().p3;
+		const double ground=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z)),water=world.waterPlanningHeight(p.x,p.z);
+		const bool wet=ground<water+settings.crossings_waterBankMargin;
+		const double target=Max(wet ? water+Max(5.5,settings.crossings_waterClearance)+1 : ground,requiredWater[i]);
+		levels << target;
+		// Keep short excavations and bridges available while following the sampled terrain.
+		lower << Max(wet ? target : ground-RoadConstructionCost::MaximumCut()*2,requiredWater[i]);
+		upper << Max(target,ground+RoadConstructionCost::MaximumFill()*2);
+		if (i>0) { rises << horizontal(p-pieces[i-1].p0).length()*grade; }
+	}
+	lower.front()=upper.front()=levels.front()=startLevel;
+	lower.back()=upper.back()=levels.back()=endLevel;
+	// 前後2走査で勾配制約の包絡線を確定。固定端点も同じ制約に含める。
+	for (size_t i=1; i<levels.size(); ++i) { lower[i]=Max(lower[i],lower[i-1]-rises[i-1]); upper[i]=Min(upper[i],upper[i-1]+rises[i-1]); }
+	for (size_t i=levels.size()-1; i-->0;) { lower[i]=Max(lower[i],lower[i+1]-rises[i]); upper[i]=Min(upper[i],upper[i+1]+rises[i]); }
+	bool feasible=true;
+	for (size_t i=0; i<levels.size(); ++i)
+	{
+		if (lower[i]>upper[i]+1e-6) { feasible=false; break; }
+		levels[i]=Clamp(levels[i],lower[i],upper[i]);
+	}
+	if (!feasible)
+	{
+		if (logInfeasible)
+		{
+			double excess=0; size_t worst=0;
+			for (size_t i=0;i<levels.size();++i) { if (lower[i]-upper[i]>excess) { excess=lower[i]-upper[i];worst=i; } }
+			DBG_LOG(U"[RoadTerrainEnvelope] pieces={} excess={} index={} first={} last={}"_fmt(pieces.size(),excess,worst,pieces.front().p0,pieces.back().p3));
+		}
+		return none;
+	}
+	for (size_t i=1; i<levels.size(); ++i) { levels[i]=Min(levels[i],levels[i-1]+rises[i-1]); }
+	for (size_t i=levels.size()-1; i-->0;) { levels[i]=Min(levels[i],levels[i+1]+rises[i]); }
+	Array<CubicBezier> curves;
+	for (size_t i=0; i<pieces.size(); ++i)
+	{
+		auto c=pieces[i]; c.p0.y=levels[i]; c.p3.y=levels[i+1];
+		const Vec2 span=horizontal(c.p3-c.p0);
+		const auto height=[&](Vec3 p) { return c.p0.y+(c.p3.y-c.p0.y)*horizontal(p-c.p0).dot(span)/Max(1e-9,span.lengthSq()); };
+		c.p1.y=height(c.p1); c.p2.y=height(c.p2);
+		curves << CubicBezier{c.p0,c.p1,c.p2,c.p3};
+	}
+	const double cost=RoadAlignment::constructionCost(world,curves,type,mode);
+	return RoadAlignment::Result{curves,cost,0};
+}
+
 /// @brief 回廊から離れ過ぎない範囲で平面を丸め、実地盤上で勾配の上下包絡線を解く。
 static Optional<RoadAlignment::Result> fitTerrainCorridor(const World& world, const Array<Vec3>& input, RoadType type, TransportMode mode, bool continuous)
 {
 	if (input.size() < 2) { return none; }
 	const auto limits = RoadDesignLimits::forType(type, mode);
 	const auto& settings = GenerationSettings::get();
-	const double grade = limits.maximumGrade * settings.routing_gradeReserve;
 	constexpr double kMaximumShiftRadiusRatio = .25;
 	const double maximumShift = Max(settings.routing_terrainProfileSpacing, limits.minimumRadius * kMaximumShiftRadiusRatio);
 	Array<Vec3> points = input;
@@ -231,80 +311,10 @@ static Optional<RoadAlignment::Result> fitTerrainCorridor(const World& world, co
 		for (const auto& curve : horizontalCurves) { radiusValid &= curve.minimumHorizontalRadius()+.001 >= limits.minimumRadius; }
 		if (!radiusValid) { continue; }
 		++radiusPasses;
-		Array<CubicBezier> pieces;
-		for (auto curve : horizontalCurves)
-		{
-			const int count = Max(1,static_cast<int>(Ceil(curve.totalLength/settings.routing_terrainProfileSpacing)));
-			for (int remaining=count; remaining>1; --remaining)
-			{
-				auto pair=curve.split(1.0f/remaining); pieces << pair.first; curve=pair.second;
-			}
-			pieces << curve;
-		}
-		Array<double> requiredWater(pieces.size()+1,-Math::Inf);
-		for (size_t i=0;i<pieces.size();++i)
-		{
-			const auto& piece=pieces[i];
-			const int samples=Max(1,static_cast<int>(Ceil(piece.totalLength/settings.crossings_waterSampleStep)));
-			for (int sample=0;sample<samples;++sample)
-			{
-				const Vec3 p=piece.positionAt(piece.totalLength*(static_cast<float>(sample)+.5f)/samples);
-				const double ground=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
-				const double water=world.waterPlanningHeight(p.x,p.z);
-				if (ground>=water+settings.crossings_waterBankMargin) { continue; }
-				const double safe=water+Max(5.5,settings.crossings_waterClearance)+1;
-				requiredWater[i]=Max(requiredWater[i],safe);
-				requiredWater[i+1]=Max(requiredWater[i+1],safe);
-			}
-		}
-		Array<double> levels, lower, upper, rises;
-		for (size_t i=0; i<=pieces.size(); ++i)
-		{
-			const Vec3 p=i<pieces.size() ? pieces[i].p0 : pieces.back().p3;
-			const double ground=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z)),water=world.waterPlanningHeight(p.x,p.z);
-			const bool wet=ground<water+settings.crossings_waterBankMargin;
-			const double target=Max(wet ? water+Max(5.5,settings.crossings_waterClearance)+1 : ground,requiredWater[i]);
-			levels << target;
-			// Keep short excavations and bridges available while following the sampled terrain.
-			lower << Max(wet ? target : ground-RoadConstructionCost::MaximumCut()*2,requiredWater[i]);
-			upper << Max(target,ground+RoadConstructionCost::MaximumFill()*2);
-			if (i>0) { rises << horizontal(p-pieces[i-1].p0).length()*grade; }
-		}
-		lower.front()=upper.front()=levels.front()=input.front().y;
-		lower.back()=upper.back()=levels.back()=input.back().y;
-		// 前後2走査で勾配制約の包絡線を確定。固定端点も同じ制約に含める。
-		for (size_t i=1; i<levels.size(); ++i) { lower[i]=Max(lower[i],lower[i-1]-rises[i-1]); upper[i]=Min(upper[i],upper[i-1]+rises[i-1]); }
-		for (size_t i=levels.size()-1; i-->0;) { lower[i]=Max(lower[i],lower[i+1]-rises[i]); upper[i]=Min(upper[i],upper[i+1]+rises[i]); }
-		bool feasible=true;
-		for (size_t i=0; i<levels.size(); ++i)
-		{
-			if (lower[i]>upper[i]+1e-6) { feasible=false; break; }
-			levels[i]=Clamp(levels[i],lower[i],upper[i]);
-		}
-		if (!feasible)
-		{
-			if (pass==0 || pass==settings.routing_terrainSmoothingPasses)
-			{
-				double excess=0; size_t worst=0;
-				for (size_t i=0;i<levels.size();++i) { if (lower[i]-upper[i]>excess) { excess=lower[i]-upper[i];worst=i; } }
-				DBG_LOG(U"[RoadTerrainEnvelope] points={} pass={} excess={} index={} first={} last={}"_fmt(points.size(),pass,excess,worst,points.front(),points.back()));
-			}
-			continue;
-		}
-		for (size_t i=1; i<levels.size(); ++i) { levels[i]=Min(levels[i],levels[i-1]+rises[i-1]); }
-		for (size_t i=levels.size()-1; i-->0;) { levels[i]=Min(levels[i],levels[i+1]+rises[i]); }
+		const auto graded=gradeCurves(world,horizontalCurves,input.front().y,input.back().y,type,mode,pass==0 || pass==settings.routing_terrainSmoothingPasses);
+		if (!graded) { continue; }
 		++profilePasses;
-		Array<CubicBezier> curves;
-		for (size_t i=0; i<pieces.size(); ++i)
-		{
-			auto c=pieces[i]; c.p0.y=levels[i]; c.p3.y=levels[i+1];
-			const Vec2 span=horizontal(c.p3-c.p0);
-			const auto height=[&](Vec3 p) { return c.p0.y+(c.p3.y-c.p0.y)*horizontal(p-c.p0).dot(span)/Max(1e-9,span.lengthSq()); };
-			c.p1.y=height(c.p1); c.p2.y=height(c.p2);
-			curves << CubicBezier{c.p0,c.p1,c.p2,c.p3};
-		}
-		const double cost=RoadAlignment::constructionCost(world,curves,type,mode);
-		if (std::isfinite(cost) && (!best || cost<best->cost)) { best=RoadAlignment::Result{curves,cost,0}; }
+		if (std::isfinite(graded->cost) && (!best || graded->cost<best->cost)) { best=graded; }
 	}
 	if (!best) { DBG_LOG(U"[RoadTerrainFitRejected] continuous={} points={} radiusPasses={} profilePasses={}"_fmt(continuous,points.size(),radiusPasses,profilePasses)); }
 	return best;
@@ -371,6 +381,27 @@ Optional<RoadAlignment::Result> RoadAlignment::fitTerrain(const World& world, co
 			continuous, input.size(), result->curves.size(), result->cost, input.front(), input.back(), timer.msF()));
 	}
 	return result;
+}
+
+Optional<RoadAlignment::Result> RoadAlignment::joinSmoothly(const World& world, Vec3 start, Vec3 startTangent, Vec3 goal, Vec3 goalTangent,
+	RoadType type, double maximumViaductHeight)
+{
+	const double chord=horizontal(goal-start).length();
+	if (chord<2) { return none; }
+	const auto flatten=[](Vec3 v) { v.y=0; return v; };
+	const Vec3 a=flatten(start),b=flatten(goal),leave=flatten(startTangent).normalized(),arrive=flatten(goalTangent).normalized();
+	Optional<Result> best;
+	// 制御腕の長さで曲がり方が決まる。半径と勾配を守る中で最も安いものを選ぶ。
+	for (const double arm : {.33,.36,.4,.45,.5,.6,.75})
+	{
+		const CubicBezier curve{a,a+leave*(chord*arm),b-arrive*(chord*arm),b};
+		if (!respectsRadius(curve,type)) { continue; }
+		auto graded=gradeCurves(world,{curve},start.y,goal.y,type,TransportMode::Road,false);
+		if (!graded || !std::isfinite(graded->cost) || (best && graded->cost>=best->cost)) { continue; }
+		if (maximumClearance(world,graded->curves)>maximumViaductHeight) { continue; }
+		best=std::move(graded);
+	}
+	return best;
 }
 
 Optional<RoadAlignment::Result> RoadAlignment::find(const World& world,Vec3 start,Vec3 goal,RoadType type,int expansionLimit,TransportMode mode,double maximumViaductHeight)

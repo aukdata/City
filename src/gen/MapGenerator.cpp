@@ -245,6 +245,108 @@ namespace
 	};
 	/// 地形が変わると使えないので、広域道路の生成ごとに作り直す。
 	thread_local Optional<RouteSearches> routeSearches;
+
+	/// @brief 中継点で折れた道を、前後の道の向きに接する曲線へ置き換える。
+	/// @details 中継点ごとに別々に線形を探すので、つなぎ目では向きがそろわない。前後を少しずつ長く切り取り、成立する最短の曲線を採る。
+	/// @return 置き換えた、または元から滑らかなら true
+	bool smoothRouteJoint(const World& world, RoadNetwork& network, int joint, Array<int>& edges)
+	{
+		constexpr double kSmoothTurn = 6;           // これ以下の折れは道の幅の中で吸収される [度]
+		constexpr double kPieceMinimum = 4;         // これより短い切れ端は残さない [m]
+		constexpr std::array<double, 9> kReaches{ 30, 45, 65, 90, 120, 160, 210, 280, 360 };
+		const RoadNode* node = network.getNode(joint);
+		if (!node || node->attachments.size() != 2) { return true; }
+		struct Piece { int edge; int far; CubicBezier curve; }; // curve は中継点から離れる向き
+		std::array<Array<Piece>, 2> sides;
+		for (int side = 0; side < 2; ++side)
+		{
+			int at = joint, edgeId = node->attachments[side].edgeId; double length = 0;
+			while (length < kReaches.back())
+			{
+				const auto* edge = network.getEdge(edgeId); const auto curve = network.getBezier(edgeId);
+				if (!edge || !curve || !edges.contains(edgeId)) { break; }
+				const bool forward = edge->nodeA == at; const int far = forward ? edge->nodeB : edge->nodeA;
+				sides[side] << Piece{ edgeId, far, forward ? *curve : CubicBezier{ curve->p3, curve->p2, curve->p1, curve->p0 } };
+				length += curve->totalLength;
+				const auto* next = network.getNode(far);
+				if (!next || next->attachments.size() != 2) { break; }
+				edgeId = next->attachments[0].edgeId == edgeId ? next->attachments[1].edgeId : next->attachments[0].edgeId; at = far;
+			}
+			if (sides[side].isEmpty()) { return true; }
+		}
+		const auto flat = [](Vec3 v) { return Vec2{ v.x, v.z }.normalized(); };
+		const Vec2 entering = -flat(sides[0][0].curve.tangent(0)), leaving = flat(sides[1][0].curve.tangent(0));
+		if (entering.dot(leaving) >= std::cos(Math::ToRadians(kSmoothTurn))) { return true; }
+		struct Cut { size_t piece = 0; Vec3 point, tangent; Optional<CubicBezier> rest; };
+		const auto cutAt = [&](const Array<Piece>& side, double reach)
+		{
+			Cut cut; double passed = 0;
+			for (size_t i = 0; i < side.size(); ++i)
+			{
+				const auto& curve = side[i].curve; const double left = reach - passed; cut.piece = i;
+				if (left < curve.totalLength - kPieceMinimum)
+				{
+					const auto parts = curve.split(curve.tFromArcLength(static_cast<float>(Max(left, 0.0))));
+					cut.rest = parts.second; cut.point = parts.second.p0; cut.tangent = parts.second.tangent(0);
+					return cut;
+				}
+				cut.point = curve.p3; cut.tangent = curve.tangent(1); passed += curve.totalLength;
+				if (passed >= reach) { return cut; }
+			}
+			return cut;
+		};
+		const RoadEdge sample = *network.getEdge(sides[0][0].edge);
+		for (const double reach : kReaches)
+		{
+			const Cut a = cutAt(sides[0], reach), b = cutAt(sides[1], reach);
+			const auto smooth = RoadAlignment::joinSmoothly(world, a.point, -a.tangent, b.point, b.tangent, sample.roadType,
+				GenerationSettings::get().roads_maximumGeneratedViaductHeight);
+			if (!smooth) { continue; }
+			// 切り取る区間を外し、残りと新しい曲線をつなぐ。
+			const auto add = [&](int from, int to, const CubicBezier& curve)
+			{
+				if (const auto id = network.addEdge(from, to, curve.p1, curve.p2, sample.roadType, static_cast<int>(sample.lanes.size())))
+				{
+					network.getEdge(*id)->designGrade = true; network.updateEdgeElevation(*id, world);
+					return *id;
+				}
+				return -1;
+			};
+			const auto orderOf = [&](int id) { return static_cast<size_t>(std::distance(edges.begin(), std::find(edges.begin(), edges.end(), id))); };
+			const size_t position = orderOf(sides[0][0].edge);
+			const bool ascending = orderOf(sides[1][0].edge) > position;
+			Array<int> created; std::array<int, 2> ends{};
+			for (int side = 0; side < 2; ++side)
+			{
+				const Cut& cut = side == 0 ? a : b; const Piece& last = sides[side][cut.piece];
+				ends[side] = cut.rest ? network.addNode(cut.point) : last.far;
+			}
+			if (a.rest) { created << add(sides[0][a.piece].far, ends[0], CubicBezier{ a.rest->p3, a.rest->p2, a.rest->p1, a.rest->p0 }); }
+			int previous = ends[0];
+			for (size_t i = 0; i < smooth->curves.size(); ++i)
+			{
+				const auto& curve = smooth->curves[i];
+				const int next = i + 1 == smooth->curves.size() ? ends[1] : network.addNode(curve.p3);
+				created << add(previous, next, curve); previous = next;
+			}
+			if (b.rest) { created << add(ends[1], sides[1][b.piece].far, *b.rest); }
+			if (!ascending) { created.reverse(); }
+			size_t insertion = edges.size();
+			HashSet<int> removed;
+			for (int side = 0; side < 2; ++side)
+			{
+				const size_t last = (side == 0 ? a : b).piece;
+				for (size_t i = 0; i <= last; ++i) { removed.insert(sides[side][i].edge); insertion = Min<size_t>(insertion, orderOf(sides[side][i].edge)); }
+			}
+			edges.insert(edges.begin() + insertion, created.begin(), created.end());
+			edges.remove_if([&](int id) { return removed.contains(id); });
+			HashSet<int> loose;
+			for (const int id : removed) { const auto* edge = network.getEdge(id); loose.insert(edge->nodeA); loose.insert(edge->nodeB); network.removeEdge(id); }
+			for (const int id : loose) { if (const auto* found = network.getNode(id); found && found->attachments.isEmpty()) { network.removeNode(id); } }
+			return true;
+		}
+		return false;
+	}
 }
 
 void MapGenerator::buildRoadSegment(
@@ -1180,6 +1282,9 @@ void MapGenerator::generateMountainRoutes(const World& world, RoadNetwork& netwo
 			for (const int id : gorgePart) { used.insert(id); }
 			// 後の区間との交差で分割され、番号が消えた辺は路線に入れない。
 			edges.remove_if([&](int id) { return !network.getEdge(id); });
+			int bent = 0;
+			for (const int node : routeNodes) { bent += !smoothRouteJoint(world, network, node, edges); }
+			if (bent > 0) { DBG_LOG(U"[MountainRoute] bentJoints={}"_fmt(bent)); }
 			// 峡谷の国道は三桁の番号にする。都市どうしを結ぶ幹線と違い、町から遠い区間は狭くなる。
 			int number = Random(101, 400);
 			while (network.routes().any([&](const RoadRoute& route) { return route.id >= 0 && route.kind == RoadRouteKind::NationalRoute && route.number == number; })) { number = 101 + (number - 100) % 300; }

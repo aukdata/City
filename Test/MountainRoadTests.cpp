@@ -1,4 +1,5 @@
-﻿#include "TestCases.hpp"
+﻿#include "../src/gen/RoadAlignment.hpp"
+#include "TestCases.hpp"
 #include "src/render/ShaderAsset.hpp"
 #include "TestRunner.hpp"
 #include "../src/render/TunnelRenderer.hpp"
@@ -304,6 +305,32 @@ void registerMountainRoadTests(TestRunner& runner)
 			TextWriter{directory+U"TestResults/mountain_furniture_{}.txt"_fmt(underground)}.write(U"furniturePixels={}"_fmt(changed));
 			context.expect(underground ? changed==0 : changed>100,U"Outdoor signs, guide signs, route/country signs, poles and wires disappear only inside the tunnel");
 		}
+	});
+	runner.add(U"MountainRoad.SmoothWaypointJoint",[](TestContext& context)
+	{
+		World world;world.reserveChunks();world.setGenerationParams(42,WORLD_SIZE,WORLD_SIZE);
+		Grid<float> heights(HEIGHT_CELLS+1,HEIGHT_CELLS+1,70.0f);
+		world.installChunkDirect({32,32},HeightMapResult{heights,70,70});
+		// 60度と120度の折れを、前後の道の向きに接する曲線でつなぐ。
+		for (const double turn : {60.0,120.0})
+		{
+			const Vec3 corner{33280,70,33280},enter{1,0,0};
+			const Vec3 leave{Cos(Math::ToRadians(turn)),0,Sin(Math::ToRadians(turn))};
+			const Vec3 start=corner-enter*200,goal=corner+leave*200;
+			const auto joined=RoadAlignment::joinSmoothly(world,start,enter,goal,leave,RoadType::Arterial,20);
+			context.expect(joined && !joined->curves.isEmpty(),U"A bent waypoint can be replaced by a curve");
+			if (!joined || joined->curves.isEmpty()) { continue; }
+			const auto& curves=joined->curves;
+			context.expect(curves.front().p0.distanceFrom(start)<.01 && curves.back().p3.distanceFrom(goal)<.01,U"The curve keeps both ends");
+			context.expect(curves.front().tangent(0).dot(enter)>.999 && curves.back().tangent(1).dot(leave)>.999,U"The curve follows the roads on both sides");
+			for (size_t i=0;i<curves.size();++i)
+			{
+				context.expect(RoadAlignment::respectsLimits(curves[i],RoadType::Arterial),U"The curve keeps the design radius and grade");
+				if (i>0) { context.expect(curves[i-1].tangent(1).dot(curves[i].tangent(0))>.999,U"Pieces of the curve do not bend at their joints"); }
+			}
+		}
+		context.expect(!RoadAlignment::joinSmoothly(world,{33280,70,33280},{1,0,0},{33285,70,33285},{-1,0,0},RoadType::Arterial,20),
+			U"A turn tighter than the design radius is rejected");
 	});
 	runner.add(U"MountainRoad.GuardRailContinuity",[](TestContext& context)
 	{

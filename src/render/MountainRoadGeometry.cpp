@@ -107,9 +107,12 @@ MountainRoadGeometry::GuardRail MountainRoadGeometry::planGuardRail(const RoadNe
 				const float ownArc=forward ? curve->totalLength : 0,otherArc=startsHere ? 0 : path->totalLength;
 				const auto own=RoadGeometry::structuralRangeAt(edge,forward ? 1.0f : 0.0f),other=RoadGeometry::structuralRangeAt(*next,startsHere ? 0.0f : 1.0f);
 				const Vec3 sum=tangentToRight(curve->tangentAt(ownArc))+tangentToRight(path->tangentAt(otherArc))*(reversed ? -1 : 1);
-				if (!own.valid || !other.valid || sum.length()<1) { break; }
+				// 直角に近い角では、角を丸めた路面に柵が入り込むので、手前で切る。
+				constexpr double kSharpestCorner=1.75; // 約58度
+				if (!own.valid || !other.valid || sum.length()<kSharpestCorner) { break; }
+				const double miter=2/sum.length();
 				(forward ? result.end : result.start)=GuardRail::Joint{sum.normalized(),
-					{(own.left+(reversed ? -other.right : other.left))*.5,(own.right+(reversed ? -other.left : other.right))*.5}};
+					{(own.left+(reversed ? -other.right : other.left))*.5*miter,(own.right+(reversed ? -other.left : other.right))*.5*miter}};
 			}
 			const double limit=Min<double>(path->totalLength,kRailReach-travelled);
 			for (double along=kStationSpacing;along<=limit;along+=kStationSpacing)

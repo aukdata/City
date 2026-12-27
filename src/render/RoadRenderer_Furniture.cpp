@@ -95,6 +95,9 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 
 			if (part.type == RoadPartType::UtilityPole)
 			{
+				// 橋や高架の外には立てる地面がない。電線は手前の電柱から先の電柱へ渡す。
+				constexpr double kPoleFooting = 1.5;
+				if (edge.useElevation && groundY - world.sampleHeight(static_cast<float>(anchorX), static_cast<float>(anchorZ)) > kPoleFooting) { continue; }
 				const Vec3 poleCenter{ anchorX, groundY + 5.1f, anchorZ };
 				const float armYaw = yaw + static_cast<float>(Math::HalfPi);
 				auto shaft = MeshData::Cylinder(Float3{poleCenter},0.18,10.2,12);
