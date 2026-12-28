@@ -220,7 +220,7 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 			const auto bez = network.getBezier(edge.id);
 			if (bez)
 			{
-				Array<Mesh> piers;
+				MeshData concrete; // 橋脚と床版はどれも同じ材質なので 1 つにまとめて描く
 				for (const auto& obj : network.objects())
 				{
 					if (obj.id < 0 || obj.parentEdgeId != edge.id) continue;
@@ -235,11 +235,15 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 					if (height < 1.0f) continue;
 
 					// 橋脚は床版の幅と中心に合わせる（端で車線を寄せた区間・中央分離帯の片側では道路中心からずれる）。
-					piers << Mesh{BridgeStructure::support(edge, *bez, obj, world, topY - .65)};
+					BridgeStructure::append(concrete, BridgeStructure::support(edge, *bez, obj, world, topY - .65));
 				}
 				const float length = bez->totalLength;
-				piers << Mesh{BridgeStructure::girdersAlong(*bez, [&](double arc) { const auto span = edge.structuralSpanAt(length > 0 ? static_cast<float>(arc / length) : 0.0f); return std::pair<double, double>{ span.first, span.second }; }, length)};
-				m_pierMeshCache[edge.id] = std::move(piers);
+				const auto spanAt = [&](double arc) { const auto span = edge.structuralSpanAt(length > 0 ? static_cast<float>(arc / length) : 0.0f); return std::pair<double, double>{ span.first, span.second }; };
+				if (!edge.tunnel) { BridgeStructure::append(concrete, BridgeStructure::deckAlong(*bez, spanAt, length)); }
+				Array<Mesh> meshes;
+				if (!concrete.indices.isEmpty()) { meshes << Mesh{concrete}; }
+				meshes << Mesh{BridgeStructure::girdersAlong(*bez, spanAt, length)};
+				m_pierMeshCache[edge.id] = std::move(meshes);
 			}
 		}
 

@@ -211,7 +211,10 @@ void RoadRenderer::drawConstruction(const RoadEdge& edge, const RoadNetwork& net
 				const double length=curve->totalLength*(phase==2 ? fraction : 1);
 				strip(0,length,-.06,&m_constructionConcrete,ColorF{.8},true);
 				const float total=curve->totalLength;
-				Mesh girders{BridgeStructure::girdersAlong(*curve,[&](double arc){const auto span=edge.structuralSpanAt(total>0 ? static_cast<float>(arc/total) : 0.0f);return std::pair<double,double>{span.first,span.second};},length)};
+				const auto spanAt=[&](double arc){const auto span=edge.structuralSpanAt(total>0 ? static_cast<float>(arc/total) : 0.0f);return std::pair<double,double>{span.first,span.second};};
+				Mesh girders{BridgeStructure::girdersAlong(*curve,spanAt,length)};
+				Mesh deck{BridgeStructure::deckAlong(*curve,spanAt,length)};
+				cache.surfaces << PartMeshEntry{{deck,deck},ColorF{.8},&m_constructionConcrete};
 				cache.surfaces << PartMeshEntry{{girders,girders},ColorF{.24,.29,.31}.removeSRGBCurve(),nullptr};
 			}
 		}

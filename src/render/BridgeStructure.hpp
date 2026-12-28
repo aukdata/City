@@ -123,6 +123,27 @@ namespace BridgeStructure
 		}
 		return mesh;
 	}
+	/// @brief 床版の下面と側面。路面の帯は上面だけなので、見上げたときに抜けないようここで閉じる。
+	/// @param span girdersAlong と同じ。
+	template<class Span>
+	inline MeshData deckAlong(const CubicBezier& curve,Span span,double endArc)
+	{
+		constexpr double kTop=-.02,kBottom=-.24;
+		MeshData mesh;
+		for(double arc=0;arc<endArc-.01;arc+=5)
+		{
+			const double next=Min(endArc,arc+5);
+			const Vec3 rightA=tangentToRight(curve.tangentAt(static_cast<float>(arc))),rightB=tangentToRight(curve.tangentAt(static_cast<float>(next)));
+			const Vec3 a=curve.positionAt(static_cast<float>(arc)),b=curve.positionAt(static_cast<float>(next));
+			const auto [leftA,rightEdgeA]=span(arc);const auto [leftB,rightEdgeB]=span(next);
+			const Vec3 top{0,kTop,0},bottom{0,kBottom,0};
+			const Vec3 al=a+rightA*leftA,ar=a+rightA*rightEdgeA,bl=b+rightB*leftB,br=b+rightB*rightEdgeB;
+			quad(mesh,al+bottom,ar+bottom,br+bottom,bl+bottom);
+			quad(mesh,bl+bottom,bl+top,al+top,al+bottom);
+			quad(mesh,ar+bottom,ar+top,br+top,br+bottom);
+		}
+		return mesh;
+	}
 	inline MeshData girders(const CubicBezier& curve,double width,double endArc)
 	{
 		return girdersAlong(curve,[width](double){return std::pair<double,double>{-width*.5,width*.5};},endArc);

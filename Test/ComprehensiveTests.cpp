@@ -949,6 +949,31 @@ void registerComprehensiveTests(TestRunner& runner)
 		context.expect(supports>300,U"Actual road renderer shows supports between the ground and deck");
 		image.save(directory+U"Screenshot/comprehensive_piers.png");
 	});
+	runner.add(U"Comprehensive.ViaductUndersideRendered",[](TestContext& context)
+	{
+		// 門型の橋脚を道路から見上げ、梁・床版の下面が抜けて背景が見えないことを確かめる。
+		const FilePath directory=FileSystem::CurrentDirectory();struct Restore {FilePath path;~Restore(){FileSystem::ChangeCurrentDirectory(path);}} restore{directory};FileSystem::ChangeCurrentDirectory(directory+U"../../App/");
+		RegisterAssets();World world;flatWorld(world);RoadNetwork roads;
+		const double ground=world.sampleHeight(33000,33000);
+		const auto addRoad=[&](Vec3 a,Vec3 b) { const int id=*roads.addEdge(roads.addNode(a),roads.addNode(b),a.lerp(b,1.0/3),a.lerp(b,2.0/3));roads.getEdge(id)->edgeState=EdgeState::Existing;return id; };
+		const int viaduct=addRoad({33000,ground+10,33000},{33120,ground+10,33000});roads.getEdge(viaduct)->useElevation=true;
+		addRoad({32950,ground,33000},{33170,ground,33000});
+		const auto summary=PierLayout::placeAll(roads,world);
+		context.expect(summary.portals>0,U"The view has portal frames");
+		const Size size{640,480};RoadRenderer renderer;context.expect(renderer.loadAssets(),U"Production road assets load");
+		const RenderTexture target{size,TextureFormat::R8G8B8A8_Unorm_SRGB,HasDepth::Yes};
+		Array<std::pair<String,BasicCamera3D>> views;
+		views << std::pair{String{U"along"},BasicCamera3D{size,60_deg,Vec3{33030,ground+1.6,33000},Vec3{33055,ground+10,33000}}};
+		views << std::pair{String{U"up"},BasicCamera3D{size,60_deg,Vec3{33060,ground+1.6,33000},Vec3{33061,ground+10,33000}}};
+		for(const auto& [name,camera]:views)
+		{
+			{const ScopedRenderTarget3D scope{target.clear(ColorF{1,0,1})};const ScopedRenderStates3D state{DepthStencilState::DepthTestWrite};Graphics3D::SetCameraTransform(camera);Graphics3D::SetGlobalAmbientColor(ColorF{.7});renderer.render(roads,world,ViewFrustum{camera,1000},camera.getEyePosition());}
+			Graphics3D::Flush();Image image;target.readAsImage(image);image.save(directory+U"Screenshot/viaduct_underside_{}.png"_fmt(name));
+			// 床版の幅の内側（画面の中央の帯）に背景色が残っていない。
+			int holes=0;for(int y=0;y<(name==U"up" ? size.y : 200);++y) { for(int x=290;x<350;++x) { const Color c=image[y][x];holes+=c.r>240 && c.g<20 && c.b>240; } }
+			context.expect(holes==0,U"{}: the deck underside is closed ({} background pixels)"_fmt(name,holes));
+		}
+	});
 	runner.add(U"Comprehensive.PreloadedRoadShadows",[](TestContext& context)
 	{
 		const FilePath directory=FileSystem::CurrentDirectory();struct Restore {FilePath path;~Restore(){FileSystem::ChangeCurrentDirectory(path);}} restore{directory};FileSystem::ChangeCurrentDirectory(directory+U"../../App/");
