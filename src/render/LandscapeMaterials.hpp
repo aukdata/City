@@ -19,7 +19,7 @@ namespace LandscapeMaterials
 		case 126: return ColorF{ 0.34, 0.44, 0.24 }.removeSRGBCurve();
 		// 畦は草に覆われ、上空からは田畑を縁取る明るい草の線に見える。
 		case 127: return ColorF{ .46,.46,.36 };
-		case 130: case 131: case 134: return ColorF{1};
+		case 130: case 131: case 134: case 149: case 150: return ColorF{1};
 		case 132: return ColorF{.22,.34,.31}.removeSRGBCurve();
 		case 133: return ColorF{.39,.23,.17}.removeSRGBCurve();
 		case 135: return ColorF{.13,.21,.24}.removeSRGBCurve();

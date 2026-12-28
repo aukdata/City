@@ -21,7 +21,8 @@
 - 描画では `buildingModelYaw` が半回転を加える。Siv3D の OBJ 読み込みは Z を反転するため、これがないと正面が道路と反対を向く。模型の左右（`sign_m` の x）も OBJ と逆になる。
 - 階数違いは `--shared-texture` で画像を共有する。
 - TOML の `own_entrance = true` は、模型に玄関があるという印。汎用の扉・店名板・階段を重ねない。
-- TOML の `sign_m` は、模型の無地の看板の位置 [中心 x, y, z, 幅, 高さ]。ゲームが `japan_street_atlas.png` の店名を重ねる。
+- TOML の `sign_m` は、模型の無地の看板の位置 [中心 x, y, z, 幅, 高さ]。ゲームが `sign_atlas.png` の店名を重ねる。
+- TOML の `sleeve_m`（袖看板を付ける角 [x, 下端, 上端, 壁面 z]）と `roof_sign_m`（屋上広告を置ける平らな屋根 [高さ, z, 幅]）は `chore/measure_sign_mounts.py` が模型から測る。模型を作り直したら、もう一度実行する。
 - 店舗・事務所と residential_015〜018 は `chore/compose_buildings.py`（Blender 4.5）が作る。元の模型を1階・基準階・屋上に切り、階数・屋上・1階の用途を組み替え、左右反転や中央を抜いた細い棟、2軒長屋にする。shop_011 だけは元の模型のまま。
 - 組み替えた模型は `downtown_atlas_diffuse.png` 1枚を共有する。種類が増えても画像と遠景の描画回数は増えない。
 - 店舗・事務所・マンションの外壁と日よけの色は、設置位置で決まる32通りをシェーダー（`buildingVariant`）が塗る。

@@ -4,3 +4,5 @@ scale = 1.0
 front_wall_z_m = -5.1000
 # The mesh already has its own entrance, so no generic door is placed in front of it.
 own_entrance = true
+# Projecting sign: x, bottom, top, facade z (chore/measure_sign_mounts.py)
+sleeve_m = [-2.35, 3.20, 15.60, -5.18]

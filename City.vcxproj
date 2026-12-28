@@ -519,6 +519,7 @@
     <ClInclude Include="src\world\LandPlot.hpp" />
     <ClInclude Include="src\render\TreeGeometry.hpp" />
     <ClInclude Include="src\render\FrontageGeometry.hpp" />
+    <ClInclude Include="src\render\BuildingSignage.hpp" />
     <ClInclude Include="src\render\WorldRenderer.hpp" />
     <ClInclude Include="src\render\TreeInstances.hpp" />
     <ClInclude Include="src\render\BuildingInstanceBatch.hpp" />

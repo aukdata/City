@@ -17,30 +17,7 @@ namespace FrontageGeometry
 		return {{-(width+kPairedGap)*.5+width*.26,-footprint*.5+.02},{(width+kPairedGap)*.5-width*.26,-footprint*.5+.02}};
 	}
 	struct Part { int material; MeshData mesh; };
-	/// @brief 模型の無地の看板に、地色の板と店名を重ねる。店名は板の高さに合わせ、字の縦横比を保つ。
-	inline Array<Part> signboard(const Float3& centre, float width, float height, uint32 seed)
-	{
-		constexpr float kLift = .03f, kNameAspect = 3.05f;
-		const int tile = 16 + seed % 6;
-		const float u = static_cast<float>(tile % 8) / 8, v = static_cast<float>(tile / 8) / 4;
-		const auto quad = [&](float w, float h, float lift, const RectF& uv)
-		{
-			MeshData mesh;
-			const Float3 normal{0,0,-1};
-			const float left = centre.x - w * .5f, right = centre.x + w * .5f, low = centre.y - h * .5f, high = centre.y + h * .5f, z = centre.z - lift;
-			const Float2 from{uv.tl()}, to{uv.br()};
-			mesh.vertices = {
-				Vertex3D{{left,low,z},normal,{from.x,to.y}}, Vertex3D{{left,high,z},normal,{from.x,from.y}},
-				Vertex3D{{right,high,z},normal,{to.x,from.y}}, Vertex3D{{right,low,z},normal,{to.x,to.y}}
-			};
-			mesh.indices = {TriangleIndex32{0,1,2},TriangleIndex32{0,2,3}};
-			return Part{134,std::move(mesh)};
-		};
-		const float nameHeight = Min(height * .9f, width * .9f / kNameAspect);
-		return {quad(width, height, kLift, RectF{u+.010f,v+.020f,.105f,.030f}),
-			quad(nameHeight * kNameAspect, nameHeight, kLift * 1.6f, RectF{u+.0065f,v+.074f,.112f,.074f})};
-	}
-	/// @param entrance 汎用の扉・店名板を付ける。模型に玄関がある建物では付けず、鉢植えや看板柱だけを置く。
+	/// @param entrance 汎用の扉・店名板を付ける。模型に玄関がある建物では付けず、鉢植えや品書きだけを置く。
 	inline Array<Part> build(double width, double front, bool commercial, uint32 seed, bool entrance = true)
 	{
 		Array<Part> parts;
@@ -120,31 +97,6 @@ namespace FrontageGeometry
 				box(kDark,{-width*.31,.39+line*.09,front-.316},{.27,.018,.008});
 			}
 			plant(-width*.42);
-			// 地方の幹線沿いの店: 建物の角の前に縦長のポール看板、店先にのぼり旗を並べる。
-			constexpr std::array<int, 4> kColours{ 139, 137, 136, 132 };
-			if (seed%2==0)
-			{
-				const int body=kColours[seed/2%kColours.size()];
-				const Vec3 pole{width*.5+.9,0,front-1.6};
-				box(kMetal,pole+Vec3{0,2.6,0},{.32,5.2,.32});
-				box(body,pole+Vec3{0,6.3,0},{1.25,3.4,.34});
-				for (const double face : {-1.0,1.0})
-				{
-					// 白地の面に色帯を入れ、遠目にも店名板と分かる配色にする。
-					box(138,pole+Vec3{0,6.55,face*.18},{1.05,2.2,.02});
-					box(body,pole+Vec3{0,6.1,face*.19},{1.05,.32,.02});
-				}
-			}
-			if (seed%3!=1)
-			{
-				for (int flag=0;flag<4;++flag)
-				{
-					const Vec3 base{width*.5-.5-flag*.95,0,front-.95};
-					tube(kMetal,base,base+Vec3{0,2.9,0},.022);
-					tube(kMetal,base+Vec3{0,2.75,0},base+Vec3{-.5,2.75,0},.012);
-					box(kColours[(seed+flag)%kColours.size()],base+Vec3{-.25,1.85,0},{.48,1.75,.01});
-				}
-			}
 		}
 		else
 		{

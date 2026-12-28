@@ -46,7 +46,7 @@ void WorldRenderer::preloadBuildingModels()
 	HashTable<String,Image> proxyTextures;
 	for (const auto& [key, asset] : m_buildingModels)
 	{
-		cpuAssets->emplace(key, BuildingCpuAsset{asset.model.boundingBox(), asset.scale, asset.farGeometry, BuildingLod::proxy(asset.model.boundingBox(),asset.farGeometry,proxyTextures), asset.ownEntrance, asset.model.isEmpty() ? none : asset.frontWall});
+		cpuAssets->emplace(key, BuildingCpuAsset{asset.model.boundingBox(), asset.scale, asset.farGeometry, BuildingLod::proxy(asset.model.boundingBox(),asset.farGeometry,proxyTextures), asset.ownEntrance, asset.model.isEmpty() ? none : asset.frontWall, asset.model.isEmpty() ? BuildingSignage::Mount{} : asset.signage});
 	}
 	m_cpuBuildingAssets = std::move(cpuAssets);
 	DBG_LOG(U"[BuildingPreload] assets={} ms={:.2f}"_fmt(loaded.size(),timer.msF()));
@@ -398,6 +398,30 @@ namespace
 			place((patch.materialVariant >> (index + 12)) % 3u == 0 ? 108 : 107, position, .62f, 1.7f, .75f, 4.3f);
 			place(109, position, 1.20f, 1.5f, .48f, 2.3f);
 		}
+		// 1組ごとではなく、数組に1本だけ料金の看板を立てる。
+		if (patch.materialVariant % 4u == 0)
+		{
+			const Vec2 position = center + along * (kStalls * .5 * stall - .3) + across * 5.0;
+			BuildingSignage::parking(groups[BuildingSignage::kMaterial], patch.materialVariant,
+				Float3{ static_cast<float>(position.x), world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y)), static_cast<float>(position.y) }, angle);
+		}
+	}
+
+	/// @brief まわり 50m に店や事務所がほとんどない店か。駐車場を構える郊外の沿道店とみなす。
+	bool isRoadsideShop(const BuildingHeightSnapshot& world, const Chunk& chunk, int col, int row)
+	{
+		constexpr int kReach = 3, kMostNeighbors = 3;
+		int neighbors = 0;
+		for (int dz = -kReach; dz <= kReach; ++dz) for (int dx = -kReach; dx <= kReach; ++dx)
+		{
+			const int x = col + dx, z = row + dz;
+			const Point offset{ x < 0 ? -1 : x >= ZONE_CELLS ? 1 : 0, z < 0 ? -1 : z >= ZONE_CELLS ? 1 : 0 };
+			const Chunk* owner = offset == Point{ 0, 0 } ? &chunk : world.getChunk(chunk.coord + offset);
+			if (!owner || (dx == 0 && dz == 0)) { continue; }
+			const BuildingType type = owner->buildingGrid[{ x - offset.x * ZONE_CELLS, z - offset.y * ZONE_CELLS }].type;
+			neighbors += type == BuildingType::Shop || type == BuildingType::Office || type == BuildingType::OfficeTower;
+		}
+		return neighbors <= kMostNeighbors;
 	}
 
 	template<class HeightSource>
@@ -1695,16 +1719,7 @@ WorldRenderer::BuildingModelAsset& WorldRenderer::getBuildingModelAsset(Building
 		asset.scale = parseModelScale(toml);
 		asset.frontWall = toml[U"front_wall_z_m"].getOpt<float>();
 		asset.ownEntrance = toml[U"own_entrance"].getOr<bool>(false);
-		if (toml[U"sign_m"].isArray())
-		{
-			std::array<float, 5> sign{};
-			size_t index = 0;
-			for (const auto& value : toml[U"sign_m"].arrayView())
-			{
-				if (index < sign.size()) { sign[index++] = value.getOr<float>(0.0f); }
-			}
-			if (index == sign.size() && sign[3] > 0 && sign[4] > 0) { asset.sign = sign; }
-		}
+		asset.signage = BuildingSignage::Mount::read(toml);
 	}
 	else
 	{
@@ -1748,16 +1763,6 @@ WorldRenderer::BuildingModelAsset& WorldRenderer::getBuildingModelAsset(Building
 					for (const auto& part : FrontageGeometry::build(width,front,commercial,variation,!asset.ownEntrance))
 					{
 						appendMeshData(materials[part.material],part.mesh);
-					}
-					if (asset.sign)
-					{
-						const auto& sign = *asset.sign;
-						// 描画時の半回転（buildingModelYaw）で、模型の左右は OBJ と逆になる。
-						const Float3 centre = Float3{ -sign[0], sign[1], sign[2] } * modelScale;
-						for (const auto& part : FrontageGeometry::signboard(centre, sign[3] * modelScale.x, sign[4] * modelScale.y, variation))
-						{
-							appendMeshData(materials[part.material], part.mesh);
-						}
 					}
 					for (const auto& [material,mesh] : materials)
 					{
@@ -2064,10 +2069,23 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 					(void)appendResidentialAccess(groups,world,input.accessRoads,chunk,col,row,b,{cx,cz},{{entrance,gy+(asset.ownEntrance ? .03f : static_cast<float>(FrontageGeometry::kStepHeight))}},*accessIndex,result.accessRecords);
 				}
 				const uint32 frontageHash = cellVisualHash(chunk.coord,col,row,7231);
+				const bool roadside = b.type == BuildingType::Shop && !layout.paired() && isRoadsideShop(world, chunk, col, row);
 				for (const auto& item : layout)
 				{
 					const auto& itemAsset = models.at((static_cast<uint32>(b.type) << 8) | item.variant);
 					const uint32 side = item.lateral > 0.0f ? 1u : 0u;
+					if (itemAsset.signage.any())
+					{
+						BuildingSignage::Site site;
+						site.type = b.type;
+						site.scale = buildingInstanceScale(b.type, itemAsset.bounds, itemAsset.scale, item.narrow);
+						site.width = static_cast<float>(itemAsset.bounds.size.x) * site.scale.x;
+						site.front = itemAsset.frontWall.value_or(0.0f) * site.scale.z;
+						site.hash = buildingLayoutHash(gx * 2 + static_cast<int>(side), gz);
+						site.roadside = roadside;
+						BuildingSignage::append(groups[BuildingSignage::kMaterial], groups[BuildingSignage::kStreetMaterial],
+							itemAsset.signage, site, placedModelPosition(item, cx, gy, cz, b.angle), b.angle);
+					}
 					modelInstances.push_back({
 						b.type,
 						item.variant,
@@ -2312,7 +2330,7 @@ void WorldRenderer::drawCachedBuildings(Key key)
 					: !RenderDistance::contains(m_buildingEye,batch.mesh.boundingBox(),m_renderDistance))) { continue; }
 			const int material=batch.materialKey%1000;
 			const bool distant=m_distantDetailChunks.contains(key);
-			if (distant && (material==123 || material==112 || material==114 || material==116 || material==118)) { continue; }
+			if (distant && (material==BuildingSignage::kStreetMaterial || material==123 || material==112 || material==114 || material==116 || material==118)) { continue; }
 			if (material == 138)
 			{
 				static const PixelShader shader=[]
@@ -2354,7 +2372,12 @@ void WorldRenderer::drawCachedBuildings(Key key)
 				batch.mesh.draw(batch.color);
 				continue;
 			}
-			if (material == 100)
+			if (material == BuildingSignage::kMaterial || material == BuildingSignage::kStreetMaterial)
+			{
+				static const Texture signs{ U"assets/buildings/commercial/sign_atlas.png", TextureDesc::MippedSRGB };
+				batch.mesh.draw(signs, ColorF{ 1 });
+			}
+			else if (material == 100)
 			{
 				batch.mesh.draw(TextureAsset(Asset::Concrete), batch.color);
 			}

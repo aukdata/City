@@ -6,3 +6,5 @@ front_wall_z_m = -5.0000
 own_entrance = true
 # Blank signboard: centre x, y, z, width, height. The game writes a shop name on it.
 sign_m = [0.4022, 3.8786, -5.4609, 3.7492, 1.0332]
+# Projecting sign: x, bottom, top, facade z (chore/measure_sign_mounts.py)
+sleeve_m = [2.15, 4.65, 12.05, -4.44]

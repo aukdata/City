@@ -1482,6 +1482,9 @@
     <ClInclude Include="src\render\FrontageGeometry.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\render\BuildingSignage.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\scene\GuideSignEditor.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>

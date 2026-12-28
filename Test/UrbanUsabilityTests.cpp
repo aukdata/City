@@ -3,6 +3,7 @@
 #include "TestRunner.hpp"
 #include "src/ui/Camera.hpp"
 #include "src/scene/RoadSelection.hpp"
+#include "src/render/BuildingSignage.hpp"
 #include "src/render/FrontageGeometry.hpp"
 #include "src/render/ParcelAccessGeometry.hpp"
 #include "src/render/TerrainMaterials.hpp"
@@ -311,16 +312,113 @@ void registerUrbanUsabilityTests(TestRunner& runner)
 			{
 				context.expect(part.material!=134 && part.material!=135,U"A model with its own shopfront gets no second fascia or door");
 			}
-			for (const auto& part : FrontageGeometry::signboard({.5f,3.8f,-5},9.7f,1.0f,seed))
-			{
-				for (const auto& vertex : part.mesh.vertices)
-				{
-					context.expect(Abs(vertex.pos.x-.5f)<=4.86f && Abs(vertex.pos.y-3.8f)<=.51f && vertex.pos.z<-5,U"The shop name stays on the model's blank board");
-				}
-			}
 		}
 		const auto metadata=TOMLReader{U"../../App/assets/buildings/residential/residential_001.toml"};
 		context.expectNear(metadata[U"front_wall_z_m"].get<double>(),-3.40,.02,U"A projecting roof does not move the entry away from the ground-floor wall");
+	});
+	runner.add(U"StreetDetail.BuildingSigns",[](TestContext& context)
+	{
+		// 看板の寸法が屋外広告物の基準に収まり、種類が偏らないことを、模型の取り付け位置をまねて確かめる。
+		BuildingSignage::Mount mount;
+		mount.sign=std::array<float,5>{.5f,3.88f,-5.0f,9.78f,1.03f};
+		mount.sleeve=std::array<float,4>{5.35f,4.65f,15.0f,-4.8f};
+		mount.roof=std::array<float,3>{16.0f,-4.1f,9.6f};
+		HashSet<uint32> shops;
+		int sleeves=0,billboards=0,flags=0;
+		constexpr int kSamples=400;
+		for (int index=0;index<kSamples;++index)
+		{
+			BuildingSignage::Site site;
+			site.type=index%2 ? BuildingType::Shop : BuildingType::Office;
+			site.width=12;site.front=-4.6f;site.hash=buildingLayoutHash(index*7,index*13);
+			shops.insert(BuildingSignage::groundShop(site));
+			MeshData fixed,street;
+			BuildingSignage::append(fixed,street,mount,site,Float3{0,0,0},0);
+			float lowest=100,nearest=0,highest=0;
+			bool finite=true,facing=true;
+			for (const auto* mesh : {&fixed,&street})
+			{
+				for (const auto& vertex : mesh->vertices)
+				{
+					finite=finite && std::isfinite(vertex.pos.x) && std::isfinite(vertex.pos.y) && std::isfinite(vertex.pos.z)
+						&& InRange(vertex.tex.x,0.0f,1.0f) && InRange(vertex.tex.y,0.0f,1.0f);
+				}
+				for (const auto triangle : mesh->indices)
+				{
+					const auto& a=mesh->vertices[triangle.i0];const auto& b=mesh->vertices[triangle.i1];const auto& c=mesh->vertices[triangle.i2];
+					facing=facing && (b.pos-a.pos).cross(c.pos-a.pos).dot(a.normal)>0;
+				}
+			}
+			for (const auto& vertex : fixed.vertices)
+			{
+				if (vertex.pos.z<-5.2f) { lowest=Min(lowest,vertex.pos.y);nearest=Min(nearest,vertex.pos.z); }
+				highest=Max(highest,vertex.pos.y);
+			}
+			context.expect(finite && facing,U"Every sign face is finite, samples the atlas and faces outwards");
+			if (nearest<0)
+			{
+				++sleeves;
+				context.expect(lowest>=BuildingSignage::kMinClearance,U"A projecting sign clears the pavement by three metres");
+				context.expect(nearest>=-4.8f-BuildingSignage::kMaxProjection,U"A projecting sign reaches out no further than 1.2 m");
+			}
+			if (highest>16.5f) { ++billboards;context.expect(highest-16<=16*2.0/3.0,U"A rooftop billboard stays within two thirds of the building height"); }
+			flags+=!street.vertices.isEmpty();
+		}
+		context.expect(shops.size()>=30,U"A district shows many different shops");
+		context.expect(sleeves>kSamples*.5 && sleeves<kSamples*.9,U"Most but not all downtown buildings carry a projecting sign");
+		context.expect(billboards>kSamples*.05 && billboards<kSamples*.3,U"Rooftop billboards stay a minority");
+		context.expect(flags>0,U"Some shops put out flags or stands");
+		TextWriter{U"TestResults/building_signs.txt"}.write(U"samples={} shops={} sleeves={} billboards={} street={}"_fmt(kSamples,shops.size(),sleeves,billboards,flags));
+	});
+	runner.add(U"StreetDetail.BuildingSignsVisualReview",[](TestContext& context)
+	{
+		// 実際の模型に看板を付けて並べ、読めるか・浮いていないかを見る。
+		struct Subject { StringView stem; BuildingType type; bool roadside; };
+		const Array<Subject> subjects={{U"shop_002",BuildingType::Shop,false},{U"office_005",BuildingType::Office,false},{U"shop_010",BuildingType::Shop,false},
+			{U"shop_006",BuildingType::Shop,false},{U"office_001",BuildingType::Office,false},{U"shop_016",BuildingType::Shop,false},{U"shop_001",BuildingType::Shop,true}};
+		const Texture atlas{U"../../App/assets/buildings/commercial/sign_atlas.png",TextureDesc::MippedSRGB};
+		context.expect(atlas.size()==Size{4096,3072},U"The sign atlas matches the layout in BuildingSignage.hpp");
+		const Size size{1600,900};
+		const RenderTexture target{size,TextureFormat::R8G8B8A8_Unorm_SRGB,HasDepth::Yes};
+		for (int view=0;view<3;++view)
+		{
+			const BasicCamera3D camera{size,view==2 ? 30_deg : 42_deg,view==0 ? Vec3{-34,13,-42} : view==1 ? Vec3{30,3,-20} : Vec3{44,2.2,-14},view==0 ? Vec3{2,7,0} : view==1 ? Vec3{4,7,-3} : Vec3{0,7,-5}};
+			{
+				const ScopedRenderTarget3D rt{target.clear(ColorF{.55,.68,.82})};
+				const ScopedRenderStates3D states{DepthStencilState::DepthTestWrite,RasterizerState::SolidCullNone};
+				Graphics3D::SetCameraTransform(camera);Graphics3D::SetSunDirection(Vec3{-.4,.8,-.6}.normalized());Graphics3D::SetSunColor(ColorF{.9});Graphics3D::SetGlobalAmbientColor(ColorF{.45});
+				Plane{Vec3{0,0,0},200}.draw(ColorF{.3});
+				double x=-34;
+				for (int index=0;index<static_cast<int>(subjects.size());++index)
+				{
+					const auto& subject=subjects[index];
+					const FilePath base=U"../../App/assets/buildings/commercial/"+subject.stem;
+					const Model model{base+U".obj"};
+					const TOMLReader toml{base+U".toml"};
+					const auto& bounds=model.boundingBox();
+					const auto mount=BuildingSignage::Mount::read(toml);
+					x+=bounds.size.x*.5;
+					{ const Transformer3D place{Mat4x4::RotateY(Math::Pi).translated(x,0,0)};model.draw(); }
+					// 袖看板と屋上広告の両方が出る位置の値を選び、1枚の絵で確かめる。
+					BuildingSignage::Site site;site.type=subject.type;site.width=static_cast<float>(bounds.size.x);site.front=toml[U"front_wall_z_m"].get<float>();site.roadside=subject.roadside;
+					for (uint32 seed=index*101;seed<index*101+400;++seed)
+					{
+						site.hash=buildingLayoutHash(seed,index);
+						if (subject.roadside ? BuildingSignage::chance(site.hash,16,60)
+							: BuildingSignage::chance(site.hash,14,34) && (index%3!=1 || BuildingSignage::chance(site.hash,15,16))) { break; }
+					}
+					MeshData fixed,street;
+					BuildingSignage::append(fixed,street,mount,site,Float3{static_cast<float>(x),0,0},0);
+					Mesh{fixed}.draw(atlas);
+					if (!street.vertices.isEmpty()) { Mesh{street}.draw(atlas); }
+					x+=bounds.size.x*.5+(subject.roadside || index==5 ? 5 : .6);
+				}
+			}
+			Graphics3D::Flush();Image capture;target.readAsImage(capture);capture.save(U"Screenshot/building_signs_{}.png"_fmt(view));
+			int vivid=0;
+			for (const auto& pixel : capture) { vivid+=Max({pixel.r,pixel.g,pixel.b})-Min({pixel.r,pixel.g,pixel.b})>110; }
+			context.expect(vivid>3000,U"The signs bring saturated colours into the street view");
+		}
 	});
 	runner.add(U"StreetDetail.MaterialGpuReadback",[](TestContext& context)
 	{

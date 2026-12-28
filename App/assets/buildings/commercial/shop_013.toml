@@ -4,3 +4,7 @@ scale = 1.0
 front_wall_z_m = -4.7000
 # The mesh already has its own entrance, so no generic door is placed in front of it.
 own_entrance = true
+# Projecting sign: x, bottom, top, facade z (chore/measure_sign_mounts.py)
+sleeve_m = [-2.35, 3.20, 12.10, -4.88]
+# Flat roof for a billboard: y, z, usable width (chore/measure_sign_mounts.py)
+roof_sign_m = [12.78, -3.40, 4.64]
