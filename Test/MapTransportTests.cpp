@@ -490,7 +490,7 @@ void registerMapTransportTests(TestRunner& runner)
 			for (auto& worker : workers) { worker.join(); }
 			for (int index = 0; index < static_cast<int>(buffer.size()); ++index) { world.installChunkDirect({ index % WORLD_CHUNKS, index / WORLD_CHUNKS }, std::move(buffer[index])); }
 			auto towns = MapGenerator::placeAllSettlements(seed, world);
-			for (size_t i = 0; i < towns.size(); ++i) { towns[i].name = U"町{}"_fmt(i); }
+			for (size_t i = 0; i < towns.size(); ++i) { towns[i].name = U"町{}"_fmt(i); towns[i].reading = U"Machi {}"_fmt(i); }
 			const Stopwatch timer{ StartImmediately::Yes };
 			DebugLog::initialize(U"TestResults/railway_switchback_seed_{}.log"_fmt(seed));
 			TrainNetwork network; RailwayAlignment::Audit audit; RailwayAlignment::generate(network, world, towns, nullptr, &audit);
@@ -530,7 +530,7 @@ void registerMapTransportTests(TestRunner& runner)
 			for (auto& worker : workers) { worker.join(); }
 			for (int index = 0; index < static_cast<int>(buffer.size()); ++index) { world.installChunkDirect({ index % WORLD_CHUNKS, index / WORLD_CHUNKS }, std::move(buffer[index])); }
 			auto towns = MapGenerator::placeAllSettlements(seed, world);
-			for (size_t i = 0; i < towns.size(); ++i) { towns[i].name = U"町{}"_fmt(i); }
+			for (size_t i = 0; i < towns.size(); ++i) { towns[i].name = U"町{}"_fmt(i); towns[i].reading = U"Machi {}"_fmt(i); }
 			RoadNetwork roads;
 			DebugLog::initialize(U"TestResults/expressway_seed_{}.log"_fmt(seed));
 			const auto summary = ExpresswayNetwork::generate(seed, world, roads, towns);
