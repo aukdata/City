@@ -207,6 +207,52 @@ namespace
 		Polygon{ pts }.draw(col);
 	}
 
+	/// @brief 休憩施設のマークを描く（標識令 116の2・116の3・117-B の図柄）。
+	/// @param h マークの高さ [px]。@param hole 抜き（給油機の窓など）の色。
+	void drawFacilityIcon(const String& name, const Vec2& center, double h, const ColorF& ink, const ColorF& hole)
+	{
+		// 高さ 1 の座標（中心が原点、y は下向き）で図形を置く。
+		const auto at = [&](double x, double y) { return center + Vec2{ x, y } * h; };
+		const auto box = [&](double x, double y, double w, double height) { return RectF{ at(x, y), Vec2{ w, height } * h }; };
+		if (name == U"parking")
+		{
+			box(-.28, -.5, .16, 1.0).draw(ink);
+			RoundRect{ box(-.28, -.5, .60, .60), h * .29 }.draw(ink);
+			box(-.28, -.5, .30, .60).draw(ink);
+			RoundRect{ box(-.14, -.35, .31, .30), h * .15 }.draw(hole);
+			box(-.12, -.35, .16, .30).draw(hole);
+		}
+		else if (name == U"fuel")
+		{
+			RoundRect{ box(-.20, -.5, .46, .60), h * .07 }.draw(ink);
+			box(-.20, -.1, .46, .53).draw(ink);
+			box(-.25, .40, .56, .10).draw(ink);
+			box(-.11, -.39, .28, .20).draw(hole);
+			LineString{ at(-.20, .12), at(-.31, .20), at(-.35, .32), at(-.38, .05), at(-.38, -.22), at(-.28, -.36) }.draw(LineStyle::RoundCap, h * .05, ink);
+		}
+		else if (name == U"meal")
+		{
+			for (const double x : { -.28, -.195, -.11 }) { box(x - .022, -.5, .044, .30).draw(ink); }
+			RoundRect{ box(-.302, -.28, .214, .17), h * .08 }.draw(ink);
+			RoundRect{ box(-.235, -.2, .08, .7), h * .035 }.draw(ink);
+			Polygon{ { at(.22, -.5), at(.22, .08), at(.05, .08), at(.07, -.2), at(.13, -.4) } }.draw(ink);
+			RoundRect{ box(.14, -.02, .08, .52), h * .035 }.draw(ink);
+		}
+		else if (name == U"cup")
+		{
+			Circle{ at(.42, -.14), h * .17 }.drawFrame(h * .035, h * .035, ink);
+			Polygon{ { at(-.48, -.40), at(.44, -.40), at(.38, -.05), at(.20, .22), at(-.24, .22), at(-.42, -.05) } }.draw(ink);
+			Ellipse{ at(-.02, .34), h * .62, h * .075 }.draw(ink);
+		}
+		else if (name == U"info")
+		{
+			Circle{ at(0, -.36), h * .14 }.draw(ink);
+			box(-.20, -.14, .31, .12).draw(ink);
+			box(-.09, -.14, .20, .58).draw(ink);
+			box(-.23, .38, .46, .12).draw(ink);
+		}
+	}
+
 	/// @brief 案内標識の統一レンダラ（DirectionDistance / DirectionArrow 共通）
 	/// @details 板背景を全面塗りしてから白枠と elements を重ねる。
 	///   色はすべて画面で見える色（sRGB）で持ち、描画先が線形値を受け取る場合だけ戻す。
@@ -255,8 +301,10 @@ namespace
 				font(el.text).draw(th, Arg::leftCenter = Vec2{ cx - width * el.align, cy }, fg);
 				if (g.showReading && !el.reading.isEmpty())
 				{
-					const double readingWidth = fontNum(el.reading).region(th * 0.42).w;
-					fontNum(el.reading).draw(th * 0.42, Arg::leftCenter = Vec2{ cx - readingWidth * el.align, cy + th * 0.68 }, fg);
+					const double readingHeight = th * (el.boxH > 0 ? el.boxH : 0.42);
+					const double readingY = el.boxH > 0 ? cy + th * (0.54 + el.boxH * 0.5) : cy + th * 0.68;
+					const double readingWidth = fontNum(el.reading).region(readingHeight).w;
+					fontNum(el.reading).draw(readingHeight, Arg::leftCenter = Vec2{ cx - readingWidth * el.align, readingY }, fg);
 				}
 			}
 			else if (el.kind == SignElementKind::Panel)
@@ -273,6 +321,10 @@ namespace
 					fontFor(el.text)(el.text).drawAt(th, Vec2{ cx, twoLines ? cy - th * 0.22 : cy }, fg);
 					if (twoLines) { fontNum(el.reading).drawAt(th * 0.42, Vec2{ cx, cy + th * 0.5 }, fg); }
 				}
+			}
+			else if (el.kind == SignElementKind::Icon)
+			{
+				drawFacilityIcon(el.text, Vec2{ cx, cy }, el.scale * texSize.y, fg, tone(el.fill));
 			}
 			else if (el.kind == SignElementKind::DestName)
 			{

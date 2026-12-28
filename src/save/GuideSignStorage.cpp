@@ -24,6 +24,7 @@ namespace
 			j[U"overhead"]    = true;
 			j[U"gantryLeft"]  = g.gantryLeft;
 			j[U"gantryRight"] = g.gantryRight;
+			j[U"lift"]        = g.lift;
 		}
 
 		JSON elems;
@@ -74,6 +75,7 @@ namespace
 			g.overhead    = j[U"overhead"].get<bool>();
 			g.gantryLeft  = j[U"gantryLeft"].get<float>();
 			g.gantryRight = j[U"gantryRight"].get<float>();
+			if (j.hasElement(U"lift")) { g.lift = j[U"lift"].get<float>(); }
 		}
 		for (const auto& [key, val] : j[U"elements"])
 		{

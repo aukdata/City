@@ -79,7 +79,7 @@ namespace
 	GuideMount guideMount(const GuideSignPlacement& sign, const SizeF& size, const GuideSign::PoleMetadata& meta)
 	{
 		const float half = static_cast<float>(size.y) * .5f;
-		if (sign.overhead) { return { 0, kGantryClearance + half, .35f, Mat4x4::Identity() }; }
+		if (sign.overhead) { return { 0, kGantryClearance + half + sign.lift, .35f, Mat4x4::Identity() }; }
 		const bool small = size.x < 3.0 && size.y < 2.0;
 		const float y = (small ? 1.8f : 5.0f) + half;
 		const float across = small ? .3f : 1.0f;

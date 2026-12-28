@@ -137,7 +137,7 @@ void registerMapTransportTests(TestRunner& runner)
 		}
 		return g;
 	};
-	const auto auditGeometry = [=](TestContext& context, const RoadNetwork& roads, StringView label)
+	const auto auditGeometry = [=](TestContext& context, const RoadNetwork& roads, const ExpresswayNetwork::Summary& summary, StringView label)
 	{
 		const auto g = measureExpressway(roads);
 		const double required = GenerationSettings::get().expressway_minimumRadius;
@@ -153,6 +153,15 @@ void registerMapTransportTests(TestRunner& runner)
 		for (const auto& node : roads.nodes())
 		{
 			if (node.id < 0) { continue; }
+			// JCT の枝線はランプから始まる。通り抜ける本線が無い節点は、合流・分流に数えない。
+			bool arrives = false, leaves = false;
+			for (const auto& attachment : node.attachments)
+			{
+				const auto* edge = roads.getEdge(attachment.edgeId);
+				if (!edge || edge->roadType != RoadType::Expressway || edge->speedLimit < mainlineSpeed) { continue; }
+				(edge->nodeB == node.id ? arrives : leaves) = true;
+			}
+			if (!arrives || !leaves) { continue; }
 			for (const auto& connection : node.laneConnections)
 			{
 				const auto* from = roads.getEdge(connection.fromEdgeId);
@@ -182,37 +191,41 @@ void registerMapTransportTests(TestRunner& runner)
 		}
 		context.expect(thick > 0, U"{}: the speed-change lanes are separated by a thick dashed line"_fmt(label));
 		context.expect(markedToll == 0, U"{}: the toll plaza approach has no lane lines ({} marked lanes)"_fmt(label, markedToll));
-		// 案内標識: 出口の予告（2km/1km/500m）と出口標識があり、500m 予告と出口は門型で車道の上に掲げる。
-		int overhead = 0, gantries = 0, notices = 0;
-		for (const auto& sign : roads.guideSigns())
-		{
-			const auto* edge = roads.getEdge(sign.parentEdgeId);
-			if (sign.id < 0 || !edge || edge->roadType != RoadType::Expressway) { continue; }
-			overhead += sign.overhead;
-			gantries += sign.overhead && sign.gantryLeft != sign.gantryRight;
-			bool km = false, value2 = false, value1 = false, value500 = false;
-			for (const auto& element : sign.elements) { km |= element.text == U"km"; value2 |= element.text == U"2"; value1 |= element.text == U"1"; value500 |= element.text == U"500"; }
-			notices += (km && (value2 || value1)) || value500;
-		}
-		context.expect(overhead >= 2 && gantries >= 1, U"{}: exit signs hang over the carriageway on gantries ({} overhead, {} gantries)"_fmt(label, overhead, gantries));
-		// 標識令 110・112: 行き先は上段、番号・「出口」・距離は下段。
-		int exitBoards = 0, upsideDown = 0;
+		// 案内標識（NEXCO 東日本の体系）: 出口は路側の 1 枚で 2km → 1km → 500m → 減速車線の始まり → 分岐点。
+		// 本線（直進）の方面を並べる門型は JCT だけ。PA/SA は 3km → 1km → 入口 → 分岐点の「P」。
+		int overheadExits = 0, notices = 0, exitBoards = 0, upsideDown = 0, noses = 0, restNotices = 0, restEntrances = 0, restNoses = 0, junctionBoards = 0, junctionGantries = 0;
 		for (const auto& sign : roads.guideSigns())
 		{
 			const auto* edge = sign.id < 0 ? nullptr : roads.getEdge(sign.parentEdgeId);
-			if (!edge || edge->roadType != RoadType::Expressway || !sign.overhead) { continue; }
+			if (!edge || edge->roadType != RoadType::Expressway) { continue; }
+			bool km = false, metre = false, two = false, icon = false, arrow = false, junction = false, parking = false;
 			double exitRow = -1, placeRow = 2;
 			for (const auto& element : sign.elements)
 			{
+				km |= element.text == U"km"; metre |= element.text == U"m"; two |= element.text == U"2";
+				parking |= element.kind == SignElementKind::Icon && element.text == U"parking";
+				icon |= element.kind == SignElementKind::Icon && element.text != U"parking";
+				arrow |= element.kind == SignElementKind::Arrow; junction |= element.text.ends_with(U"JCT");
 				if (element.kind != SignElementKind::Text || element.reading.isEmpty()) { continue; }
 				if (element.text == U"出口") { exitRow = element.posY; }
 				else { placeRow = Min<double>(placeRow, element.posY); }
 			}
+			restNotices += icon && !parking && km; restEntrances += icon && parking && arrow; restNoses += parking && !icon && arrow;
+			junctionBoards += junction; junctionGantries += junction && sign.overhead;
+			notices += exitRow < 0 && !icon && !junction && km && two;
 			if (exitRow < 0) { continue; }
-			++exitBoards;
-			upsideDown += placeRow > exitRow;
+			overheadExits += sign.overhead;
+			// 113 は「出口」が上、110・112 は行き先が上。
+			if (exitRow < .5) { noses += arrow; continue; }
+			++exitBoards; upsideDown += placeRow > exitRow;
 		}
-		context.expect(exitBoards >= 1 && upsideDown == 0, U"{}: destinations stand above the exit row ({} of {} inverted)"_fmt(label, upsideDown, exitBoards));
+		context.expect(overheadExits == 0, U"{}: ordinary exits have their own roadside board, without a straight-ahead board beside it ({} on gantries)"_fmt(label, overheadExits));
+		context.expect(exitBoards >= 3 && upsideDown == 0, U"{}: destinations stand above the exit row ({} of {} inverted)"_fmt(label, upsideDown, exitBoards));
+		context.expect(notices >= 1 && noses == summary.interchanges * 2, U"{}: 2 km notices and one board at every exit nose ({} notices, {} noses, {} interchanges)"_fmt(label, notices, noses, summary.interchanges));
+		context.expect(summary.services == 0 || restNoses > 0, U"{}: rest areas have P boards ({} noses, {} entrances)"_fmt(label, restNoses, restEntrances));
+		context.expect(summary.services == 0 || (restNotices > 0 && restEntrances > 0), U"{}: rest areas are announced with facility marks ({} notices, {} entrances)"_fmt(label, restNotices, restEntrances));
+		context.expect(summary.junctions == 0 || (junctionBoards >= 3 && junctionGantries >= 2), U"{}: junctions are announced on gantries ({} boards, {} overhead)"_fmt(label, junctionBoards, junctionGantries));
+		DebugLog::print(U"[ExpresswaySigns] {} notices={} exits={} noses={} rest={}/{}/{} junction={}/{}"_fmt(label, notices, exitBoards, noses, restNotices, restEntrances, restNoses, junctionBoards, junctionGantries));
 		// 一方通行の継ぎ目や本線どうしの合流に、進入禁止などの規制標識を並べない。
 		int needless = 0;
 		for (const auto& stored : roads.edges())
@@ -231,7 +244,6 @@ void registerMapTransportTests(TestRunner& runner)
 			}
 		}
 		context.expect(needless == 0, U"{}: no regulatory signs along the one-way carriageways ({})"_fmt(label, needless));
-		context.expect(notices >= 3, U"{}: exits are announced at 2km, 1km and 500m ({} notices)"_fmt(label, notices));
 		// 料金所: 地上（盛土・切土）に置き、屋根の幕板に ETC 専用・ETC/一般・一般の車線表示板を掲げる。
 		int gates = 0, elevatedGates = 0, laneBoards = 0;
 		for (const auto& object : roads.objects())
@@ -268,6 +280,38 @@ void registerMapTransportTests(TestRunner& runner)
 		context.expect(rampLength > 0 && elevatedRamp < rampLength * .25, U"{}: only the overpass of the ramps is a bridge ({:.0f} of {:.0f}m elevated)"_fmt(label, elevatedRamp, rampLength));
 		return g;
 	};
+	/// 見比べ用に、違う板面を 1 枚ずつ並べた画像を残す。
+	const auto saveSignSheet = [](const RoadNetwork& roads, StringView label)
+	{
+		const Font japanese{ FontMethod::MSDF, 48, Typeface::CJK_Regular_JP, FontStyle::Bold }, latin{ FontMethod::MSDF, 48, Typeface::Bold };
+		HashSet<String> drawn; Array<GuideSignPlacement> boards;
+		for (const auto& sign : roads.guideSigns())
+		{
+			const auto* edge = sign.id < 0 ? nullptr : roads.getEdge(sign.parentEdgeId);
+			if (!edge || edge->roadType != RoadType::Expressway) { continue; }
+			String key; bool junction = false;
+			for (const auto& element : sign.elements) { key += element.text + U"/"; junction |= element.reading.includes(U"EXPWY") || element.text.ends_with(U"JCT"); }
+			if (drawn.insert(key + Format(sign.elements.size())).second && (key.includes(U"km/") || key.includes(U"m/") || key.includes(U"出口") || key.includes(U"parking") || key.includes(U"JCT") || key.includes(U"EXPWY") || sign.overhead)) { if (junction) { boards.push_front(sign); } else { boards << sign; } }
+		}
+		const Size sheet{ 1600, 1500 };
+		const RenderTexture target{ sheet };
+		{
+			const ScopedRenderTarget2D scope{ target.clear(ColorF{ .8 }) };
+			Vec2 cursor{ 10, 10 }; double row = 0;
+			for (const auto& sign : boards)
+			{
+				constexpr double kScale = .25;
+				const Size size = GuideSign::guideSignTexSize(sign.widthOverride, sign.heightOverride);
+				if (cursor.y > sheet.y) { break; }
+				if (cursor.x + size.x * kScale > sheet.x) { cursor = { 10, cursor.y + row + 8 }; row = 0; }
+				const Transformer2D transform{ Mat3x2::Scale(kScale).translated(cursor) };
+				GuideSign::renderContents(sign, size, japanese, latin);
+				cursor.x += size.x * kScale + 8; row = Max(row, size.y * kScale);
+			}
+		}
+		Graphics2D::Flush();
+		Image image; target.readAsImage(image); image.save(U"Screenshot/expressway_signs_{}.png"_fmt(label));
+	};
 	runner.add(U"Expressway.CrossesMapWithInterchange", [=](TestContext& context)
 	{
 		World world; flatWorld(world, [](Vec2) { return 20.0f; });
@@ -276,7 +320,20 @@ void registerMapTransportTests(TestRunner& runner)
 			town({ 42000, 34000 }, MapGenerator::SettlementKind::RegionalCity, U"東市") };
 		const auto summary = ExpresswayNetwork::generate(42, world, roads, towns);
 		auditExpressway(context, roads, summary, U"two cities");
-		auditGeometry(context, roads, U"two cities");
+		auditGeometry(context, roads, summary, U"two cities");
+	});
+	runner.add(U"Expressway.JunctionSigns", [=](TestContext& context)
+	{
+		// 平らな土地に離れた 3 都市。枝線が必ず通り、JCT の標識一式を確かめられる。
+		World world; flatWorld(world, [](Vec2) { return 20.0f; });
+		RoadNetwork roads;
+		Array<MapGenerator::Settlement> towns{ town({ 14000, 24000 }, MapGenerator::SettlementKind::RegionalCity, U"西市"),
+			town({ 50000, 26000 }, MapGenerator::SettlementKind::RegionalCity, U"東市"), town({ 34000, 50000 }, MapGenerator::SettlementKind::RegionalCity, U"南市") };
+		towns[0].reading = U"Nishi"; towns[1].reading = U"Higashi"; towns[2].reading = U"Minami";
+		const auto summary = ExpresswayNetwork::generate(42, world, roads, towns);
+		context.expect(summary.junctions == 1, U"the third city is reached by a branch line ({} junctions)"_fmt(summary.junctions));
+		auditGeometry(context, roads, summary, U"three cities");
+		saveSignSheet(roads, U"junction");
 	});
 	runner.add(U"Expressway.TrafficKeepsMainlineSpeed", [=](TestContext& context)
 	{
@@ -536,7 +593,8 @@ void registerMapTransportTests(TestRunner& runner)
 			const auto summary = ExpresswayNetwork::generate(seed, world, roads, towns);
 			DebugLog::shutdown();
 			const size_t ends = auditExpressway(context, roads, summary, U"seed {}"_fmt(seed));
-			const auto geometry = auditGeometry(context, roads, U"seed {}"_fmt(seed));
+			const auto geometry = auditGeometry(context, roads, summary, U"seed {}"_fmt(seed));
+			saveSignSheet(roads, Format(seed));
 			report << U"seed={} towns={} lines={} lengthKm={:.1f} interchanges={} junctions={} borderEnds={} mainlineRadius={:.0f} kinkDegrees={:.2f} rampRadius={:.0f}/{:.0f} seconds={:.1f}"_fmt(
 				seed, towns.size(), summary.lines, summary.lengthKm, summary.interchanges, summary.junctions, ends, geometry.mainlineRadius, geometry.kinkDegrees, geometry.rampRadius, geometry.rampRequired, timer.sF());
 		}

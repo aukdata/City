@@ -205,7 +205,7 @@ namespace
 	}
 
 	/// @brief 粗い回廊を等間隔の標本へ直し、最小半径を満たすまで内側の点だけ均す。
-	Optional<Line> shapeLine(Array<Vec2> coarse, size_t fixedPrefix)
+	Optional<Line> shapeLine(Array<Vec2> coarse)
 	{
 		const auto& c = settings();
 		Array<Vec2> unique;
@@ -215,7 +215,7 @@ namespace
 		for (int pass = 0; pass < c.expressway_smoothingPasses; ++pass)
 		{
 			auto next = coarse;
-			for (size_t i = Max<size_t>(1, fixedPrefix); i + 1 < coarse.size(); ++i) { next[i] = coarse[i] * .5 + (coarse[i - 1] + coarse[i + 1]) * .25; }
+			for (size_t i = 1; i + 1 < coarse.size(); ++i) { next[i] = coarse[i] * .5 + (coarse[i - 1] + coarse[i + 1]) * .25; }
 			coarse = std::move(next);
 		}
 		const auto resample = [&](const Array<Vec2>& source)
@@ -235,9 +235,6 @@ namespace
 		Line line;
 		line.points = resample(coarse);
 		if (line.points.size() < 3) { return none; }
-		// 標本化後の固定区間（JCT の分岐直線）を保つため、先頭の拘束長を距離で持つ。
-		double fixedLength = 0;
-		for (size_t i = 1; i < Min(fixedPrefix, coarse.size()); ++i) { fixedLength += coarse[i].distanceFrom(coarse[i - 1]); }
 		// 3 点の外接円で半径を見積もり、最小曲線半径を割る点の前後だけを繰り返し均す。
 		// 全体を均すと緩い曲線まで中へ寄るため、急な箇所の周囲（半径の半分の幅）に限る。
 		{
@@ -291,14 +288,11 @@ namespace
 					double worst = Math::Inf; Vec2 at; size_t worstIndex = 0;
 					for (size_t i = 3; i + 3 < count; ++i) { const double r = circumradius(line.points[i - 3], line.points[i], line.points[i + 3]); if (r < worst) { worst = r; at = line.points[i]; worstIndex = i; } }
 					DBG_LOG(U"[ExpresswayCurve] unresolved passes={} radius={:.0f} at={} index={}/{}"_fmt(pass + 1, worst, at, worstIndex, count));
-					// 分岐の固定直線に続く支線は、最小曲線半径を守れなければ作らない（JCT は任意）。本線は必ず通す。
-					if (fixedPrefix > 1) { return none; }
 				}
-				auto softened = line.points; double along = 0;
+				auto softened = line.points;
 				for (size_t i = 1; i + 1 < count; ++i)
 				{
-					along += line.points[i].distanceFrom(line.points[i - 1]);
-					if (!marked[i] || along <= fixedLength + 1) { continue; }
+					if (!marked[i]) { continue; }
 					// 離れた点どうしの中点へ寄せると、曲がりが速く広い範囲へ分散する。
 					const size_t k = Min<size_t>({ 1 + static_cast<size_t>(pass) / 40, i, count - 1 - i });
 					softened[i] = line.points[i].lerp((line.points[i - k] + line.points[i + k]) * .5, .5);
@@ -317,11 +311,9 @@ namespace
 			bool tight = false;
 			for (const auto& curve : curves) { tight |= curve.minimumHorizontalRadius() < c.expressway_minimumRadius * 1.02; }
 			if (!tight) { break; }
-			auto softened = line.points; double along = 0;
+			auto softened = line.points;
 			for (size_t i = 1; i + 1 < line.points.size(); ++i)
 			{
-				along += line.points[i].distanceFrom(line.points[i - 1]);
-				if (along <= fixedLength + 1) { continue; }
 				softened[i] = line.points[i].lerp((line.points[i - 1] + line.points[i + 1]) * .5, .45);
 			}
 			line.points = std::move(softened);
@@ -811,7 +803,7 @@ namespace
 			const auto [at, offset] = locate(road, start + metres);
 			Array<std::pair<String, double>> rows{ { U"{}m"_fmt(metres), .46 } };
 			if (metres == 0) { rows << std::pair<String, double>{ U"確認基点", .2 }; }
-			count += addTextPlate(roads, at, offset, rows, green, 1.5, 1.2) >= 0;
+			count += addTextPlate(roads, at, offset, rows, green, metres >= 100 ? 1.9 : 1.5, 1.2) >= 0;
 		}
 		return count;
 	}
@@ -823,7 +815,7 @@ namespace
 		const auto [edge, local] = locate(road, arc);
 		const uint64 hash = seed ^ (static_cast<uint64>(arc) * 0x9e3779b97f4a7c15ULL);
 		const int kind = static_cast<int>(hash % 4);
-		const String head = nextName.isEmpty() ? U"{}出口"_fmt(name) : U"{}－{}"_fmt(name, nextName);
+		const String head = nextName.isEmpty() ? (name.ends_with(U"IC") ? U"{}出口"_fmt(name) : name) : U"{}－{}"_fmt(name, nextName);
 		const String body = kind == 0 ? U"渋滞 {}km {}分"_fmt(2 + hash % 5, 8 + hash % 13)
 			: kind == 1 ? U"事故 車線規制" : kind == 2 ? U"工事 車線規制" : U"雨 速度落とせ";
 		const ColorF black{ .06, .06, .06, 1.0 };
@@ -832,9 +824,13 @@ namespace
 
 	// ===== 高速道路の案内標識（NEXCO の様式） =====
 	// 地は緑、文字・矢印・縁は白。出口番号と路線名は白地に緑文字の枠、路線番号（E○○）は緑地に白縁・白文字。
-	// 標識令の様式に合わせ、出口の予告は 2km（109: 番号・IC 名・距離）→ 1km・500m（110: 上段に行き先、
-	// 下段に白地の番号と「出口 EXIT」・距離。500m は門型で本線の方面を並べる）→ 出口（112: 下段に左上への矢印）
-	// → 分岐点（113: 矢印と「出口 EXIT」、下に番号と IC 名）の順に置く。寸法は漢字 60cm・ローマ字はその約 4 割。
+	// 並べ方は NEXCO 東日本「高速道路の案内標識と表示内容」（https://www.mlit.go.jp/road/ir/ir-council/numbering/pdf02/4.pdf）に合わせる。
+	//   IC    : 2km（109: 番号・IC 名・距離）→ 1km・500m（110: 上段に行き先、下段に白地の番号と「出口 EXIT」・距離）
+	//           → 減速車線の始まり（112: 下段に左上への矢印）→ 分岐点（113: 矢印と「出口 EXIT」、下に番号と IC 名）。
+	//           どれも路側の 1 枚だけで、本線（直進）の方面は出さない。
+	//   PA/SA : 3km（施設のマーク・名称・距離と、その次の休憩施設）→ 1km（116の2）→ 入口（116の3: 矢印）→ 分岐点（117-B: P と矢印）。
+	//   JCT   : 2km（番号・名称・距離）→ 1km・500m・減速車線の始まり・分岐部。2km 以外は門型で、分岐先（左上の矢印）と本線（上の矢印）を並べる。
+	// 寸法は漢字 60cm・ローマ字はその半分。
 
 	constexpr ColorF kSignWhite{ 1, 1, 1, 1 };
 	constexpr ColorF kSignGreen = kExpresswayGreen;  ///< 板面の緑
@@ -859,16 +855,18 @@ namespace
 			return width;
 		}
 
-		/// @param align 0: x が左端、0.5: 中央、1: 右端。reading は字高の 4 割で下に添える。
+		/// @param align 0: x が左端、0.5: 中央、1: 右端。reading は字高の半分で下に添える。
 		void text(double x, double y, double h, const String& text, const String& reading = U"", float align = 0)
 		{
 			SignElement element;
 			element.kind = SignElementKind::Text; element.text = text; element.reading = reading;
 			element.posY = static_cast<float>(y / m_height);
 			element.scale = static_cast<float>(h / (GuideSignLayout::DirectionArrow::UpTextH * m_height));
-			element.align = align;
+			element.align = align; element.boxH = static_cast<float>(kReadingRatio);
 			m_items << Item{ element, x, 0 };
 		}
+
+		static constexpr double kReadingRatio = .5; ///< ローマ字の字高（漢字に対する比。標識令の 1/2）
 
 		/// @brief 角丸の枠。fill の alpha が 0 なら塗らない。
 		void panel(double cx, double cy, double w, double h, const String& text, const String& reading, double textHeight, const ColorF& fill, const ColorF& ink)
@@ -884,9 +882,8 @@ namespace
 		void rule(double x0, double x1, double y) { panel((x0 + x1) * .5, y, x1 - x0, .07, U"", U"", 0, kSignWhite, kSignWhite); }
 
 		/// @brief 出口番号の枠（白地に緑文字）。幅を返す。
-		double number(double x, double cy, int value)
+		double number(double x, double cy, const String& text)
 		{
-			const String text = Format(value);
 			const double w = Max(.85, textWidth(text, .5) + .35);
 			panel(x + w * .5, cy, w, .72, text, U"", .5, kSignWhite, kSignGreen);
 			return w;
@@ -916,13 +913,32 @@ namespace
 		}
 
 		/// @param angle 0 = 上、正で時計回り [度]。x, y は矢の根元。
-		void arrow(double x, double y, double length, double angle, double width = 1.7)
+		void arrow(double x, double y, double length, double angle, double width = 1.7, const ColorF& ink = kSignWhite)
 		{
 			SignElement element;
-			element.kind = SignElementKind::Arrow;
+			element.kind = SignElementKind::Arrow; element.ink = ink;
 			element.posY = static_cast<float>(y / m_height);
 			element.arrowLength = static_cast<float>(length * GuideSign::kTexturePxPerM);
 			element.arrowAngle = static_cast<float>(angle); element.scale = static_cast<float>(width);
+			m_items << Item{ element, x, 0 };
+		}
+
+		/// @brief 休憩施設のマーク（SignElementKind::Icon の名前）。x は中心、h は高さ。
+		void icon(double x, double cy, double h, const String& name)
+		{
+			SignElement element;
+			element.kind = SignElementKind::Icon; element.text = name;
+			element.posY = static_cast<float>(cy / m_height); element.scale = static_cast<float>(h / m_height);
+			element.fill = kSignGreen;
+			m_items << Item{ element, x, 0 };
+		}
+
+		/// @brief 接続する国道の番号（おにぎり型）。x は中心。
+		void nationalRoute(double x, double cy, double h, int number)
+		{
+			SignElement element;
+			element.kind = SignElementKind::RouteNumber; element.value = static_cast<float>(number);
+			element.posY = static_cast<float>(cy / m_height); element.scale = static_cast<float>(h / m_height);
 			m_items << Item{ element, x, 0 };
 		}
 
@@ -932,7 +948,7 @@ namespace
 			double cursor = x;
 			for (const auto& place : places)
 			{
-				const double w = Max(textWidth(place.name, h), textWidth(place.reading, h * .42));
+				const double w = Max(textWidth(place.name, h), textWidth(place.reading, h * kReadingRatio));
 				text(cursor + w * .5, cy - h * .25, h, place.name, place.reading, .5f);
 				cursor += w + h * .8;
 			}
@@ -965,152 +981,210 @@ namespace
 
 	constexpr double kSignMargin = .35;
 
-	/// @brief 2km 予告（109 出口の予告）: [番号] IC 名 ・・・ 2km。
-	SignFace exitNotice(int number, const SignPlace& exit, double metres)
+	/// @brief 標識に書く施設名。IC・PA・SA は種別を書かず、JCT は「JCT」を残して読みからは外す。
+	SignPlace signPlace(const String& name, const String& reading)
 	{
-		BoardBuilder board{ 1.9 };
-		double x = kSignMargin;
-		if (number > 0) { x += board.number(x, .78, number) + .3; }
-		const double nameWidth = Max(BoardBuilder::textWidth(exit.name, .62), BoardBuilder::textWidth(exit.reading, .26));
-		board.text(x, .7, .62, exit.name, exit.reading);
-		const double distanceWidth = BoardBuilder::textWidth(U"2km", .6) + .2;
-		const double width = x + nameWidth + .8 + distanceWidth + kSignMargin;
-		board.distance(width - kSignMargin, .78, metres);
+		SignPlace place{ name, PlaceNameFormat::capitalizeReading(reading) };
+		for (const StringView suffix : { U"IC", U"PA", U"SA" }) { if (place.name.ends_with(suffix)) { place.name.resize(place.name.size() - suffix.size()); } }
+		if (const size_t space = place.reading.lastIndexOf(U' '); space != String::npos) { place.reading.resize(space); }
+		return place;
+	}
+
+	double placeWidth(const SignPlace& place, double height) { return Max(BoardBuilder::textWidth(place.name, height), BoardBuilder::textWidth(place.reading, height * BoardBuilder::kReadingRatio)); }
+
+	/// @brief 2km 予告（109 出口の予告）と JCT の名称板: [番号] 名称 ・・・ 距離。
+	/// @param metres 0 なら距離を出さない。@param scale 板全体の倍率（門型の上に載せる名称板は小さい）。
+	SignFace exitNotice(const String& number, const SignPlace& exit, double metres, double scale = 1)
+	{
+		BoardBuilder board{ 1.5 * scale };
+		double x = kSignMargin * scale;
+		if (!number.isEmpty()) { x += board.number(x, .75 * scale, number) + .3 * scale; }
+		const double nameWidth = placeWidth(exit, .62 * scale);
+		board.text(x, .58 * scale, .62 * scale, exit.name, exit.reading);
+		double width = x + nameWidth + kSignMargin * scale;
+		if (metres > 0)
+		{
+			width += .8 * scale + BoardBuilder::textWidth(U"500m", .6) + .1;
+			board.distance(width - kSignMargin * scale, .66 * scale, metres);
+		}
 		return { width, board.height(), board.finish(width) };
 	}
 
 	/// @brief 出口番号の欄: 盤面の左下に接する白地に緑の番号。
-	void numberField(BoardBuilder& board, double top, double width, int number, double textHeight)
+	void numberField(BoardBuilder& board, double top, double width, const String& number, double textHeight)
 	{
 		const double bottom = board.height() - .14;
-		board.panel(.14 + width * .5, (top + bottom) * .5, width, bottom - top, Format(number), U"", textHeight, kSignWhite, kSignGreen);
+		board.panel(.14 + width * .5, (top + bottom) * .5, width, bottom - top, number, U"", textHeight, kSignWhite, kSignGreen);
 	}
 
-	/// @brief 分岐点（分流の鼻）の標識。IC は 113-A（上段に矢印と「出口 EXIT」、下段に番号と IC 名）、PA/SA は施設名と矢印。
-	SignFace noseExit(int number, const SignPlace& exit)
+	/// @brief IC の分岐点（分流の鼻）の標識（113-A）: 上段に矢印と「出口 EXIT」、下段に番号と IC 名。
+	SignFace noseExit(const String& number, const SignPlace& exit)
 	{
-		const double nameHeight = number > 0 ? .36 : .6;
-		const double nameWidth = Max(BoardBuilder::textWidth(exit.name, nameHeight), BoardBuilder::textWidth(exit.reading, nameHeight * .42));
-		if (number <= 0)
-		{
-			BoardBuilder board{ 1.6 };
-			board.arrow(kSignMargin + 1.0, 1.2, 1.15, -45);
-			board.text(kSignMargin + 1.5, .65, .6, exit.name, exit.reading);
-			const double width = kSignMargin * 2 + 1.5 + nameWidth;
-			return { width, board.height(), board.finish(width) };
-		}
+		constexpr double nameHeight = .42, kNumberWidth = 1.0, kLabelWidth = 1.3;
 		BoardBuilder board{ 2.3 };
-		constexpr double kNumberWidth = .95, kLabelWidth = 1.3;
+		const double nameWidth = placeWidth(exit, nameHeight);
 		const double width = Max(kSignMargin * 2 + 1.4 + kLabelWidth, .14 + kNumberWidth + .2 + nameWidth + kSignMargin);
 		board.arrow(kSignMargin + 1.0, 1.25, 1.2, -45);
 		board.text(width - kSignMargin - kLabelWidth * .5, .62, .65, U"出口", U"EXIT", .5f);
 		board.rule(.14, width - .14, 1.45);
 		numberField(board, 1.45, kNumberWidth, number, .46);
-		board.text((.14 + kNumberWidth + width - .14) * .5, 1.72, nameHeight, exit.name, exit.reading, .5f);
+		board.text((.14 + kNumberWidth + width - .14) * .5, 1.7, nameHeight, exit.name, exit.reading, .5f);
 		return { width, board.height(), board.finish(width) };
 	}
 
-	/// @brief 方面及び出口の予告（110-A）と方面及び出口（112-A）: 上段に行き先、下段に番号・「出口 EXIT」・距離か矢印。
-	/// @details 番号のない PA/SA は 1 段で、P と施設名・距離か矢印を示す。
-	/// @param metres 0 なら距離を出さず、出口の矢印（左上）を添える。
-	SignFace exitDirection(int number, const SignPlace& exit, const Array<SignPlace>& destinations, double metres)
+	/// @brief 方面及び出口の予告（110-A）と方面及び出口（112-A）: 上段に接続する国道と行き先、下段に番号・「出口 EXIT」・距離か矢印。
+	/// @param metres 0 なら距離を出さず、出口の矢印（左上）を添える。@param nationalRoute 出口の先でつながる国道の番号（なければ 0）。
+	SignFace exitDirection(const String& number, const Array<SignPlace>& places, double metres, int nationalRoute)
 	{
 		const double distanceWidth = BoardBuilder::textWidth(U"500m", .6) + .2;
-		if (number <= 0)
-		{
-			BoardBuilder board{ 1.9 };
-			double x = kSignMargin;
-			if (metres <= 0) { board.arrow(x + 1.0, 1.4, 1.2, -45); x += 1.5; }
-			board.text(x, .92, 1.0, U"P");
-			x += .95;
-			const double nameWidth = Max(BoardBuilder::textWidth(exit.name, .6), BoardBuilder::textWidth(exit.reading, .25));
-			board.text(x, .76, .6, exit.name, exit.reading);
-			const double width = x + nameWidth + (metres > 0 ? .7 + distanceWidth : 0.0) + kSignMargin;
-			if (metres > 0) { board.distance(width - kSignMargin, .86, metres); }
-			return { width, board.height(), board.finish(width) };
-		}
-		BoardBuilder board{ 2.75 };
-		const Array<SignPlace> places = destinations.isEmpty() ? Array<SignPlace>{ exit } : destinations;
+		const double head = nationalRoute > 0 ? .62 : 0.0;
+		BoardBuilder board{ 2.75 + head };
 		double placesWidth = -.48;
-		for (const auto& place : places) { placesWidth += Max(BoardBuilder::textWidth(place.name, .6), BoardBuilder::textWidth(place.reading, .252)) + .48; }
-		constexpr double kNumberWidth = 1.35, kLabelWidth = 1.1, kTop = 1.6;
-		const double left = .14 + kNumberWidth + .3;
+		for (const auto& place : places) { placesWidth += placeWidth(place, .6) + .48; }
+		constexpr double kNumberWidth = 1.35, kLabelWidth = 1.1;
+		const double top = 1.6 + head, left = .14 + kNumberWidth + .3;
 		const double width = Max(placesWidth + kSignMargin * 2 + .3, left + kLabelWidth + .35 + (metres > 0 ? distanceWidth : 1.2) + kSignMargin);
-		board.places((width - placesWidth) * .5, .85, places);
-		board.rule(.14, width - .14, kTop);
-		numberField(board, kTop, kNumberWidth, number, .62);
+		const double placesStart = (width - placesWidth) * .5;
+		if (nationalRoute > 0) { board.nationalRoute(placesStart + .42, .53, .76, nationalRoute); }
+		board.places(placesStart, .85 + head, places);
+		board.rule(.14, width - .14, top);
+		numberField(board, top, kNumberWidth, number, .62);
 		if (metres > 0)
 		{
-			board.text(left, 2.0, .52, U"出口", U"EXIT");
-			board.distance(width - kSignMargin, 2.08, metres);
+			board.text(left, 2.0 + head, .52, U"出口", U"EXIT");
+			board.distance(width - kSignMargin, 2.08 + head, metres);
 		}
 		else
 		{
-			board.arrow(left + .85, 2.5, .95, -45);
-			board.text(width - kSignMargin, 2.0, .52, U"出口", U"EXIT", 1);
+			board.arrow(left + .85, 2.5 + head, .95, -45);
+			board.text(width - kSignMargin, 2.0 + head, .52, U"出口", U"EXIT", 1);
 		}
 		return { width, board.height(), board.finish(width) };
 	}
 
-	/// @brief 本線の方面（111 方面、車線及び出口の予告の本線側）: 上段 路線番号・路線名、下段 行き先と矢印。
+	/// @brief 休憩施設のマーク。SA は給油所・食事・案内所、PA は軽食。
+	Array<String> restIcons(bool serviceArea) { return serviceArea ? Array<String>{ U"fuel", U"meal", U"info" } : Array<String>{ U"cup" }; }
+	double iconWidth(const String& name, double h) { return h * (name == U"cup" ? 1.5 : .8); }
+
+	/// @brief 休憩施設の予告（3km 手前）の 1 行: マーク・名称・距離。
+	struct RestRow { SignPlace place; bool serviceArea = false; double metres = 0; };
+
+	SignFace restNotice(const Array<RestRow>& rows)
+	{
+		constexpr double kRow = 1.3, kIcon = .8, kGap = .12;
+		BoardBuilder board{ kRow * rows.size() + .2 };
+		double names = 0, icons = 0;
+		for (const auto& row : rows)
+		{
+			names = Max(names, placeWidth(row.place, .55));
+			double w = 0; for (const auto& icon : restIcons(row.serviceArea)) { w += iconWidth(icon, kIcon) + kGap; }
+			icons = Max(icons, w);
+		}
+		const double width = kSignMargin * 2 + icons + .25 + names + .7 + BoardBuilder::textWidth(U"10km", .62);
+		for (size_t i = 0; i < rows.size(); ++i)
+		{
+			const double cy = .1 + kRow * (i + .5);
+			double x = kSignMargin;
+			for (const auto& icon : restIcons(rows[i].serviceArea)) { const double w = iconWidth(icon, kIcon); board.icon(x + w * .5, cy, kIcon, icon); x += w + kGap; }
+			board.text(kSignMargin + icons + .25, cy - .14, .55, rows[i].place.name, rows[i].place.reading);
+			board.distance(width - kSignMargin, cy - .06, Max(1000.0, rows[i].metres));
+			if (i > 0) { board.rule(.14, width - .14, .1 + kRow * i); }
+		}
+		return { width, board.height(), board.finish(width) };
+	}
+
+	/// @brief サービス・エリアの予告（116の2-A）と入口（116の3-A）: 上段に P とマーク、下段に距離か矢印と、白地に緑の名称。
+	SignFace restBoard(const RestRow& rest)
+	{
+		constexpr double kIcon = 1.0, kGap = .3, kTop = 1.35, kLeft = 1.55;
+		BoardBuilder board{ 2.4 };
+		const auto icons = restIcons(rest.serviceArea);
+		double iconsWidth = .75;
+		for (const auto& icon : icons) { iconsWidth += kGap + iconWidth(icon, kIcon); }
+		const double nameWidth = placeWidth(rest.place, .5);
+		const double width = Max(iconsWidth + kSignMargin * 2, .14 * 2 + kLeft + nameWidth + .5);
+		double x = (width - iconsWidth) * .5;
+		board.icon(x + .375, .72, kIcon, U"parking");
+		x += .75;
+		for (const auto& icon : icons) { const double w = iconWidth(icon, kIcon); board.icon(x + kGap + w * .5, .72, kIcon, icon); x += kGap + w; }
+		board.rule(.14, width - .14, kTop);
+		const double bottom = board.height() - .14, nameLeft = .14 + kLeft;
+		board.panel((nameLeft + width - .14) * .5, (kTop + bottom) * .5, width - .14 - nameLeft, bottom - kTop, rest.place.name, rest.place.reading, .5, kSignWhite, kSignGreen);
+		if (rest.metres > 0) { board.distance(nameLeft - .1, 1.8, rest.metres); }
+		else { board.arrow(nameLeft - .35, 2.16, .95, -45); }
+		return { width, board.height(), board.finish(width) };
+	}
+
+	/// @brief 休憩施設の分岐点の標識（117-B 駐車場）: 緑地の P の下に、白地に緑の矢印。
+	SignFace restNose()
+	{
+		constexpr double width = 1.0;
+		BoardBuilder board{ 1.95 };
+		board.icon(width * .5, .72, .95, U"parking");
+		board.panel(width * .5, 1.56, width - .14, .64, U"", U"", 0, kSignWhite, kSignWhite);
+		board.arrow(width * .5 + .22, 1.79, .62, -45, 1.0, kSignGreen);
+		return { width, board.height(), board.finish(width) };
+	}
+
+	/// @brief JCT の案内板（方面及び方向）: 上段に路線番号と白地の路線名、下段に行き先。板の端に大きな矢印。
+	/// @param arrowAngle 0 = 直進、-45 = 左、45 = 右。@param arrowLeft 矢印を板の左端に置く。
 	SignFace routeDirection(const SignRoute& route, const Array<SignPlace>& destinations, double arrowAngle, bool arrowLeft = false)
 	{
-		BoardBuilder board{ 3.4 };
+		BoardBuilder board{ 2.6 };
 		const double routeWidth = BoardBuilder::textWidth(route.number, .5) + .4 + .12 + Max(BoardBuilder::textWidth(route.name, .5), BoardBuilder::textWidth(route.reading, .21)) + .4;
-		double placesWidth = 0;
-		for (const auto& place : destinations) { placesWidth += Max(BoardBuilder::textWidth(place.name, .6), BoardBuilder::textWidth(place.reading, .25)) + .48; }
-		const double arrowSpace = 1.4;
-		const double width = Max(routeWidth, placesWidth + arrowSpace) + kSignMargin * 2 + .2;
-		board.route((width - routeWidth) * .5, .72, route);
-		board.rule(.18, width - .18, 1.4);
-		const double rowY = 2.35;
-		const double arrowX = arrowLeft ? kSignMargin + .55 : width - kSignMargin - .55;
-		const double arrowBase = rowY + .6 + (Abs(arrowAngle) > 1 ? -.05 : 0);
-		board.arrow(arrowX + (arrowAngle > 1 ? -.35 : arrowAngle < -1 ? .35 : 0), arrowBase, 1.25, arrowAngle);
-		const double placesStart = arrowLeft ? kSignMargin + arrowSpace : kSignMargin;
-		const double placesEnd = arrowLeft ? width - kSignMargin : width - kSignMargin - arrowSpace;
-		board.places(placesStart + Max(0.0, (placesEnd - placesStart - placesWidth + .48) * .5), rowY, destinations);
+		double placesWidth = -.48;
+		for (const auto& place : destinations) { placesWidth += placeWidth(place, .6) + .48; }
+		const double arrowSpace = Abs(arrowAngle) > 1 ? 1.75 : 1.2;
+		const double body = Max(routeWidth, placesWidth), width = body + arrowSpace + kSignMargin * 2;
+		const double bodyStart = kSignMargin + (arrowLeft ? arrowSpace : 0.0);
+		board.route(bodyStart + (body - routeWidth) * .5, .72, route);
+		board.places(bodyStart + (body - placesWidth) * .5, 1.82, destinations);
+		const double slot = arrowLeft ? kSignMargin : width - kSignMargin - arrowSpace;
+		const double base = Abs(arrowAngle) <= 1 ? slot + arrowSpace * .5 : arrowAngle < 0 ? slot + 1.45 : slot + .3;
+		board.arrow(base, Abs(arrowAngle) <= 1 ? 2.2 : 2.0, 1.75, arrowAngle, 2.1);
 		return { width, board.height(), board.finish(width) };
 	}
 
 	/// @brief 方面及び距離（106 の高速道路版）: 行ごとに [番号] 地名 ・・・ 距離。
-	SignFace distanceList(const Array<std::tuple<int, SignPlace, double>>& rows)
+	SignFace distanceList(const Array<std::tuple<String, SignPlace, double>>& rows)
 	{
 		const double rowHeight = 1.05;
 		BoardBuilder board{ rows.size() * rowHeight + .35 };
 		double nameWidth = 0;
-		for (const auto& [number, place, metres] : rows) { nameWidth = Max(nameWidth, Max(BoardBuilder::textWidth(place.name, .55), BoardBuilder::textWidth(place.reading, .23))); }
+		for (const auto& [number, place, metres] : rows) { nameWidth = Max(nameWidth, Max(BoardBuilder::textWidth(place.name, .55), BoardBuilder::textWidth(place.reading, .275))); }
 		const double numberWidth = .85 + .3;
 		const double width = kSignMargin + numberWidth + nameWidth + .9 + BoardBuilder::textWidth(U"100km", .6) + kSignMargin;
 		for (size_t i = 0; i < rows.size(); ++i)
 		{
 			const auto& [number, place, metres] = rows[i];
 			const double cy = .2 + rowHeight * (i + .5);
-			if (number > 0) { board.number(kSignMargin, cy, number); }
+			if (!number.isEmpty()) { board.number(kSignMargin, cy, number); }
+			if (i > 0) { board.rule(.14, width - .14, .175 + rowHeight * i); }
 			board.text(kSignMargin + numberWidth, cy - .12, .55, place.name, place.reading);
 			board.distance(width - kSignMargin, cy, Max(1000.0, Math::Round(metres / 1000) * 1000));
 		}
 		return { width, board.height(), board.finish(width) };
 	}
 
-	/// @brief 入口の方向（103）: 上段 白地に路線番号・路線名、下段 緑地に「入口」と IC 名、矢印。
-	SignFace entranceDirection(const SignRoute& route, const SignPlace& entrance)
+	/// @brief 入口の方向（103-A）: 上段 白地に路線番号・路線名、下段 緑地に IC 番号と IC 名、矢印。
+	SignFace entranceDirection(const SignRoute& route, const String& number, const SignPlace& entrance)
 	{
 		BoardBuilder board{ 3.0 };
 		const double routeWidth = BoardBuilder::textWidth(route.number, .5) + .4 + .12 + Max(BoardBuilder::textWidth(route.name, .5), BoardBuilder::textWidth(route.reading, .21)) + .4;
-		const double lowerWidth = 1.4 + BoardBuilder::textWidth(U"入口", .55) + .5 + Max(BoardBuilder::textWidth(entrance.name, .55), BoardBuilder::textWidth(entrance.reading, .23));
+		const double lowerWidth = 1.2 + .85 + .3 + placeWidth(entrance, .6);
 		const double width = Max(routeWidth + .8, lowerWidth) + kSignMargin * 2;
 		board.panel(width * .5, .7, width - .3, 1.15, U"", U"", 0, kSignWhite, kSignWhite);
 		board.route((width - routeWidth) * .5, .7, route);
-		board.arrow(kSignMargin + .55, 2.75, 1.2, 0);
-		board.text(kSignMargin + 1.4, 1.95, .55, U"入口", U"ENTRANCE");
-		board.text(kSignMargin + 1.4 + BoardBuilder::textWidth(U"入口", .55) + .5, 1.95, .55, entrance.name, entrance.reading);
+		board.arrow(kSignMargin + .5, 2.75, 1.2, 0);
+		const double x = kSignMargin + 1.2;
+		if (!number.isEmpty()) { board.number(x, 2.1, number); }
+		board.text(x + (number.isEmpty() ? 0.0 : 1.15), 1.98, .6, entrance.name, entrance.reading);
 		return { width, board.height(), board.finish(width) };
 	}
 
 	/// @brief 案内標識を置く。overhead なら lateral は板の中心、gantryLeft/Right は門型の柱（両方 0 なら隣の板の門型に掛ける）。
 	int placeFace(RoadNetwork& roads, int edgeId, int nodeEnd, double arc, const SignFace& face, float lateral,
-		bool overhead = false, float gantryLeft = 0, float gantryRight = 0)
+		bool overhead = false, float gantryLeft = 0, float gantryRight = 0, float lift = 0)
 	{
 		if (!roads.getEdge(edgeId) || face.elements.isEmpty()) { return -1; }
 		GuideSignPlacement sign;
@@ -1129,6 +1203,7 @@ namespace
 		sign.overhead = overhead;
 		sign.gantryLeft = gantryLeft;
 		sign.gantryRight = gantryRight;
+		sign.lift = lift;
 		return roads.addGuideSign(sign);
 	}
 
@@ -1142,8 +1217,9 @@ namespace
 		return placeFace(roads, edge, roads.getEdge(edge)->nodeA, local, face, lateral) >= 0;
 	}
 
-	/// @brief 走行距離 arc の位置へ門型を立て、出口側（左）と本線側（右）の板を掛ける。auxiliary はその位置の変速車線の幅。
-	int placeGantry(RoadNetwork& roads, const Carriageway& road, double arc, const SignFace& exitFace, const SignFace& throughFace, float auxiliary)
+	/// @brief 走行距離 arc の位置へ門型を立て、JCT の分岐先（左）と本線（右）の板を掛ける。auxiliary はその位置の変速車線の幅。
+	/// @param nameFace JCT の番号・名称の板。between なら 2 枚の間（分岐部）、そうでなければ 2 枚の上に置く。
+	int placeGantry(RoadNetwork& roads, const Carriageway& road, double arc, const SignFace& branchFace, const SignFace& throughFace, const SignFace& nameFace, bool between, float auxiliary)
 	{
 		if (arc < 20 || arc > road.arcs.back() - 20) { return 0; }
 		const auto& c = settings();
@@ -1152,14 +1228,21 @@ namespace
 		const float half = c.expressway_lanesPerDirection * c.expressway_laneWidth * .5f;
 		const float left = -(half + auxiliary + c.expressway_outerShoulder + c.expressway_guardrailWidth + .6f);
 		float right = half + c.expressway_innerShoulder + c.expressway_guardrailWidth + .8f;
-		// 出口の板は左端の車線（変速車線があればその上）、本線の板はその右隣。
-		const float exitWidth = static_cast<float>(exitFace.width), throughWidth = static_cast<float>(throughFace.width);
-		float exitCenter = auxiliary > 0 ? -(half + auxiliary * .5f) : -(half - c.expressway_laneWidth * .5f);
-		exitCenter = Max(exitCenter, left + .4f + exitWidth * .5f);
-		const float throughCenter = Max(exitCenter + exitWidth * .5f + .4f + throughWidth * .5f, (exitCenter + exitWidth * .5f + right) * .5f);
-		right = Max(right, throughCenter + throughWidth * .5f + .5f);
-		int count = placeFace(roads, edge, nodeEnd, local, exitFace, exitCenter, true, left, right) >= 0;
+		const float branchWidth = static_cast<float>(branchFace.width), throughWidth = static_cast<float>(throughFace.width), nameWidth = static_cast<float>(nameFace.width);
+		constexpr float kGap = .3f, kPost = .45f;
+		// 分岐部の 3 枚が車道の幅に収まらなければ、名称の板は上へ載せる。
+		between &= branchWidth + nameWidth + throughWidth + kGap * 2 + kPost * 2 <= right - left;
+		const float total = branchWidth + throughWidth + kGap;
+		right = Max(right, left + total + kPost * 2);
+		// 予告では 2 枚を車線の上に寄せ、分岐部では分岐先を左、本線を右の端に離す。
+		const float start = between ? left + kPost : Clamp(-total * .5f - auxiliary * .5f, left + kPost, right - kPost - total);
+		const float branchCenter = start + branchWidth * .5f;
+		const float throughCenter = between ? right - kPost - throughWidth * .5f : start + branchWidth + kGap + throughWidth * .5f;
+		const float nameCenter = ((branchCenter + branchWidth * .5f) + (throughCenter - throughWidth * .5f)) * .5f;
+		const float lift = between ? static_cast<float>(branchFace.height - nameFace.height) * .5f : static_cast<float>(Max(branchFace.height, throughFace.height)) + .1f;
+		int count = placeFace(roads, edge, nodeEnd, local, branchFace, branchCenter, true, left, right) >= 0;
 		count += placeFace(roads, edge, nodeEnd, local, throughFace, throughCenter, true) >= 0;
+		count += placeFace(roads, edge, nodeEnd, local, nameFace, nameCenter, true, 0, 0, lift) >= 0;
 		return count;
 	}
 
@@ -1177,43 +1260,64 @@ namespace
 	/// @brief 分岐（IC の出口・PA/SA・JCT）の予告に使う情報。
 	struct ExitSigns
 	{
+		enum class Kind { Interchange, Rest, Junction };
+		Kind kind = Kind::Interchange;
 		size_t carriageway = 0;
 		int index = -1;                 ///< 分流点の節点の添字
-		int number = 0;                 ///< 出口番号（PA/SA・JCT は 0）
-		SignPlace exit;                 ///< IC・PA/SA・JCT の名称
-		Array<SignPlace> destinations;  ///< 出口の先の行き先
+		String number;                  ///< IC・JCT の番号（PA/SA は空）
+		String fullName;                ///< 種別つきの名称（情報板に出す）
+		SignPlace place;                ///< 標識に書く名称
+		Array<SignPlace> destinations;  ///< 出口・分岐の先の行き先
+		int nationalRoute = 0;          ///< 出口の先でつながる国道の番号
+		bool serviceArea = false;       ///< 給油所と食堂のある SA
 		Optional<SignRoute> branch;     ///< JCT の分岐先の路線
 	};
 
-	/// @brief 分岐点の手前 2km・1km（路側）、500m・出口（門型、本線の方面を併記）の予告標識と、分岐点（鼻）の出口標識。
+	/// @brief IC・PA/SA・JCT の予告から分岐点までの標識を、それぞれの順序と距離で置く。
+	/// @param nextRest PA/SA の次の休憩施設（あれば 3km 予告に並べる）。
 	/// @details 別の分岐の減速車線・鼻に重なる位置だけは置かない。
 	int addExitSigns(RoadNetwork& roads, const Carriageway& road, const ExitSigns& exit, const HashSet<int>& otherDiverges,
-		const SignRoute& route, const Array<SignPlace>& through)
+		const SignRoute& route, const Array<SignPlace>& through, const Optional<RestRow>& nextRest)
 	{
 		const auto& c = settings();
-		int count = 0;
 		const double target = road.arcs[exit.index];
 		// 手前に別の出口があっても予告は置く（実際の高速道路も先の出口の 2km 予告を手前の出口の前に出す）。
 		// 別の分岐の減速車線・鼻（分岐点の手前 250m〜先 150m）に重なる位置だけは避ける。
-		const auto crosses = [&](double arc)
+		const auto clear = [&](double arc)
 		{
-			return std::any_of(otherDiverges.begin(), otherDiverges.end(), [&](int other) { return other != exit.index && road.arcs[other] > arc - 150 && road.arcs[other] < arc + 250; });
+			return std::none_of(otherDiverges.begin(), otherDiverges.end(), [&](int other) { return other != exit.index && road.arcs[other] > arc - 150 && road.arcs[other] < arc + 250; });
 		};
-		const auto exitFace = [&](double metres)
+		const auto roadside = [&](double before, const SignFace& face) { return clear(target - before) ? placeRoadside(roads, road, target - before, face) : 0; };
+		// 「行動点」は減速車線のすり付けの始まり。ここから車線を移る。
+		const double action = Clamp(c.expressway_decelerationLaneLength + c.expressway_auxiliaryTaperLength, 100.0, 300.0);
+		int count = 0;
+		if (exit.kind == ExitSigns::Kind::Rest)
 		{
-			if (exit.branch) { return routeDirection(*exit.branch, exit.destinations, metres > 0 ? 0.0 : -45.0, true); }
-			return exitDirection(exit.number, exit.exit, exit.destinations, metres);
-		};
-		if (!crosses(target - 2000)) { count += placeRoadside(roads, road, target - 2000, exitNotice(exit.number, exit.exit, 2000)); }
-		if (!crosses(target - 1000)) { count += placeRoadside(roads, road, target - 1000, exit.branch ? exitFace(1000) : exitDirection(exit.number, exit.exit, exit.destinations, 1000)); }
-		if (!crosses(target - 500)) { count += placeGantry(roads, road, target - 500, exit.branch ? exitFace(500) : exitDirection(exit.number, exit.exit, exit.destinations, 500), routeDirection(route, through, 0), 0); }
-		// 出口（分岐点の案内）は減速車線の上。減速車線が全幅になった区間に門型を立てる。
-		const double lane = c.expressway_decelerationLaneLength;
-		const double action = target - (lane > 0 ? Min(lane * .8, 100.0) : 120.0);
-		if (!crosses(action)) { count += placeGantry(roads, road, action, exitFace(0), routeDirection(route, through, 0), lane > 0 ? c.expressway_laneWidth : 0.0f); }
-		// 分岐点: 分流の鼻（本線とランプが分かれた先）の路側に出口標識。
-		if (!exit.branch) { count += placeRoadside(roads, road, target + 40, noseExit(exit.number, exit.exit)); }
-		return count;
+			RestRow rest{ exit.place, exit.serviceArea, 3000 };
+			Array<RestRow> rows{ rest };
+			if (nextRest) { rows << RestRow{ nextRest->place, nextRest->serviceArea, nextRest->metres + 3000 }; }
+			count += roadside(3000, restNotice(rows));
+			rest.metres = 1000; count += roadside(1000, restBoard(rest));
+			rest.metres = 0; count += roadside(action, restBoard(rest));
+			return count + placeRoadside(roads, road, target + 40, restNose());
+		}
+		count += roadside(2000, exitNotice(exit.number, exit.place, 2000));
+		if (exit.kind == ExitSigns::Kind::Interchange)
+		{
+			const Array<SignPlace> places = exit.destinations.isEmpty() ? Array<SignPlace>{ exit.place } : exit.destinations;
+			for (const double metres : { 1000.0, 500.0 }) { count += roadside(metres, exitDirection(exit.number, places, metres, exit.nationalRoute)); }
+			count += roadside(action, exitDirection(exit.number, places, 0, exit.nationalRoute));
+			return count + placeRoadside(roads, road, target + 40, noseExit(exit.number, exit.place));
+		}
+		const SignFace branch = routeDirection(*exit.branch, exit.destinations, -45, true), ahead = routeDirection(route, through, 0);
+		for (const double metres : { 1000.0, 500.0 })
+		{
+			if (clear(target - metres)) { count += placeGantry(roads, road, target - metres, branch, ahead, exitNotice(exit.number, exit.place, metres, .75), false, 0); }
+		}
+		const SignFace name = exitNotice(exit.number, exit.place, 0, .75);
+		if (clear(target - action)) { count += placeGantry(roads, road, target - action, branch, ahead, name, false, 0); }
+		// 分岐部: 減速車線が全幅のまま続く、鼻のすぐ手前。
+		return count + placeGantry(roads, road, target - 15, branch, ahead, name, true, c.expressway_decelerationLaneLength > 0 ? c.expressway_laneWidth : 0.0f);
 	}
 
 	/// @brief 分流鼻に置く 2 眼点滅灯。ランプと本線の外縁が離れた位置を探す。
@@ -1833,20 +1937,90 @@ namespace
 		return corridor;
 	}
 
-	Optional<Line> routeThrough(const World& world, const AvoidanceGrid& avoid, const Array<Vec2>& waypoints, size_t fixedPrefix)
+	/// @brief 進行方向から目標へ向くまでの円弧を step ごとに刻む（始点は含まない）。
+	Array<Vec2> turnToward(Vec2 from, Vec2 direction, Vec2 target, double radius, double step)
 	{
-		Array<Vec2> coarse;
-		for (size_t i = 0; i < fixedPrefix && i < waypoints.size(); ++i) { coarse << waypoints[i]; }
-		for (size_t i = Max<size_t>(1, fixedPrefix); i < waypoints.size(); ++i)
+		Array<Vec2> result;
+		const double turn = (direction.x * (target - from).y - direction.y * (target - from).x) < 0 ? -1 : 1;
+		for (double length = 0; length < radius * Math::Pi; length += step)
+		{
+			const Vec2 toTarget = target - from;
+			const double remaining = turn * std::atan2(direction.x * toTarget.y - direction.y * toTarget.x, direction.dot(toTarget));
+			if (toTarget.length() < step * 2 || remaining <= step / radius * .5) { break; }
+			from += direction.rotated(turn * step / radius * .5) * step;
+			direction.rotate(turn * step / radius);
+			result << from;
+		}
+		return result;
+	}
+
+	Optional<Line> routeThrough(const World& world, const AvoidanceGrid& avoid, const Array<Vec2>& waypoints)
+	{
+		Array<Vec2> coarse{ waypoints.front() };
+		for (size_t i = 1; i < waypoints.size(); ++i)
 		{
 			auto part = searchCorridor(world, avoid, waypoints[i - 1], waypoints[i]);
 			if (part.size() < 2) { DBG_LOG(U"[Expressway] corridor failed from={} to={}"_fmt(waypoints[i - 1], waypoints[i])); return none; }
 			part.pop_front();
 			coarse.append(part);
 		}
-		auto line = shapeLine(coarse, fixedPrefix);
+		auto line = shapeLine(coarse);
 		if (line) { DBG_LOG(U"[ExpresswayCorridor] waypoints={} lengthM={:.0f} straightM={:.0f}"_fmt(waypoints.size(), line->length(), waypoints.front().distanceFrom(waypoints.back()))); }
 		return line;
+	}
+
+	/// @brief JCT から出る枝線。分岐の直線（origin から direction へ lead）の先を、最小曲線半径を守って町への経路へつなぐ。
+	/// @details 地形に沿う経路は分岐の向きと無関係に出る。経路を先に整えてから、分岐の直線と少し先の経路点を、
+	///   両端の向きに合う 2 つの円弧と直線で結ぶ（均しで合わせると、動かせない分岐側との間に折れが残る）。
+	Optional<Line> routeBranch(const World& world, const AvoidanceGrid& avoid, Vec2 origin, Vec2 direction, const Array<Vec2>& stops)
+	{
+		const auto& c = settings();
+		const double step = c.expressway_profileSampleLength;
+		const Vec2 lead = origin + direction * c.expressway_junctionBranchLead;
+		Array<Vec2> waypoints{ lead }; waypoints.append(stops);
+		const auto route = routeThrough(world, avoid, waypoints);
+		if (!route) { return none; }
+		const auto fits = [&](const Array<Vec2>& points)
+		{
+			Array<Vec3> raised;
+			for (const auto& point : points) { raised << lift(point, 0); }
+			const auto curves = RoadAlignment::fit(raised);
+			return curves.size() + 1 == raised.size() && curves.all([&](const CubicBezier& curve) { return curve.minimumHorizontalRadius() >= c.expressway_minimumRadius * 1.02; });
+		};
+		// 円弧と直線の継ぎ目では標本の刻みで半径が小さめに出るので、最小曲線半径の 2 倍で曲げる。
+		// 乗る点の候補ごとに線を作り、曲がりきれるもののうち「延長＋曲がる長さ」が最小のものを選ぶ（大回りや U ターンを避ける）。
+		const double radius = c.expressway_minimumRadius * 2;
+		Optional<Line> best; double bestCost = Math::Inf, bestJoin = 0;
+		for (double joinStation = radius * 2; joinStation <= Min(radius * 10, route->length() * .5); joinStation += radius * .5)
+		{
+			const Vec2 join = route->at(joinStation), back = -route->tangent(joinStation);
+			Array<Vec2> out, in;
+			for (int pass = 0; pass < 4; ++pass)
+			{
+				out = turnToward(lead, direction, in.isEmpty() ? join : in.back(), radius, step);
+				in = turnToward(join, back, out.isEmpty() ? lead : out.back(), radius, step);
+			}
+			Line line;
+			const auto straight = [&](Vec2 to)
+			{
+				const Vec2 from = line.points.back();
+				const int count = Max(1, static_cast<int>(Math::Round(from.distanceFrom(to) / step)));
+				for (int i = 1; i <= count; ++i) { line.points << from.lerp(to, static_cast<double>(i) / count); }
+			};
+			line.points << origin;
+			straight(lead);
+			line.points.append(out);
+			in.reverse();
+			if (in.isEmpty()) { straight(join); }
+			else { straight(in.front()); line.points.append(in.slice(1)); line.points << join; }
+			for (size_t i = 0; i < route->points.size(); ++i) { if (route->stations[i] > joinStation + step * .7) { line.points << route->points[i]; } }
+			line.measure();
+			const double cost = line.length() + static_cast<double>(out.size() + in.size()) * step;
+			if (cost >= bestCost || !fits(line.points)) { continue; }
+			best = std::move(line); bestCost = cost; bestJoin = joinStation;
+		}
+		if (best) { DBG_LOG(U"[ExpresswayBranch] joinM={:.0f} lengthM={:.0f} bendM={:.0f}"_fmt(bestJoin, best->length(), bestCost - best->length())); }
+		return best;
 	}
 
 	/// @brief 高速道路の路線番号。並行する二桁国道の番号を取る（E19 中央道と国道19号、E20 と国道20号のように）。
@@ -1962,7 +2136,7 @@ namespace ExpresswayNetwork
 			corridor = mainCorridor(world, settlements, seed, attempt);
 			if (!corridor) { DBG_LOG(U"[Expressway] skipped reason=no-towns"); return summary; }
 			{
-				auto line = routeThrough(world, avoid, corridor->waypoints, 1);
+				auto line = routeThrough(world, avoid, corridor->waypoints);
 				if (!line) { DBG_LOG(U"[Expressway] retry attempt={} reason=no-mainline-corridor"_fmt(attempt)); continue; }
 				Route first;
 				first.line = std::move(*line);
@@ -1994,33 +2168,38 @@ namespace ExpresswayNetwork
 					const auto& baseLine = routes.front().line;
 					junction.station = Clamp(baseLine.nearest(settlements[target].center).first, guard, baseLine.length() - guard);
 					{
-						// 連絡路の区間に一般道が入らない位置へ JCT をずらす（縦断を地盤付近に保つため）。
-						const int side = (settlements[target].center - baseLine.at(junction.station)).dot(rightOf(baseLine.tangent(junction.station))) < 0 ? 1 : -1;
-						const auto free = [&](double s)
+						// JCT の位置は、町に近い所からのずれ・一般道との重なり・水面・起伏を費用にして、最も安い所を選ぶ。
+						constexpr double kReach = 12000, kStep = 150;       // 探す範囲と刻み（m）
+						constexpr double kRoadCost = 20000;                 // 連絡路の区間に一般道が入る（縦断を地盤付近に保てない）
+						constexpr double kWaterCost = 12000;                // 敷地がすべて水面の場合。割合に比例
+						constexpr double kReliefCost = 60;                  // 敷地の高低差 1m あたり
+						const double preferred = junction.station;
+						double bestCost = Math::Inf;
+						for (double shift = -kReach; shift <= kReach; shift += kStep)
 						{
-							const double from = Min(s - side * (c.expressway_junctionMergeLength + 400), s + side * 400.0), to = Max(s - side * (c.expressway_junctionMergeLength + 400), s + side * 400.0);
+							const double trial = preferred + shift;
+							if (trial < guard || trial > baseLine.length() - guard || Abs(shift) >= bestCost) { continue; }
+							const int side = (settlements[target].center - baseLine.at(trial)).dot(rightOf(baseLine.tangent(trial))) < 0 ? 1 : -1;
+							const double reach = c.expressway_junctionMergeLength + 400;
+							const double from = Min(trial - side * reach, trial + side * reach), to = Max(trial - side * reach, trial + side * reach);
+							int samples = 0, water = 0; bool road = false;
+							double low = Math::Inf, high = -Math::Inf;
 							for (double station = from; station <= to; station += 30)
 							{
-								const Vec2 right = rightOf(baseLine.tangent(station));
+								const double s = Clamp(station, 0.0, baseLine.length());
+								const Vec2 center = baseLine.at(s), right = rightOf(baseLine.tangent(s));
 								for (const double lateral : { -40.0, 0.0, 40.0, c.expressway_junctionBranchOffset * side * -1.0 - 20 * side })
 								{
-									if (crossings.interval(baseLine.at(Clamp(station, 0.0, baseLine.length())) + right * lateral, 12).second > -1e8) { return false; }
+									const Vec2 point = center + right * lateral;
+									road |= (station - trial) * side <= 400 && crossings.interval(point, 12).second > -1e8;
+									const double ground = groundAt(world, point);
+									++samples; water += !landAt(world, point); low = Min(low, ground); high = Max(high, ground);
 								}
 							}
-							return true;
-						};
-						const double preferred = junction.station;
-						for (double shift = 0; shift <= 4000; shift += 150)
-						{
-							bool found = false;
-							for (const double sign : { 1.0, -1.0 })
-							{
-								const double trial = preferred + shift * sign;
-								if (trial < guard || trial > baseLine.length() - guard || !free(trial)) { continue; }
-								junction.station = trial; found = true; break;
-							}
-							if (found) { break; }
+							const double cost = Abs(shift) + (road ? kRoadCost : 0) + kWaterCost * water / Max(1, samples) + kReliefCost * (high - low);
+							if (cost < bestCost) { bestCost = cost; junction.station = trial; }
 						}
+						DBG_LOG(U"[ExpresswayJunctionSite] station={:.0f} shift={:.0f} cost={:.0f}"_fmt(junction.station, junction.station - preferred, bestCost));
 					}
 					const Vec2 center = routes.front().line.at(junction.station), t = routes.front().line.tangent(junction.station);
 					// 目標が中心線の左なら station 増加側の車道（左側）から分岐する。
@@ -2041,11 +2220,11 @@ namespace ExpresswayNetwork
 					junction.reading = interchangeReading(settlements[nearestTown], U"JCT");
 					const auto& town = settlements[target];
 					const Vec2 site = interchangeSite(town, junction.origin);
-					Array<Vec2> waypoints{ junction.origin, junction.origin + junction.direction * c.expressway_junctionBranchLead, site };
+					Array<Vec2> stops{ site };
 					const Vec2 onward = (town.center - center).normalized();
-					if (const auto border = borderLanding(world, site, onward)) { waypoints << *border; }
-					else { waypoints << site + onward * c.expressway_lineEndLead; }
-					if (auto line = routeThrough(world, avoid, waypoints, 2))
+					if (const auto border = borderLanding(world, site, onward)) { stops << *border; }
+					else { stops << site + onward * c.expressway_lineEndLead; }
+					if (auto line = routeBranch(world, avoid, junction.origin, junction.direction, stops))
 					{
 						Route branch;
 						branch.line = std::move(*line);
@@ -2115,6 +2294,18 @@ namespace ExpresswayNetwork
 			{
 				DBG_LOG(U"[Expressway] junction skipped reason=branch-profile-infeasible");
 				routes.pop_back(); mainRoute.branch.reset();
+			}
+			else
+			{
+				// 行き先の町へ降りられない枝線は作らない。建設できない IC を外し、残らなければ別の位置を探す。
+				const double grade = Max(.01, c.expressway_maximumGrade - split);
+				dropUnbuildableInterchanges(branch.line, world, settlements, branch.interchanges);
+				if (branch.interchanges.isEmpty() && !addFallbackInterchange(branch.line, world, crossings, settlements, { 0.0 }, start, end, {}, grade, branch.interchanges))
+				{
+					DBG_LOG(U"[Expressway] junction skipped reason=branch-without-interchange");
+					routes.pop_back(); mainRoute.branch.reset();
+				}
+				else { branch.interchanges.sort_by([](const Interchange& a, const Interchange& b) { return a.station < b.station; }); }
 			}
 		}
 
@@ -2282,13 +2473,13 @@ namespace ExpresswayNetwork
 		HashSet<int> bridgeEdges; ///< 連絡路が本線をまたぐ橋。土工で地平にしない
 		Array<std::pair<size_t, int>> pendingMerges;  ///< 合流（加速車線）のある車道と節点の添字。先で方面及び距離を出す
 		/// @brief 出来た IC（方面・距離の標識の行き先に使う）。
-		struct BuiltExit { double station = 0; int number = 0; SignPlace place; };
+		struct BuiltExit { double station = 0; String number; SignPlace place, town; }; ///< place は IC 名、town は IC の町
 		Array<Array<BuiltExit>> builtExits(routes.size());
 		/// @brief 料金所の先の分岐（方面の門型）と取付道路の入口標識に使う情報。
 		struct TollSplit
 		{
 			size_t route = 0; int stem = -1, access = -1; bool farLeft = true;
-			size_t farIndex = 0, nearIndex = 0; double farMerge = 0, nearMerge = 0; SignPlace entrance;
+			size_t farIndex = 0, nearIndex = 0; double farMerge = 0, nearMerge = 0; String number; SignPlace entrance;
 		};
 		Array<TollSplit> tollSplits;
 		const auto placeOf = [&](size_t town) { return SignPlace{ ExpresswayNetwork::routeBaseName(settlements[town].name), PlaceNameFormat::capitalizeReading(settlements[town].reading) }; };
@@ -2305,6 +2496,16 @@ namespace ExpresswayNetwork
 			}
 			if (second) { places << placeOf(*second); }
 			return places;
+		};
+		// 取付道路の行き先の節点を通る国道の番号（なければ 0）。出口の標識に添える。
+		const auto nationalRouteAt = [&](int node) -> int
+		{
+			for (const auto& route : roads.routes())
+			{
+				if (route.id < 0 || route.kind != RoadRouteKind::NationalRoute || route.number <= 0) { continue; }
+				if (route.edgeIds.any([&](int id) { const auto* edge = roads.getEdge(id); return edge && (edge->nodeA == node || edge->nodeB == node); })) { return route.number; }
+			}
+			return 0;
 		};
 		RoadEdge connector;
 		connector.roadType = RoadType::Arterial;
@@ -2461,6 +2662,7 @@ namespace ExpresswayNetwork
 				const Vec3 outerPosition = roads.getNode(outer)->position;
 				// 取付道路は近い一般道へつなぐ。町から離れた IC は探索半径を 4 倍まで広げる。
 				bool connected = false;
+				Optional<int> connectedNode;
 				// 失敗した接続先のすぐ隣は同じ理由で失敗しやすいので、離れた接続先へ順に替える。
 				Array<Vec2> tried;
 				for (const double radius : { c.expressway_accessConnectRadius, c.expressway_accessConnectRadius * 4 })
@@ -2502,7 +2704,7 @@ namespace ExpresswayNetwork
 						for (const int id : ids) { roads.getEdge(id)->edgeState = EdgeState::Open; }
 						roads.resolveIntersections(*std::min_element(ids.begin(), ids.end()), &ids);
 						for (const int id : ids) { if (auto* edge = roads.getEdge(id)) { edge->edgeState = EdgeState::Open; accessEdges << id; } }
-						connected = true;
+						connected = true; connectedNode = target.node;
 					}
 				}
 				roads.addNamedDestination(nearTerminal, ic.name, ic.reading, 1);
@@ -2510,14 +2712,17 @@ namespace ExpresswayNetwork
 				const size_t farIndex = index * 2 + (townSide > 0 ? 0 : 1), nearIndex = index * 2 + (townSide > 0 ? 1 : 0);
 				const int farSignNode = farWay.indexAt(stationOf(plan.loopLead)), nearSignNode = nearWay.indexAt(stationOf(plan.nearRamp));
 				// 出口標識には路線ごとの IC 番号（起点側から 1, 2, …）を添える。
-				const int number = static_cast<int>(&ic - route.interchanges.data()) + 1;
-				const SignPlace exitPlace{ ic.name, PlaceNameFormat::capitalizeReading(ic.reading) };
+				const String number = Format(&ic - route.interchanges.data() + 1);
+				const SignPlace exitPlace = signPlace(ic.name, ic.reading);
 				const auto destinations = exitPlaces(static_cast<size_t>(ic.town), plazaPoint);
-				pendingSigns << ExitSigns{ farIndex, farSignNode, number, exitPlace, destinations, none };
-				pendingSigns << ExitSigns{ nearIndex, nearSignNode, number, exitPlace, destinations, none };
-				builtExits[index] << BuiltExit{ s, number, placeOf(static_cast<size_t>(ic.town)) };
+				for (const auto& [carriageway, node] : { std::pair{ farIndex, farSignNode }, std::pair{ nearIndex, nearSignNode } })
+				{
+					pendingSigns << ExitSigns{ .kind = ExitSigns::Kind::Interchange, .carriageway = carriageway, .index = node, .number = number, .fullName = ic.name,
+						.place = exitPlace, .destinations = destinations, .nationalRoute = connectedNode ? nationalRouteAt(*connectedNode) : 0 };
+				}
+				builtExits[index] << BuiltExit{ s, number, exitPlace, placeOf(static_cast<size_t>(ic.town)) };
 				pendingMerges << std::pair{ farIndex, farWay.indexAt(stationOf(plan.farMerge)) } << std::pair{ nearIndex, nearWay.indexAt(stationOf(-plan.nearRamp)) };
-				if (stemId) { tollSplits << TollSplit{ index, *stemId, accessId ? *accessId : -1, farLeft, farIndex, nearIndex, stationOf(plan.farMerge), stationOf(-plan.nearRamp), exitPlace }; }
+				if (stemId) { tollSplits << TollSplit{ index, *stemId, accessId ? *accessId : -1, farLeft, farIndex, nearIndex, stationOf(plan.farMerge), stationOf(-plan.nearRamp), number, exitPlace }; }
 				divergeIndices[farIndex] << farSignNode;
 				divergeIndices[nearIndex] << nearSignNode;
 				DBG_LOG(U"[ExpresswayInterchange] name={} type=trumpet station={:.0f} townSide={} connected={} plaza=({:.0f},{:.0f}) loop=({:.0f},{:.0f})"_fmt(
@@ -2578,8 +2783,8 @@ namespace ExpresswayNetwork
 					if (first) { addDivergeBlinker(roads, *first, travelIn, flat(a)); }
 					const size_t carriageway = index * 2 + (side > 0 ? 0 : 1);
 					const int signIndex = way.indexAt(from);
-					pendingSigns << ExitSigns{ carriageway, signIndex, 0, SignPlace{ service.name, PlaceNameFormat::capitalizeReading(service.reading) },
-						{}, none };
+					pendingSigns << ExitSigns{ .kind = ExitSigns::Kind::Rest, .carriageway = carriageway, .index = signIndex, .fullName = service.name,
+						.place = signPlace(service.name, service.reading), .serviceArea = service.name.ends_with(U"SA") };
 					pendingMerges << std::pair{ carriageway, way.indexAt(to) };
 					divergeIndices[carriageway] << signIndex;
 				}
@@ -2608,10 +2813,13 @@ namespace ExpresswayNetwork
 				const int divergeIndex = nearWay.indexAt(junctionRamps->divergeStation);
 				const auto& branchRoute = routes[1];
 				const SignRoute branch{ U"E{}"_fmt(branchRoute.number), ExpresswayNetwork::displayName(branchRoute.name.substr(branchRoute.name.indexOf(U' ') + 1)),
-					PlaceNameFormat::capitalizeReading(settlements[Max(0, branchRoute.primaryTown)].reading).uppercased() + U" EXP" };
+					PlaceNameFormat::capitalizeReading(settlements[Max(0, branchRoute.primaryTown)].reading).uppercased() + U" EXPWY" };
 				Array<SignPlace> branchPlaces;
 				if (branchRoute.primaryTown >= 0) { branchPlaces << placeOf(static_cast<size_t>(branchRoute.primaryTown)); }
-				pendingSigns << ExitSigns{ nearIndex, divergeIndex, 0, SignPlace{ junction.name, PlaceNameFormat::capitalizeReading(junction.reading) }, branchPlaces, branch };
+				// JCT の番号は起点側の直前の IC の番号に枝番を付ける（岩舟JCT は佐野藤岡 7 の次の 7-2）。
+				const auto before = mainRoute.interchanges.count_if([&](const Interchange& ic) { return ic.station < junctionRamps->divergeStation; });
+				pendingSigns << ExitSigns{ .kind = ExitSigns::Kind::Junction, .carriageway = nearIndex, .index = divergeIndex, .number = U"{}-1"_fmt(Max<int>(1, static_cast<int>(before))), .fullName = junction.name,
+					.place = signPlace(junction.name, junction.reading), .destinations = branchPlaces, .branch = branch };
 				pendingMerges << std::pair{ junction.side > 0 ? size_t{ 1 } : size_t{ 0 }, farWay.indexAt(junctionRamps->mergeStation) };
 				divergeIndices[nearIndex] << divergeIndex;
 			}
@@ -2625,7 +2833,7 @@ namespace ExpresswayNetwork
 			const auto& route = routes[index];
 			const String name = route.name.includes(U' ') ? route.name.substr(route.name.indexOf(U' ') + 1) : route.name;
 			const String reading = route.primaryTown >= 0 ? settlements[static_cast<size_t>(route.primaryTown)].reading : String{};
-			return SignRoute{ U"E{}"_fmt(route.number), ExpresswayNetwork::displayName(name), reading.uppercased() + U" EXP" };
+			return SignRoute{ U"E{}"_fmt(route.number), ExpresswayNetwork::displayName(name), reading.uppercased() + U" EXPWY" };
 		};
 		// 路線の端の町（地図端に最も近い町）。先に IC がないときの行き先。
 		const auto endPlace = [&](size_t index, bool atEnd)
@@ -2649,7 +2857,7 @@ namespace ExpresswayNetwork
 			for (const auto& built : builtExits[index])
 			{
 				const double at = arcAtStation(way, built.station);
-				if (at > arc + 100) { ahead << std::pair{ at, built.place }; }
+				if (at > arc + 100) { ahead << std::pair{ at, built.town }; }
 			}
 			ahead.sort_by([](const auto& a, const auto& b) { return a.first < b.first; });
 			Array<SignPlace> places;
@@ -2664,11 +2872,21 @@ namespace ExpresswayNetwork
 			const auto& way = pending.carriageway % 2 == 0 ? route.forward : route.backward;
 			if (pending.index < 0) { continue; }
 			HashSet<int> others(divergeIndices[pending.carriageway].begin(), divergeIndices[pending.carriageway].end());
-			summary.guideSigns += addExitSigns(roads, way, pending, others, signRoute(pending.carriageway / 2), throughPlaces(pending.carriageway, way.arcs[pending.index]));
+			Optional<RestRow> nextRest;
+			if (pending.kind == ExitSigns::Kind::Rest)
+			{
+				for (const auto& other : pendingSigns)
+				{
+					if (other.kind != ExitSigns::Kind::Rest || other.carriageway != pending.carriageway || other.index < 0) { continue; }
+					const double ahead = way.arcs[other.index] - way.arcs[pending.index];
+					if (ahead > 0 && (!nextRest || ahead < nextRest->metres)) { nextRest = RestRow{ other.place, other.serviceArea, ahead }; }
+				}
+			}
+			summary.guideSigns += addExitSigns(roads, way, pending, others, signRoute(pending.carriageway / 2), throughPlaces(pending.carriageway, way.arcs[pending.index]), nextRest);
 			// 道路情報板は予告標識（2km）の手前。手前の別の分岐を越える位置には置かない。
 			const double board = way.arcs[pending.index] - c.expressway_informationBoardLead;
 			const bool crosses = std::any_of(others.begin(), others.end(), [&](int other) { return other != pending.index && way.arcs[other] > board && way.arcs[other] < way.arcs[pending.index]; });
-			if (!crosses) { summary.guideSigns += addInformationBoard(roads, way, board, pending.exit.name, U"", seed + pending.carriageway); }
+			if (!crosses) { summary.guideSigns += addInformationBoard(roads, way, board, pending.fullName, U"", seed + pending.carriageway); }
 		}
 		// 合流の先（加速車線の終わりから 250m）に方面及び距離: この先の IC（番号・町・距離）と路線の先の端の町。
 		for (const auto& [carriageway, index] : pendingMerges)
@@ -2684,10 +2902,10 @@ namespace ExpresswayNetwork
 				if (at > arc + 300) { ahead << std::pair{ at, built }; }
 			}
 			ahead.sort_by([](const auto& a, const auto& b) { return a.first < b.first; });
-			Array<std::tuple<int, SignPlace, double>> rows;
+			Array<std::tuple<String, SignPlace, double>> rows;
 			for (const auto& [at, built] : ahead) { if (rows.size() < 2) { rows << std::tuple{ built.number, built.place, at - arc }; } }
 			const SignPlace last = endPlace(routeIndex, way.side > 0);
-			if (rows.isEmpty() || std::get<1>(rows.back()).name != last.name) { rows << std::tuple{ 0, last, way.arcs.back() - arc }; }
+			if (rows.isEmpty() || std::get<1>(rows.back()).name != last.name) { rows << std::tuple{ String{}, last, way.arcs.back() - arc }; }
 			summary.guideSigns += placeRoadside(roads, way, arc, distanceList(rows));
 		}
 		// 料金所の先の分岐（方面の門型）と、取付道路の入口の方向。
@@ -2716,7 +2934,7 @@ namespace ExpresswayNetwork
 			if (const auto* access = roads.getEdge(split.access))
 			{
 				const float lateral = -(c.expressway_accessMedian * .5f + c.expressway_accessLaneWidth + c.expressway_accessShoulder + c.expressway_accessSidewalk * .5f);
-				summary.guideSigns += placeFace(roads, split.access, access->nodeA, Min(20.0, access->length * .3), entranceDirection(route, split.entrance), lateral) >= 0;
+				summary.guideSigns += placeFace(roads, split.access, access->nodeA, Min(20.0, access->length * .3), entranceDirection(route, split.number, split.entrance), lateral) >= 0;
 			}
 		}
 		// 車間距離確認区間: 各車道の起点から一定距離の、分岐から離れた地上区間に 1 か所。
