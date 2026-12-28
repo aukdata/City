@@ -2715,9 +2715,9 @@ namespace ExpresswayNetwork
 				const String number = Format(&ic - route.interchanges.data() + 1);
 				const SignPlace exitPlace = signPlace(ic.name, ic.reading);
 				const auto destinations = exitPlaces(static_cast<size_t>(ic.town), plazaPoint);
-				for (const auto& [carriageway, node] : { std::pair{ farIndex, farSignNode }, std::pair{ nearIndex, nearSignNode } })
+				for (const auto& [carriageway, signNode] : { std::pair{ farIndex, farSignNode }, std::pair{ nearIndex, nearSignNode } })
 				{
-					pendingSigns << ExitSigns{ .kind = ExitSigns::Kind::Interchange, .carriageway = carriageway, .index = node, .number = number, .fullName = ic.name,
+					pendingSigns << ExitSigns{ .kind = ExitSigns::Kind::Interchange, .carriageway = carriageway, .index = signNode, .number = number, .fullName = ic.name,
 						.place = exitPlace, .destinations = destinations, .nationalRoute = connectedNode ? nationalRouteAt(*connectedNode) : 0 };
 				}
 				builtExits[index] << BuiltExit{ s, number, exitPlace, placeOf(static_cast<size_t>(ic.town)) };
