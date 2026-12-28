@@ -498,6 +498,14 @@ void GameScene::processPlaytestCommand()
 			for (float s=0;s<=bez->totalLength;s+=2) { const Vec3 p=bez->positionAt(s);nearest=Min(nearest,Vec2{p.x,p.z}.distanceFrom(at)); }
 			if (nearest>radius) { continue; }
 			String roadbed;for (const auto& part:edge.parts) { if (part.type==RoadPartType::Roadbed) { roadbed=part.defId; } }
+			for (const auto& sign:m_network.guideSigns())
+			{
+				if (sign.id<0 || sign.parentEdgeId!=edge.id) { continue; }
+				const float arc=sign.nodeEndId==edge.nodeA ? edge.cutoffA+sign.arcOffset : bez->totalLength-edge.cutoffB-sign.arcOffset;
+				const Vec3 p=bez->positionAt(Clamp(arc,0.0f,bez->totalLength)),t=bez->tangentAt(Clamp(arc,0.0f,bez->totalLength))*(sign.nodeEndId==edge.nodeA ? 1 : -1);
+				String text;for (const auto& element:sign.elements) { if (!element.text.isEmpty()) { text+=element.text+U"/"; } }
+				DBG_LOG(U"[GuideSignNear] edge={} at=({:.0f},{:.1f},{:.0f}) viewYaw={:.2f} text={}"_fmt(edge.id,p.x,p.y,p.z,Atan2(-t.x,-t.z),text));
+			}
 			const Vec3 a=bez->positionAt(0),z=bez->positionAt(bez->totalLength);
 			double cover=-Math::Inf;Vec3 deepest{};for (float s=0;s<=bez->totalLength;s+=4) { const Vec3 p=bez->positionAt(s);const double d=m_world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z))-p.y;if (d>cover) { cover=d;deepest=p; } }
 			DBG_LOG(U"[EdgeNear] edge={} maxCover={:.1f} at=({:.0f},{:.1f},{:.0f})"_fmt(edge.id,cover,deepest.x,deepest.y,deepest.z));

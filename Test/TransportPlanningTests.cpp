@@ -356,10 +356,10 @@ void registerTransportPlanningTests(TestRunner& runner)
 		}
 		for (RoadSignType type:{RoadSignType::RoadName,RoadSignType::Municipality})
 		{
-			RenderTexture target{768,256,ColorF{0,0}};
-			{ const ScopedRenderTarget2D scope{target};const ScopedRenderStates2D blend{BlendState::Opaque};SignArtwork::draw(type,0,font,type==RoadSignType::RoadName ? U"青葉駅前通り" : U"川原町"); }Graphics2D::Flush();
+			const Size face=SignArtwork::textureSize(type);RenderTexture target{face,ColorF{0,0}};
+			{ const ScopedRenderTarget2D scope{target};const ScopedRenderStates2D blend{BlendState::Opaque};SignArtwork::draw(type,0,font,type==RoadSignType::RoadName ? U"青葉駅前通り" : U"川原町\nKawahara Town"); }Graphics2D::Flush();
 			Image image;target.readAsImage(image);image.save(current+U"Screenshot/new_sign_{}.png"_fmt(static_cast<int>(type)));
-			context.expect(image[Point{384,140}].a>0,U"Wide plaques render into their full-size texture");
+			context.expect(image[Point{face.x/2,140}].a>0,U"Wide plaques render into their full-size texture");
 		}
 		TrainNetwork network;Array<int> nodes,edges;
 		for (int index=0;index<=6;++index) {nodes << network.addNode({index*30.0,0,index*index*1.2});}

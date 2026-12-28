@@ -174,12 +174,18 @@ Array<GuideSignEntry> GuideSign::resolveDestinations(
 - `RoadRenderer::m_guideSignTexCache : HashTable<uint64, RenderTexture>`
 - キー: `kind` + `entries` のハッシュ
 - 合成内容:
-  - 背景: 青 `ColorF{ 0.05, 0.20, 0.55 }`、白縁 4px
+  - 背景: 青 `GuideSign::kDefaultBgColor`（sRGB 21,87,161）、角の丸い白縁。色は sRGB で持ち、sRGB 形式の板面へ描くときだけ `renderContents(..., linearTarget=true)` で線形へ戻す
   - 各エントリ: 和文（大）+ ローマ字（小）+ 距離 or 矢印
   - フォント: 既存 `FontAsset(Asset::*)` から日本語対応フォントを流用（Arial + 日本語）
 - 小型標識は `m_signTextures`（種別・数値・文字列）、大型案内標識は `m_guideSignTexCache`（板面内容）を使う。描画実装は `RoadRenderer_Signs.cpp` に集約する。
 
 案内標識の板面は小型標識と同じ local −Z 正面・U右向き・V下向きへ統一する。裏板は模様を共有しない。詳細は [標識の表裏](20_road_object_spec.md#標識の表裏と曲がり方向2026-09-15)。
+
+### 4.3.1 取付高さと高速道路の様式（2026-12-28）
+
+- 片持ちの板は下端 5.0m（設置基準の標準）、門型は 5.2m、車間確認などの小さな板（幅 3m・高さ 2m 未満）は路側式の 1.8m に揃える（`RoadRenderer_Signs.cpp` の `guideMount`）。柱は板の高さへ伸ばす。
+- 高速道路の出口は標識令に合わせる。109（2km 前）→ 110-A（1km・500m 前。上段に行き先、下段左に白地の出口番号、右に「出口 EXIT」と距離）→ 112-A（下段に左上への矢印）→ 113-A（分岐点。矢印と「出口 EXIT」、下に番号と IC 名）。
+- 自動車専用道には一方通行・指定方向外進行禁止を自動配置しない。進入禁止は、一般道から逆向きに入り得る所だけに立てる。
 
 ### 4.4 描画タイミング
 

@@ -15,6 +15,7 @@ namespace Asset
 	constexpr StringView Asphalt          = U"Tex_Asphalt";
 	constexpr StringView Concrete         = U"Tex_Concrete";
 	constexpr StringView NationalRoadSign = U"Tex_NationalRoadSign";  ///< 案内・国道おにぎり（地）
+	constexpr StringView NationalRoadSignBoard = U"Tex_NationalRoadSignBoard";  ///< 同上。sRGB の標識板へ合成する線形読み込み版
 	constexpr StringView StopSign         = U"Tex_StopSign";           ///< 規制・一時停止「止まれ」
 	constexpr StringView YieldSign        = U"Tex_YieldSign";          ///< 規制・徐行
 	constexpr StringView NoEntrySign      = U"Tex_NoEntrySign";        ///< 規制・車両進入禁止 (303)

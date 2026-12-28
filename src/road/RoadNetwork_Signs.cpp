@@ -58,10 +58,11 @@ void RoadNetwork::recomputeAutoGuideSignsForNode(int nodeId, const GuideSign::Au
 	}
 	Optional<GuideSign::AutoPlacementClearance> localClearance;
 	if (!clearance) { clearance = &localClearance.emplace(*this); }
-	for (auto& sign : inferAutoGuideSigns(*node, *clearance)) { addGuideSign(std::move(sign)); }
+	for (auto& sign : inferAutoGuideSigns(*node, *clearance, nullptr)) { addGuideSign(std::move(sign)); }
 }
 
-Array<GuideSignPlacement> RoadNetwork::inferAutoGuideSigns(const RoadNode& node, const GuideSign::AutoPlacementClearance& clearance) const
+Array<GuideSignPlacement> RoadNetwork::inferAutoGuideSigns(const RoadNode& node, const GuideSign::AutoPlacementClearance& clearance,
+	const GuideSign::DestinationRouter* router) const
 {
 	Array<GuideSignPlacement> result;
 	for (const auto& att : node.attachments)
@@ -71,7 +72,7 @@ Array<GuideSignPlacement> RoadNetwork::inferAutoGuideSigns(const RoadNode& node,
 		{
 			continue;
 		}
-		for (auto& sign : GuideSign::InferAutoForEdge(*edge, *this, &clearance))
+		for (auto& sign : GuideSign::InferAutoForEdge(*edge, *this, &clearance, router))
 		{
 			if (sign.sourceNodeId != node.id)
 			{
@@ -90,6 +91,7 @@ Array<GuideSignPlacement> RoadNetwork::inferAutoGuideSigns(const RoadNode& node,
 void RoadNetwork::recomputeAllAutoGuideSigns()
 {
 	const GuideSign::AutoPlacementClearance clearance{ *this };
+	const GuideSign::DestinationRouter router{ *this };
 	Array<int> obsolete;
 	for (const auto& sign : m_guideSigns)
 	{
@@ -103,10 +105,32 @@ void RoadNetwork::recomputeAllAutoGuideSigns()
 	{
 		for (size_t i = task*kNodesPerTask; i < Min(m_nodes.size(), (task+1)*kNodesPerTask); ++i)
 		{
-			if (m_nodes[i].id >= 0) { inferred[i] = inferAutoGuideSigns(m_nodes[i], clearance); }
+			if (m_nodes[i].id >= 0) { inferred[i] = inferAutoGuideSigns(m_nodes[i], clearance, &router); }
 		}
 	});
-	for (auto& signs : inferred) { for (auto& sign : signs) { addGuideSign(std::move(sign)); } }
+	// 交差点が続く所では、同じ向きの標識が重ならないよう間隔を空ける。
+	struct Placed { GuideSignKind kind; Vec2 position, facing; };
+	Array<Placed> placed;
+	for (auto& signs : inferred)
+	{
+		for (auto& sign : signs)
+		{
+			const auto* edge = getEdge(sign.parentEdgeId);
+			const auto curve = getBezier(sign.parentEdgeId);
+			if (!edge || !curve) { continue; }
+			const bool atA = sign.nodeEndId == edge->nodeA;
+			const float arc = atA ? edge->cutoffA + sign.arcOffset : curve->totalLength - edge->cutoffB - sign.arcOffset;
+			const Vec3 at = curve->positionAt(arc), tangent = curve->tangentAt(arc) * (atA ? 1 : -1);
+			const Placed item{ sign.kind, Vec2{ at.x, at.z }, Vec2{ tangent.x, tangent.z }.normalized() };
+			const double spacing = sign.kind == GuideSignKind::DirectionArrow ? GuideSign::kArrowSpacing_m : GuideSign::kDistanceSpacing_m;
+			constexpr double kApart_m = 20.0;  // 向きや種類が違っても、板どうしが重ならない間隔
+			if (placed.any([&](const Placed& other) { return other.position.distanceFromSq(item.position) < Math::Square(kApart_m); })) { continue; }
+			if (placed.any([&](const Placed& other)
+				{ return other.kind == item.kind && other.facing.dot(item.facing) > .5 && other.position.distanceFromSq(item.position) < Math::Square(spacing); })) { continue; }
+			placed << item;
+			addGuideSign(std::move(sign));
+		}
+	}
 	int generated=0, violations=0;
 	for (const auto& sign : m_guideSigns)
 	{
@@ -115,8 +139,8 @@ void RoadNetwork::recomputeAllAutoGuideSigns()
 		const auto curve=getBezier(sign.parentEdgeId);
 		if (!edge || !curve) { continue; }
 		++generated;
-		const float arc=sign.nodeEndId==edge->nodeA?sign.arcOffset:curve->totalLength-sign.arcOffset;
-		if (!clearance.allows(curve->positionAt(arc),edge->totalWidth()*0.5+4.0)) { ++violations; }
+		const float arc=sign.nodeEndId==edge->nodeA?edge->cutoffA+sign.arcOffset:curve->totalLength-edge->cutoffB-sign.arcOffset;
+		if (!clearance.allows(curve->positionAt(arc),GuideSign::AutoPlacementClearance::kPostRadius)) { ++violations; }
 	}
 	DBG_LOG(U"[GuideSignClearance] generated={} exclusionViolations={} clearanceM=30"_fmt(generated,violations));
 }

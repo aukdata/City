@@ -61,7 +61,32 @@ static bool signTransforms(const CubicBezier& bezier, const Heights& world,
 
 namespace
 {
+	/// @brief 共通の柱を板の高さまで伸ばす。板の中心から 0.25m 上で終わらせ、板の裏に隠す。
+	Mat4x4 stretchedPole(const Mat4x4& pole, float boardCenter)
+	{
+		return Mat4x4::Scale(Float3{ 1, (boardCenter + .25f) / RoadSign::kDefaultPoleHeight_m, 1 }) * pole;
+	}
+
 	constexpr float kGantryClearance = 5.2f;  ///< 門型標識の板の下端の路面からの高さ [m]（建築限界 4.5m に余裕）
+
+	/// @brief 案内標識の板の中心（柱からの相対位置 [m]）と、共通の柱に掛ける変換。
+	struct GuideMount { float x, y, z; Mat4x4 pole; };
+
+	/// @brief 案内標識の取付位置。
+	/// @details 片持ちは板の下端を設置基準の標準 5.0m に揃え、柱をその高さへ伸ばす。門型は梁に掛ける。
+	///   柱は進行方向の左の路側に立つので、模型を半回転して腕を運転者から見て右（車道の上）へ出す。
+	///   車間確認などの小さな板は車線の上へ張り出さないため、路側式の標準 1.8m を下端にする。
+	GuideMount guideMount(const GuideSignPlacement& sign, const SizeF& size, const GuideSign::PoleMetadata& meta)
+	{
+		const float half = static_cast<float>(size.y) * .5f;
+		if (sign.overhead) { return { 0, kGantryClearance + half, .35f, Mat4x4::Identity() }; }
+		const bool small = size.x < 3.0 && size.y < 2.0;
+		const float y = (small ? 1.8f : 5.0f) + half;
+		const float across = small ? .3f : 1.0f;
+		// 小さい板は柱に寄せ、板の端が柱のすぐ脇に来るようにする。
+		const float x = Min(meta.offsetX, static_cast<float>(size.x) * .5f + .4f);
+		return { small ? meta.offsetX * across : x, y, meta.offsetZ, Mat4x4::Scale(Float3{ across, y / meta.offsetY, 1 }) * Mat4x4::RotateY(Math::PiF) };
+	}
 
 	/// @brief 門型の柱と梁（トラス）をワールド座標で作る。柱は路側の外、梁は板の裏。
 	template<class Heights>
@@ -146,14 +171,14 @@ Array<RoadRenderer::SignDraw> RoadRenderer::buildEdgeSignMeshes(
 		Vec3   poleTop;
 		const auto& meta = RoadSign::poleMetadata();
 		if (!computeSignTransforms(*bez, world, arc, sp.lateralOffset, boardFacesTan,
-		                           meta.offsetX, meta.offsetY, meta.offsetZ,
+		                           meta.offsetX, RoadSign::boardCenterHeight(sp.type,*edge), meta.offsetZ,
 		                           *edge, poleMat, boardMat, poleTop))
 		{
 			continue;
 		}
 
 		SignDraw signDraw;
-		signDraw.poleMat  = poleMat;
+		signDraw.poleMat  = stretchedPole(poleMat, RoadSign::boardCenterHeight(sp.type,*edge));
 		signDraw.boardMat = boardMat;
 		signDraw.poleTop  = poleTop;
 		signDraw.type     = sp.type;
@@ -169,9 +194,10 @@ Array<RoadRenderer::SignDraw> RoadRenderer::buildEdgeSignMeshes(
 		{
 			if (!edge->lanes.any([&](const Lane& lane) { return lane.dir==(forward ? LaneDir::Forward : LaneDir::Backward); })) { continue; }
 			SignDraw sign; sign.type=RoadSignType::Municipality; sign.label=forward ? boundary.after : boundary.before;
-			const float lateral=forward ? ext.left-1.4f : ext.right+1.4f;
-			if (computeSignTransforms(*bez,world,boundary.arc,lateral,!forward,meta.offsetX,meta.offsetY,meta.offsetZ,
-				*edge,sign.poleMat,sign.boardMat,sign.poleTop)) { batches << sign; }
+			const float lateral=forward ? ext.left-1.0f : ext.right+1.0f;
+			if (computeSignTransforms(*bez,world,boundary.arc,lateral,!forward,meta.offsetX,RoadSign::boardCenterHeight(sign.type,*edge),meta.offsetZ,
+				*edge,sign.poleMat,sign.boardMat,sign.poleTop))
+			{ sign.poleMat=stretchedPole(sign.poleMat,RoadSign::boardCenterHeight(sign.type,*edge)); batches << sign; }
 		}
 	}
 	return batches;
@@ -206,14 +232,14 @@ Array<RoadRenderer::SignDraw> RoadRenderer::buildSnapshotSigns(const DetailInput
 		Vec3   poleTop;
 		const auto& meta = input.signMeta;
 		if (!signTransforms(*bez, world, arc, sp.lateralOffset, boardFacesTan,
-		                           meta.offsetX, meta.offsetY, meta.offsetZ,
+		                           meta.offsetX, RoadSign::boardCenterHeight(sp.type,*edge), meta.offsetZ,
 		                           *edge, poleMat, boardMat, poleTop))
 		{
 			continue;
 		}
 
 		SignDraw signDraw;
-		signDraw.poleMat  = poleMat;
+		signDraw.poleMat  = stretchedPole(poleMat, RoadSign::boardCenterHeight(sp.type,*edge));
 		signDraw.boardMat = boardMat;
 		signDraw.poleTop  = poleTop;
 		signDraw.type     = sp.type;
@@ -229,9 +255,10 @@ Array<RoadRenderer::SignDraw> RoadRenderer::buildSnapshotSigns(const DetailInput
 		{
 			if (!edge->lanes.any([&](const Lane& lane) { return lane.dir==(forward ? LaneDir::Forward : LaneDir::Backward); })) { continue; }
 			SignDraw sign; sign.type=RoadSignType::Municipality; sign.label=forward ? boundary.after : boundary.before;
-			const float lateral=forward ? ext.left-1.4f : ext.right+1.4f;
-			if (signTransforms(*bez,world,boundary.arc,lateral,!forward,meta.offsetX,meta.offsetY,meta.offsetZ,
-				*edge,sign.poleMat,sign.boardMat,sign.poleTop)) { batches << sign; }
+			const float lateral=forward ? ext.left-1.0f : ext.right+1.0f;
+			if (signTransforms(*bez,world,boundary.arc,lateral,!forward,meta.offsetX,RoadSign::boardCenterHeight(sign.type,*edge),meta.offsetZ,
+				*edge,sign.poleMat,sign.boardMat,sign.poleTop))
+			{ sign.poleMat=stretchedPole(sign.poleMat,RoadSign::boardCenterHeight(sign.type,*edge)); batches << sign; }
 		}
 	}
 	return batches;
@@ -265,10 +292,11 @@ Array<RoadRenderer::SignDraw> RoadRenderer::buildRouteSignDraws(
 			const auto add=[&](RoadSignType type,String label,float offset)
 			{
 				SignDraw sign;sign.type=type;sign.auxNumber=route.number;sign.label=std::move(label);
-				const float margin=SignArtwork::wide(type) ? 1.5f : .9f;
+				const float margin=static_cast<float>(SignArtwork::boardSize(type).x*.5+.3);
 				const float lateral=forward ? ext.left-margin : ext.right+margin;
 				if (computeSignTransforms(*curve,world,Clamp(arc+offset,5.0f,curve->totalLength-5),lateral,!forward,
-					meta.offsetX,meta.offsetY,meta.offsetZ,*edge,sign.poleMat,sign.boardMat,sign.poleTop)) { out << sign; }
+					meta.offsetX,RoadSign::boardCenterHeight(type,*edge),meta.offsetZ,*edge,sign.poleMat,sign.boardMat,sign.poleTop))
+				{ sign.poleMat=stretchedPole(sign.poleMat,RoadSign::boardCenterHeight(type,*edge)); out << sign; }
 			};
 			const bool numbered=route.number>0 && (route.kind==RoadRouteKind::NationalRoute || route.kind==RoadRouteKind::PrefectureRoute);
 			if (numbered) { add(route.kind==RoadRouteKind::NationalRoute ? RoadSignType::NationalRoute : RoadSignType::PrefectureRoute,U"",0); }
@@ -361,16 +389,14 @@ namespace
 void RoadRenderer::prepareSignTextures()
 {
 	// 実際に画面へ出た看板だけを合成する。文字・番号・種別で共有する。
-	constexpr uint32 kFaceSize = 256;
-	constexpr uint32 kWideFaceWidth = 768;
 	for (const auto& [key, sign] : m_pendingSignTextures)
 	{
-		RenderTexture texture{ SignArtwork::wide(sign.type) ? kWideFaceWidth : kFaceSize, kFaceSize,
+		RenderTexture texture{ SignArtwork::textureSize(sign.type),
 			ColorF{0, 0}, TextureFormat::R8G8B8A8_Unorm_SRGB, HasDepth::No, HasMipMap::Yes };
 		{
 			const ScopedRenderTarget2D target{ texture };
 			const ScopedRenderStates2D blend{ BlendState::Opaque };
-			SignArtwork::draw(sign.type, sign.auxNumber, FontAsset(Asset::CJK14), sign.label);
+			SignArtwork::draw(sign.type, sign.auxNumber, FontAsset(Asset::CJK14), sign.label, true);
 			Graphics2D::Flush();
 		}
 		texture.generateMips();
@@ -459,18 +485,15 @@ namespace
 	{
 		const auto   bs      = GuideSign::computeBoardSizeFor(g);
 		const Size   texSize = GuideSign::guideSignTexSize(bs.width, bs.height);
-		const ColorF bg      = GuideSign::resolveBgColor(g.bgColor);
-
-		// SRGB フォーマットへのクリア色は linear 値として解釈されて sRGB 符号化される。
-		// bgColor (21/255, 87/255, 161/255) を linear とみなして encode した結果が物理バイトに
-		// 入るため、3D でサンプリングしたとき国道アイコン PNG（Mipped / Unorm 読み込み）と
-		// 同じ明るめの青 ≒ (94,193,230) で表示され両者の色味が一致する。
+		// SRGB フォーマットへの描画色は線形値として符号化される。標識の色は sRGB で持っているため、
+		// 線形へ戻して渡す（戻さないと濃い青 (21,87,161) が水色 (94,193,230) に見える）。
+		const ColorF bg      = GuideSign::resolveBgColor(g.bgColor).removeSRGBCurve();
 		RenderTexture rt{ static_cast<uint32>(texSize.x), static_cast<uint32>(texSize.y), bg,
 		                  TextureFormat::R8G8B8A8_Unorm_SRGB };
 		{
 			const ScopedRenderTarget2D target{ rt };
 			const ScopedRenderStates2D blend{ BlendState::Default2D };
-			GuideSign::renderContents(g, texSize, fontJa, fontNum);
+			GuideSign::renderContents(g, texSize, fontJa, fontNum, true);
 			Graphics2D::Flush();
 		}
 		rt.generateMips();
@@ -523,14 +546,13 @@ Optional<RoadRenderer::GuideSignDraw> RoadRenderer::buildGuideSignDraw(
 	const float arc = atA ? cutoff + sign.arcOffset : curve->totalLength - cutoff - sign.arcOffset;
 	const auto& meta = GuideSign::poleMetadata();
 	GuideSignDraw draw;
-	const auto size = GuideSign::computeBoardSizeFor(sign);
+	const auto size = GuideSign::mountedBoardSize(sign, *edge);
 	// 門型は板の中心を車線の上に置き、下端を建築限界より上へ。柱は板ごとの左右の位置に立てる。
-	const float boardX = sign.overhead ? 0.0f : meta.offsetX;
-	const float boardY = sign.overhead ? kGantryClearance + static_cast<float>(size.height) * .5f : meta.offsetY;
-	const float boardZ = sign.overhead ? .35f : meta.offsetZ;
+	const GuideMount mount = guideMount(sign, SizeF{ size.width, size.height }, meta);
 	if (!computeSignTransforms(*curve, world, arc, sign.lateralOffset, !atA,
-		boardX, boardY, boardZ, *edge,
+		mount.x, mount.y, mount.z, *edge,
 		draw.poleMat, draw.boardMat, draw.poleTop)) { return none; }
+	draw.poleMat = mount.pole * draw.poleMat;
 	draw.overhead = sign.overhead;
 	if (sign.overhead)
 	{
@@ -556,13 +578,12 @@ Array<RoadRenderer::GuideSignMeshData> RoadRenderer::buildSnapshotGuides(const D
 		const float arc = atA ? cutoff + sign.arcOffset : curve->totalLength - cutoff - sign.arcOffset;
 		const auto& meta = input.guideMeta;
 		GuideSignMeshData draw;
-		const auto size = GuideSign::computeBoardSizeFor(sign);
-		const float boardX = sign.overhead ? 0.0f : meta.offsetX;
-		const float boardY = sign.overhead ? kGantryClearance + static_cast<float>(size.height) * .5f : meta.offsetY;
-		const float boardZ = sign.overhead ? .35f : meta.offsetZ;
+		const auto size = GuideSign::mountedBoardSize(sign, *edge);
+		const GuideMount mount = guideMount(sign, SizeF{ size.width, size.height }, meta);
 		if (!signTransforms(*curve, world, arc, sign.lateralOffset, !atA,
-			boardX, boardY, boardZ, *edge,
+			mount.x, mount.y, mount.z, *edge,
 			draw.poleMat, draw.boardMat, draw.poleTop)) { continue; }
+		draw.poleMat = mount.pole * draw.poleMat;
 		draw.overhead = sign.overhead;
 		if (sign.overhead)
 		{

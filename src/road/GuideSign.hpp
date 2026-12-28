@@ -21,13 +21,12 @@ namespace GuideSignLayout
 		constexpr float ArrowTopY       = 0.26f;   ///< 直進矢印の先端 Y 比
 		constexpr float ArrowBotY       = 0.93f;   ///< 矢印末端 Y 比
 		constexpr float ArmCy           = 0.575f;  ///< 水平アーム Y 比
-		constexpr float LeftArmEndX     = 0.28f;   ///< 左アーム先端 X 比（inset 基準 +）
+		constexpr float SideArmEndX     = 0.05f;   ///< 左右アーム先端と縁の間隔 X 比
 		constexpr float UpTextCy        = 0.12f;   ///< 上部地名 Y 比
 		constexpr float UpTextH         = 0.13f;   ///< 上部地名高さ比
 
 		constexpr double ReferenceTexHeight = 540.0;  ///< 要素配置計算に使う基準テクスチャ高さ [px]
-		constexpr double SideArmLengthScale = 1.2;    ///< 側方アーム長 = 基準長 * SideArmLengthScale
-		constexpr float  SideTextDy         = 0.055f; ///< 側方アームテキストの Y オフセット（ArmCy 基準、上方向）
+		constexpr float  SideTextDy         = 0.205f; ///< 左右の地名の Y オフセット（アーム中心から上へ）
 		constexpr float  RouteIconScale     = 0.165f; ///< 国道アイコンの Y 比スケール
 	}
 }
@@ -58,7 +57,7 @@ namespace GuideSign
 	constexpr double kTexturePxPerM = 180.0;  ///< 板面テクスチャの解像度 [px/m]（Arrow の arrowLength はこの px 単位）
 
 	constexpr float  kPoleHeight_m     = 3.5f;   ///< ポール高さ既定値 [m]
-	constexpr float  kSideMargin_m     = 0.5f;   ///< 路肩外側へのマージン [m]
+	constexpr float  kSideMargin_m     = 0.6f;   ///< 縁石・側溝の外から柱までの距離 [m]
 	constexpr double kBoardRowHeight_m = 0.35;   ///< 1 行分の高さ [m]
 	constexpr double kBoardPadding_m   = 0.15;   ///< 上下パディング [m]
 	constexpr double kBoardCharWidth_m = 0.45;   ///< 文字幅推定 [m/文字]
@@ -67,8 +66,10 @@ namespace GuideSign
 	// 自動配置パラメータ（106）
 	constexpr float  kAutoPlaceArcOffset_m   = 150.0f;  ///< ノード端からの距離 [m]
 	constexpr int    kMaxEntriesPerPanel     = 3;       ///< 最大エントリ数
-	constexpr float  kMaxSearchDistance_km   = 50.0f;   ///< 探索打ち切り距離
-	constexpr int    kMaxSearchDepth         = 30;      ///< 探索打ち切り深度（エッジ本数）
+	constexpr float  kOpposingGap_m          = 25.0f;   ///< 向かい合う 106 と 108の2 を道なりにずらす距離 [m]
+	constexpr float  kNearestDestination_m   = 500.0f;  ///< これより近い地名は案内しない [m]
+	constexpr double kArrowSpacing_m         = 150.0;   ///< 同じ向きの 108の2 の最小間隔 [m]
+	constexpr double kDistanceSpacing_m      = 2500.0;  ///< 同じ向きの 106 の最小間隔 [m]
 
 	// 自動配置パラメータ（108の2）
 	constexpr float  kArrowPlaceArcOffset_m  = 100.0f;  ///< 交差点手前距離 [m]
@@ -86,6 +87,9 @@ namespace GuideSign
 
 	/// @brief 上書き指定を加味した板寸法を返す（elements の内容から推定）
 	BoardSize computeBoardSizeFor(const GuideSignPlacement& g);
+
+	/// @brief 道路に取り付ける板の寸法。自動配置の標識は、片側1車線の道では文字の小さい板（0.7倍）にする。
+	BoardSize mountedBoardSize(const GuideSignPlacement& g, const RoadEdge& edge);
 
 	/// @brief プロシージャル平面四角形のメッシュ（看板本体）
 	/// @details ローカル座標: 原点=板中心、X 右・Y 上・Z 前面法線(+Z)。
@@ -129,14 +133,17 @@ namespace GuideSign
 
 	/// @brief 案内標識の内容を 2D キャンバスに描画する（合成）
 	/// @details 呼び出し前に ScopedRenderTarget2D 等でターゲットを設定すること。
+	/// @param linearTarget 描画先が sRGB 形式で、渡した色が線形値として扱われる場合は true。
+	///   板・枠・文字・国道の盾の色を線形へ戻し、実物の濃い色で見えるようにする。
 	void renderContents(const GuideSignPlacement& g, const Size& texSize,
-	                    const Font& fontJa, const Font& fontNum);
+	                    const Font& fontJa, const Font& fontNum, bool linearTarget = false);
 
 	/// @brief Spatial exclusion zones around nodes with at least three live approaches.
 	class AutoPlacementClearance
 	{
 	public:
 		static constexpr double kJunctionClearance = 30.0;
+		static constexpr double kPostRadius = 2.0;  ///< 柱と基礎の余裕 [m]
 		explicit AutoPlacementClearance(const RoadNetwork& network);
 		[[nodiscard]] bool allows(const Vec3& position, double furnitureRadius = 0.0) const;
 	private:
@@ -144,6 +151,22 @@ namespace GuideSign
 		HashTable<Point, Array<Circle>> m_cells;
 	};
 
+	/// @brief 幹線道路（国道・県道）の網で、地名ごとの最短経路の距離を持つ。
+	/// @details 交差点のある枝が、その地名への最短経路に当たるかを判定する。どの枝にも同じ地名を出さず、
+	///   遠くの市町まで案内できるようにする。案内する範囲は地名の階層で決める（都市は全域、町は 20km、集落は 7km）。
+	class DestinationRouter
+	{
+	public:
+		struct Ahead { int destination = -1; float distance = 0; };  ///< namedDestinations の添字と道のり [m]
+		explicit DestinationRouter(const RoadNetwork& network);
+		/// @brief nodeId から edgeId へ進むのが最短になる地名を、近い順に返す。
+		[[nodiscard]] Array<Ahead> ahead(const RoadEdge& edge, int nodeId) const;
+		[[nodiscard]] static bool isTrunk(const RoadEdge& edge);
+	private:
+		Array<HashTable<int, float>> m_distances;  ///< 地名ごとの、節点から地名までの道のり [m]
+	};
+
 	/// @brief 1エッジ分の自動生成 DirectionDistance 標識を作る
-	Array<GuideSignPlacement> InferAutoForEdge(const RoadEdge& edge, const RoadNetwork& network, const AutoPlacementClearance* clearance = nullptr);
+	Array<GuideSignPlacement> InferAutoForEdge(const RoadEdge& edge, const RoadNetwork& network, const AutoPlacementClearance* clearance = nullptr,
+		const DestinationRouter* router = nullptr);
 }

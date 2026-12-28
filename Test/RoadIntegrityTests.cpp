@@ -460,17 +460,25 @@ void registerRoadIntegrityTests(TestRunner& runner)
 		network.addRoute(RoadRouteKind::NationalRoute,U"国道101",routeEdges,101);
 		for (int i=0;i<5;++i)
 		{
-			const int branch=network.addNode({i*spacing,20,150});
+			const int branch=network.addNode({i*spacing,20,900});
 			add(centers[i],branch);
-			network.addNamedDestination(branch,U"市街地",U"shigaichi",0);
+			network.addNamedDestination(branch,U"市街地{}"_fmt(i),U"shigaichi",0);
 		}
 		double nearest=10000.0;
 		int signs=0;
 		for (const int id : routeEdges) for (const auto& sign : GuideSign::InferAutoForEdge(*network.getEdge(id),network))
 		{
 			++signs;
+			// 108の2 は、どの枝にも違う地名を書く。
+			HashSet<String> names;
+			int labels=0;
+			for (const auto& element : sign.elements)
+			{
+				if (sign.kind==GuideSignKind::DirectionArrow && element.kind==SignElementKind::Text) { ++labels;names.insert(element.text); }
+			}
+			context.expect(labels==static_cast<int>(names.size()),U"A direction sign never repeats one place on several arms");
 			const auto* edge=network.getEdge(sign.parentEdgeId);
-			const Vec3 position=network.getBezier(edge->id)->positionAt(sign.nodeEndId==edge->nodeA?sign.arcOffset:edge->length-sign.arcOffset);
+			const Vec3 position=network.getBezier(edge->id)->positionAt(sign.nodeEndId==edge->nodeA?edge->cutoffA+sign.arcOffset:edge->length-edge->cutoffB-sign.arcOffset);
 			for (const int nodeId : centers)
 			{
 				const auto* node=network.getNode(nodeId);

@@ -14,7 +14,7 @@ namespace RoadSign
 	constexpr double kPoleRadius_m   = 0.03;   ///< ポール半径 (φ60mm)
 	constexpr double kRouteBoardSize_m = 0.8;  ///< 国道標識（おにぎり）: 外接サイズ
 	constexpr double kBoardCenterFromPoleTop_m = 0.4; ///< ポール頂上から看板中心までの距離 [m]
-	constexpr double kSideMargin_m   = 0.5;    ///< 路肩外側へのマージン [m]
+	constexpr double kSideMargin_m   = 0.6;    ///< 縁石・側溝の外から柱までの距離 [m]（板の端で 25cm 以上空く）
 	constexpr float  kDefaultPoleHeight_m = 2.5f;    ///< 規制標識のポール高さ既定値
 	constexpr float  kRoutePoleHeight_m   = 3.5f;    ///< 国道標識のポール高さ既定値
 	constexpr float  kBoardForwardShift_m = 0.05f;   ///< 看板をポール正面に出すためのオフセット [m]
@@ -75,7 +75,10 @@ namespace RoadSign
 	/// @brief 看板中心がポール頂上から下方向に何 m 下がった位置かを返す
 	double BoardCenterFromPoleTop(RoadSignType type);
 
-	/// @brief Roadbed 部品の左端 / 右端オフセット [m]
+	/// @brief 板の中心の高さ [m]。歩道のある道では歩行者の頭上を空ける。
+	float boardCenterHeight(RoadSignType type, const RoadEdge& edge);
+
+	/// @brief 車道側（路盤・路肩・側溝・縁石）の左端 / 右端オフセット [m]。標識の柱はこの外に立てる。
 	/// @details Roadbed が無い場合は ±totalWidth/2 にフォールバック
 	struct RoadbedExtents { float left; float right; };
 	RoadbedExtents roadbedExtentsOf(const RoadEdge& edge);

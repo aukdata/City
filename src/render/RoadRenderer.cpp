@@ -918,7 +918,9 @@ Optional<double> RoadRenderer::guideSignHitDistance(int signId, const RoadNetwor
 		const auto draw = buildGuideSignDraw(sign, network, world);
 		if (!draw) { return none; }
 		const MeshData pole = GuideSign::CreatePoleMesh();
-		const auto size = GuideSign::computeBoardSizeFor(sign);
+		const auto* edge = network.getEdge(sign.parentEdgeId);
+		if (!edge) { return none; }
+		const auto size = GuideSign::mountedBoardSize(sign, *edge);
 		const MeshData board = GuideSign::CreateBoardMesh(size.width, size.height);
 		const auto poleHit = WorldSelection::meshDistance(ray, pole.vertices, pole.indices, draw->poleMat);
 		const auto boardHit = WorldSelection::meshDistance(ray, board.vertices, board.indices, draw->boardMat);

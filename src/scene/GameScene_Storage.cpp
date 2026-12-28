@@ -584,7 +584,7 @@ bool GameScene::loadGame()
 	m_roadRenderer.setMunicipalityLookup([this](Vec2 point)
 	{
 		const int id=m_districtHierarchy.at(point,0);
-		return id>=0 ? m_districtHierarchy.areas[id].name : U"";
+		return id>=0 ? m_districtHierarchy.areas[id].name + U"\n" + m_districtHierarchy.areas[id].reading : U"";
 	});
 	if (restoreSnapshot)
 	{

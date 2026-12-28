@@ -195,6 +195,42 @@ void registerMapTransportTests(TestRunner& runner)
 			notices += (km && (value2 || value1)) || value500;
 		}
 		context.expect(overhead >= 2 && gantries >= 1, U"{}: exit signs hang over the carriageway on gantries ({} overhead, {} gantries)"_fmt(label, overhead, gantries));
+		// 標識令 110・112: 行き先は上段、番号・「出口」・距離は下段。
+		int exitBoards = 0, upsideDown = 0;
+		for (const auto& sign : roads.guideSigns())
+		{
+			const auto* edge = sign.id < 0 ? nullptr : roads.getEdge(sign.parentEdgeId);
+			if (!edge || edge->roadType != RoadType::Expressway || !sign.overhead) { continue; }
+			double exitRow = -1, placeRow = 2;
+			for (const auto& element : sign.elements)
+			{
+				if (element.kind != SignElementKind::Text || element.reading.isEmpty()) { continue; }
+				if (element.text == U"出口") { exitRow = element.posY; }
+				else { placeRow = Min<double>(placeRow, element.posY); }
+			}
+			if (exitRow < 0) { continue; }
+			++exitBoards;
+			upsideDown += placeRow > exitRow;
+		}
+		context.expect(exitBoards >= 1 && upsideDown == 0, U"{}: destinations stand above the exit row ({} of {} inverted)"_fmt(label, upsideDown, exitBoards));
+		// 一方通行の継ぎ目や本線どうしの合流に、進入禁止などの規制標識を並べない。
+		int needless = 0;
+		for (const auto& stored : roads.edges())
+		{
+			const auto* edge = roads.getEdge(stored.id);
+			if (!edge || edge->roadType != RoadType::Expressway) { continue; }
+			for (const auto& sign : RoadSign::InferAutoForEdge(*edge, roads))
+			{
+				if (sign.type == RoadSignType::OneWay || sign.type == RoadSignType::DirectionalRestriction) { ++needless; continue; }
+				if (sign.type != RoadSignType::NoEntry) { continue; }
+				needless += roads.getNode(sign.nodeEndId)->attachments.all([&](const EdgeAttachment& other)
+				{
+					const auto* next = roads.getEdge(other.edgeId);
+					return !next || next->roadType == RoadType::Expressway;
+				});
+			}
+		}
+		context.expect(needless == 0, U"{}: no regulatory signs along the one-way carriageways ({})"_fmt(label, needless));
 		context.expect(notices >= 3, U"{}: exits are announced at 2km, 1km and 500m ({} notices)"_fmt(label, notices));
 		// 料金所: 地上（盛土・切土）に置き、屋根の幕板に ETC 専用・ETC/一般・一般の車線表示板を掲げる。
 		int gates = 0, elevatedGates = 0, laneBoards = 0;

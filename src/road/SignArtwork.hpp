@@ -11,28 +11,76 @@ namespace SignArtwork
 			|| type==RoadSignType::DirectionalRestriction || type==RoadSignType::NationalRoute
 			|| type==RoadSignType::PrefectureRoute || type==RoadSignType::SteepGrade || type==RoadSignType::NarrowRoad || type==RoadSignType::LaneReduction || wide(type);
 	}
+	/// @brief 板の寸法 [m]。標識令の基準寸法を、一般道で使われる 1.3〜1.5 倍に拡大した大きさ。
+	inline Vec2 boardSize(RoadSignType type)
+	{
+		switch (type)
+		{
+		case RoadSignType::Municipality: return {1.35,.90};
+		case RoadSignType::RoadName: return {1.20,.36};      // 119-A: 80×24cm
+		case RoadSignType::ClimbingLane: return {1.60,.60};  // 117の2-A: 160×60cm
+		case RoadSignType::OneWay: return {.46,.90};
+		case RoadSignType::PrefectureRoute:
+		case RoadSignType::NationalRoute:
+		case RoadSignType::SpeedLimit:
+		case RoadSignType::NoEntry:
+		case RoadSignType::DirectionalRestriction: return {.60,.60};
+		case RoadSignType::Stop:
+		case RoadSignType::Yield: return {.80,.70};
+		default: return {.90,.90};
+		}
+	}
+	/// @brief 板と同じ縦横比の画像。文字がつぶれないよう高さをそろえる。
+	inline Size textureSize(RoadSignType type)
+	{
+		const Vec2 board=boardSize(type);
+		return wide(type) ? Size{static_cast<int32>(Round(256*board.x/board.y)),256} : Size{256,256};
+	}
 	inline String textureKey(RoadSignType type,int value,StringView label) { return U"{}:{}:{}"_fmt(static_cast<int>(type),value,label); }
 	inline int key(RoadSignType type,int value) { return static_cast<int>(type)*1000+value; }
-	inline void draw(RoadSignType type,int value,const Font& font,StringView label=U"")
+	/// @param linearTarget 描画先が sRGB 形式で、渡した色が線形値として扱われる場合は true。
+	inline void draw(RoadSignType type,int value,const Font& font,StringView label=U"",bool linearTarget=false)
 	{
-		const Color blue{20,62,142},red{202,28,44},yellow{255,199,25};
+		const auto tone=[linearTarget](const Color& color) { return linearTarget ? ColorF{color}.removeSRGBCurve() : ColorF{color}; };
+		const ColorF blue=tone(Color{20,62,142}),red=tone(Color{202,28,44}),yellow=tone(Color{255,199,25});
+		const Vec2 canvas=textureSize(type);
+		const auto line=[&](StringView text,Vec2 centre,double height,double widest,const ColorF& ink)
+		{
+			const double size=Min(height,widest/Max(1.0,font(text).region().w)*font.fontSize());
+			const ScopedRenderStates2D textBlend{BlendState::Default2D};
+			// 標識の文字は太い角ゴシック。基準の書体を少しずつずらして重ね、線を太らせる。
+			for (const Vec2 shift : {Vec2{-1,0},Vec2{1,0},Vec2{0,-1},Vec2{0,1},Vec2{0,0}}) { font(text).drawAt(size,centre+shift*(size*.014),ink); }
+		};
 		if (type==RoadSignType::ClimbingLane)
 		{
-			// 登坂車線の始まり: 青地に白文字の案内板（英字併記）。
-			RectF{4,4,760,248}.draw(blue);
-			RectF{12,12,744,232}.drawFrame(5,Palette::White);
-			const ScopedRenderStates2D textBlend{BlendState::Default2D};
-			font(U"登坂車線").drawAt(104,Vec2{384,104},Palette::White);
-			font(U"SLOWER TRAFFIC LANE").drawAt(40,Vec2{384,196},Palette::White);
+			// 登坂車線（117の2-A）: 青地に白文字、右端に車線が分かれる矢印。
+			RectF{0,0,canvas}.draw(blue);
+			RoundRect{8,8,canvas.x-16,canvas.y-16,18}.drawFrame(6,0,Palette::White);
+			line(U"登坂車線",{canvas.x*.40,100},112,canvas.x*.66,Palette::White);
+			line(U"SLOWER TRAFFIC",{canvas.x*.40,196},54,canvas.x*.66,Palette::White);
+			const double right=canvas.x*.90,left=canvas.x*.80;
+			Line{right,214,right,44}.draw(15,Palette::White);
+			Line{right-10,204,left,150}.draw(13,Palette::White);
+			Line{left,152,left,52}.drawArrow(15,Vec2{42,40},Palette::White);
 		}
-		else if (wide(type))
+		else if (type==RoadSignType::Municipality)
 		{
-			RectF{4,4,760,248}.draw(Palette::White);
-			RectF{12,12,744,232}.drawFrame(5,blue);
-			const double size=Min(80.0,700.0/Max(1.0,font(label).region().w)*font.fontSize());
-			const ScopedRenderStates2D textBlend{BlendState::Default2D};
-			font(label).drawAt(size,Vec2{384,140},blue);
-			font(type==RoadSignType::Municipality ? U"市町村界" : U"通りの名称").drawAt(26,Vec2{384,52},blue);
+			// 市町村（101）: 白地に青の文字と縁。日本語の下にローマ字を添える。
+			RectF{0,0,canvas}.draw(Palette::White);
+			RoundRect{10,10,canvas.x-20,canvas.y-20,20}.drawFrame(7,0,blue);
+			const auto names=String{label}.split(U'\n');
+			const bool reading=names.size()>1 && !names[1].isEmpty();
+			line(names.isEmpty() ? String{} : names[0],{canvas.x*.5,reading ? 100.0 : 128.0},112,canvas.x-64,blue);
+			if (reading) { line(names[1],{canvas.x*.5,194},54,canvas.x-64,blue); }
+		}
+		else if (type==RoadSignType::RoadName)
+		{
+			// 道路の通称名（119-A）: 白地に青文字、道の先を指す青い矢じり。
+			RectF{0,0,canvas}.draw(Palette::White);
+			RoundRect{10,10,canvas.x-20,canvas.y-20,16}.drawFrame(8,0,blue);
+			RectF{22,22,32,canvas.y-44}.draw(blue);
+			Triangle{Vec2{canvas.x-92,24},Vec2{canvas.x-24,canvas.y*.5},Vec2{canvas.x-92,canvas.y-24}}.draw(blue);
+			line(label,{canvas.x*.5-16,canvas.y*.5},128,canvas.x-190,blue);
 		}
 		else if (type==RoadSignType::NationalRoute || type==RoadSignType::PrefectureRoute)
 		{
@@ -40,9 +88,10 @@ namespace SignArtwork
 				? Polygon{Array<Vec2>{{36,22},{220,22},{244,75},{181,218},{128,246},{75,218},{12,75}}}
 				: Polygon{Array<Vec2>{{69,10},{187,10},{247,128},{187,246},{69,246},{9,128}}};
 			board.draw(blue).drawFrame(7,Palette::White);
-			const ScopedRenderStates2D textBlend{BlendState::Default2D};
-			font(type==RoadSignType::NationalRoute ? U"国道" : U"県道").drawAt(27,Vec2{128,51},Palette::White);
-			font(value).drawAt(90,Vec2{128,130},Palette::White);
+			const bool national=type==RoadSignType::NationalRoute;
+			line(national ? U"国道" : U"県道",{128,national ? 54.0 : 52.0},42,96,Palette::White);
+			line(Format(value),{128,national ? 120.0 : 138.0},national ? 92 : 104,national ? 150 : 176,Palette::White);
+			if (national) { line(U"ROUTE",{128,186},34,84,Palette::White); }
 		}
 		else if (type==RoadSignType::DirectionalRestriction)
 		{
@@ -77,8 +126,7 @@ namespace SignArtwork
 		else if (type==RoadSignType::SpeedLimit)
 		{
 			Circle{128,128,124}.draw(Palette::White); Circle{128,128,111}.drawFrame(14,0,red);
-			const ScopedRenderStates2D textBlend{BlendState::Default2D};
-			font(value).drawAt(112,Vec2{128,126},blue);
+			line(Format(value),{128,126},value>=100 ? 108 : 132,172,blue);
 		}
 		else if (type==RoadSignType::OneWay)
 		{

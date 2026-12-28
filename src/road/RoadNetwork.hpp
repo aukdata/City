@@ -6,7 +6,7 @@
 #include "../sim/ParallelJobs.hpp"
 
 class World;
-namespace GuideSign { class AutoPlacementClearance; }
+namespace GuideSign { class AutoPlacementClearance; class DestinationRouter; }
 
 /// @brief 道路グラフ管理クラス
 /// @details エッジ・ノードの追加/削除・交差検出を担う
@@ -222,7 +222,7 @@ public:
 	///   plan/21_guide_sign_spec.md §3 参照。
 	void recomputeAutoGuideSignsForEdge(int edgeId);
 	/// @brief 節点を起点とする自動案内標識を求める。登録はしない。
-	Array<GuideSignPlacement> inferAutoGuideSigns(const RoadNode& node, const GuideSign::AutoPlacementClearance& clearance) const;
+	Array<GuideSignPlacement> inferAutoGuideSigns(const RoadNode& node, const GuideSign::AutoPlacementClearance& clearance, const GuideSign::DestinationRouter* router) const;
 	void recomputeAutoGuideSignsForNode(int nodeId, const GuideSign::AutoPlacementClearance* clearance = nullptr);
 
 	/// @brief 全エッジの自動生成 GuideSign を再構築する

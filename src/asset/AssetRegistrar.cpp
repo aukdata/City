@@ -12,10 +12,9 @@ void RegisterAssets()
 	TextureAsset::Register(Asset::CoastSand,   U"assets/third_party/polyhaven/coast_sand_01/coast_sand_01_diff_1k.jpg", TextureDesc::MippedSRGB);
 	TextureAsset::Register(Asset::Asphalt, U"assets/third_party/polyhaven/asphalt_floor/asphalt_floor_diff_1k.jpg", TextureDesc::MippedSRGB);
 	TextureAsset::Register(Asset::Concrete,    U"assets/third_party/polyhaven/concrete/concrete_diff_1k.jpg", TextureDesc::MippedSRGB);
-	// NationalRoadSign は SRGB RenderTexture 上で案内標識の背景（Rect::draw でクリア色塗り）と
-	// 合成される。PNG 物理バイト (21,87,161) を linear として扱う Mipped（非 SRGB）にすることで、
-	// 背景（Rect.draw）と PNG が同じ明るめの青で 3D 表示されるようにする
+	// 国道の盾は、画面（UI・編集プレビュー）用と、sRGB の標識板へ合成する線形読み込み用を分ける。
 	TextureAsset::Register(Asset::NationalRoadSign, U"assets/signs/guide/national_route.png", TextureDesc::Mipped);
+	TextureAsset::Register(Asset::NationalRoadSignBoard, U"assets/signs/guide/national_route.png", TextureDesc::MippedSRGB);
 	TextureAsset::Register(Asset::StopSign,         U"assets/signs/regulatory/stop.png",      TextureDesc::MippedSRGB);
 	TextureAsset::Register(Asset::YieldSign,        U"assets/signs/regulatory/yield.png",     TextureDesc::MippedSRGB);
 	TextureAsset::Register(Asset::NoEntrySign,      U"assets/signs/regulatory/no_entry.png",  TextureDesc::MippedSRGB);
