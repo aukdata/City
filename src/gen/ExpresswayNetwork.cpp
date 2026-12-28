@@ -1,4 +1,5 @@
 ﻿#include "ExpresswayNetwork.hpp"
+#include "../road/PierLayout.hpp"
 #include "ExpresswayCrossSection.hpp"
 #include "GenerationSettings.hpp"
 #include "RailCostProfile.hpp"
@@ -2780,14 +2781,14 @@ namespace ExpresswayNetwork
 			if (ramp && ramp->useElevation) { ramp->tunnel = true; }
 			DBG_LOG(U"[ExpresswayRampCut] edge={} cut={}"_fmt(id, ramp && !ramp->tunnel));
 		}
-		int piers = 0, elevated = 0, tunnels = 0;
+		int elevated = 0, tunnels = 0;
 		for (const int id : generated)
 		{
 			const auto* edge = roads.getEdge(id); if (!edge) { continue; }
 			elevated += edge->useElevation && !edge->tunnel; tunnels += edge->tunnel;
 			if (edge->tunnel && tunnels <= 3) { const Vec3 at = roads.getBezier(id)->positionAt(edge->length * .5f); DBG_LOG(U"[ExpresswayTunnel] edge={} position=({:.0f},{:.1f},{:.0f})"_fmt(id, at.x, at.y, at.z)); }
-			if (edge->useElevation && !edge->tunnel) { roads.generatePiersForEdge(id, world); ++piers; }
 		}
+		const int piers = PierLayout::place(roads, world, Array<int>{generated.begin(), generated.end()}).edges;
 		// 分合流部（ランプの本線側の端）の前後は本線も照明区間にする。
 		Array<Vec2> rampEnds;
 		for (const int id : rampEdges)

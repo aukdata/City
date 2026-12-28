@@ -227,7 +227,6 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 					if (obj.type != RoadObjectType::Pier) continue;
 
 					const Vec3 pos = bez->positionAt(Clamp(obj.arcPos, 0.0f, bez->totalLength));
-					const Vec3 tan = bez->tangentAt(Clamp(obj.arcPos, 0.0f, bez->totalLength));
 					const float terrainY = world.sampleHeight(
 						static_cast<float>(pos.x), static_cast<float>(pos.z));
 					constexpr float kRoadBedThickness = 0.5f;
@@ -236,9 +235,7 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 					if (height < 1.0f) continue;
 
 					// 橋脚は床版の幅と中心に合わせる（端で車線を寄せた区間・中央分離帯の片側では道路中心からずれる）。
-					const auto [left, rightEdge] = edge.structuralSpanAt(bez->totalLength > 0 ? Clamp(obj.arcPos / bez->totalLength, 0.0f, 1.0f) : 0.0f);
-					const Vec3 right = tangentToRight(tan);
-					piers << Mesh{BridgeStructure::pier(pos + right * ((left + rightEdge) * .5), right, terrainY, topY-.65, rightEdge - left)};
+					piers << Mesh{BridgeStructure::support(edge, *bez, obj, world, topY - .65)};
 				}
 				const float length = bez->totalLength;
 				piers << Mesh{BridgeStructure::girdersAlong(*bez, [&](double arc) { const auto span = edge.structuralSpanAt(length > 0 ? static_cast<float>(arc / length) : 0.0f); return std::pair<double, double>{ span.first, span.second }; }, length)};

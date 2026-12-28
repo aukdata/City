@@ -1,6 +1,7 @@
 ﻿#include <exception>
 #include "../debug/DebugLog.hpp"
 #include "../debug/WorldDigest.hpp"
+#include "../road/PierLayout.hpp"
 #include "GameScene.hpp"
 #include "../gen/DistrictRoads.hpp"
 #include "../render/VegetationProfile.hpp"
@@ -106,6 +107,8 @@ void GameScene::initNewGame()
 			RailwaySite::extendForecourts(m_trainNetwork, m_world, m_network);
 			const auto lanes = DistrictRoads::subdivideDeepBlocks(m_districts, m_world, m_network, m_trainNetwork);
 			if (!lanes.empty()) { RoadTerrainFit::apply(m_network, m_world, lanes); }
+			// 道路と線路がすべてそろったので、高架の柱を下の道からよける。建物はこの後で柱を避けて建つ。
+			PierLayout::placeAll(m_network, m_world);
 		}
 		stage(U"deepBlockLanes");
 		m_districtHierarchy.generate(m_world,m_districts);

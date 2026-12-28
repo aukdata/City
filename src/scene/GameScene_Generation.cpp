@@ -253,10 +253,7 @@ void GameScene::postProcessRoads()
 	groundReport[U"gradeViolations"]=roadsAfter.gradeViolations; groundReport[U"radiusViolations"]=roadsAfter.radiusViolations;
 	groundReport.save(U"road_ground_audit.json");
 	DBG_LOG(U"[NarrowBlockMerge] removedShortcuts={}"_fmt(StreetBlocks::mergeNarrowFaces(m_network)));
-	for (const auto& edge : m_network.edges())
-	{
-		if (edge.id>=0 && edge.useElevation && !edge.tunnel) { m_network.generatePiersForEdge(edge.id,m_world); }
-	}
+	PierLayout::placeAll(m_network,m_world);
 	DBG_LOG(U"[WaterCrossings] wetBefore={} elevatedEdges={}"_fmt(water.wetEdges,water.elevatedEdges));
 	{
 		double wetLength=0,parallelLength=0,maxBridgeGrade=0;int bridges=0,submerged=0;

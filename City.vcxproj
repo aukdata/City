@@ -236,6 +236,7 @@
     <ClCompile Include="src\gen\RoadAlignment.cpp" />
     <ClCompile Include="src\road\RoadPlanDraft.cpp" />
     <ClCompile Include="src\road\RoadPlanConstruction.cpp" />
+    <ClCompile Include="src\road\PierLayout.cpp" />
     <ClCompile Include="src\road\RoadConstructionStart.cpp" />
     <ClCompile Include="src\road\RoadConstruction.cpp" />
     <ClCompile Include="src\render\RoadRenderer_Construction.cpp" />
@@ -622,6 +623,7 @@
     <ClInclude Include="src\gen\RoadConstructionCost.hpp" />
     <ClInclude Include="src\road\RoadPlanDraft.hpp" />
     <ClInclude Include="src\road\RoadPlanConstruction.hpp" />
+    <ClInclude Include="src\road\PierLayout.hpp" />
     <ClInclude Include="src\road\RoadConstructionStart.hpp" />
     <ClInclude Include="src\road\RoadConstruction.hpp" />
     <ClInclude Include="src\render\BridgeStructure.hpp" />

@@ -141,58 +141,67 @@ void RoadRenderer::drawConstruction(const RoadEdge& edge, const RoadNetwork& net
 			for(const auto& object:network.objects())
 			{
 				if(object.id<0 || object.parentEdgeId!=edge.id || object.type!=RoadObjectType::Pier) continue;
-				const Vec3 p=curve->positionAt(object.arcPos);
-				const double ground=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
-				const double top=p.y+kRoadSurfaceLift-1.15;
-				const double height=Max(.1,top-ground);
-				site.box(6,{p.x,ground+.025,p.z},{6,.05,6});
 				if(phase>=1)
 				{
 					const double poured=phase==1 ? Clamp((fraction-.20)/.75,0.0,1.0) : 1;
-					const Vec3 right=tangentToRight(curve->tangentAt(object.arcPos));
-					const auto [left,rightEdge]=edge.structuralSpanAt(curve->totalLength>0 ? Clamp(object.arcPos/curve->totalLength,0.0f,1.0f) : 0.0f);
-					Mesh concrete{BridgeStructure::pier(p+right*((left+rightEdge)*.5),right,ground,top,rightEdge-left,poured)};
+					Mesh concrete{BridgeStructure::support(edge,*curve,object,world,curve->positionAt(object.arcPos).y+kRoadSurfaceLift-1.15,poured)};
 					cache.surfaces << PartMeshEntry{{concrete,concrete},ColorF{1},&m_constructionConcrete};
-					if(phase==1 && fraction<.95)
+				}
+				for(const auto& column:PierLayout::columnsOf(edge,*curve,object))
+				{
+					const Vec3 p=column.position;
+					const double ground=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
+					const double top=p.y+kRoadSurfaceLift-1.15;
+					const double height=Max(.1,top-ground);
+					const double footing=column.footingHalf*2+1.2;
+					site.box(6,{p.x,ground+.025,p.z},{footing,.05,footing});
+					if(phase>=1)
 					{
-						const Vec3 forward{-right.z,0,right.x};
-						auto point=[&](double x,double y,double z){return Vec3{p.x,ground+y,p.z}+right*x+forward*z;};
-						const double steelTop=Min(height-.8,Max(1.5,height*fraction+2.5));
-						for(int i=0;i<6;++i) for(int side:{-1,1})
+						const double poured=phase==1 ? Clamp((fraction-.20)/.75,0.0,1.0) : 1;
+						const Vec3 right=tangentToRight(curve->tangentAt(object.arcPos));
+						if(phase==1 && fraction<.95)
 						{
-							const double x=-.92+i*.368;
-							site.beam(1,point(x,.25,side*.66),point(x,steelTop,side*.66),.04);
-						}
-						for(double y=.35;y<steelTop;y+=.36)
-						{
-							site.beam(1,point(-.98,y,-.72),point(.98,y,-.72),.026);
-							site.beam(1,point(-.98,y,.72),point(.98,y,.72),.026);
-							site.beam(1,point(-.98,y,-.72),point(-.98,y,.72),.026);
-							site.beam(1,point(.98,y,-.72),point(.98,y,.72),.026);
-						}
-						// Scaffold uprights and rails follow the height of the active lift.
-						for(int x:{-1,1}) for(int z:{-1,1})
-							site.beam(2,point(x*1.7,.1,z*1.4),point(x*1.7,steelTop+.8,z*1.4),.055);
-						for(double y=1.6;y<steelTop+.8;y+=1.8) for(int side:{-1,1})
-						{
-							site.beam(2,point(-1.7,y,side*1.4),point(1.7,y,side*1.4),.055);
-							site.beam(2,point(side*1.7,y,-1.4),point(side*1.7,y,1.4),.055);
-						}
-						if(fraction>.25 && height>2.5)
-						{
-							const double bottom=Max(.18,height*poured-1.4),formHeight=Min(2.5,height-bottom-.9);
-							const Vec3 old=site.origin,oldRight=site.right,oldForward=site.forward;
-							site.origin={p.x,ground,p.z};site.right=right;site.forward=forward;
-							for(int side:{-1,1})
+							const Vec3 forward{-right.z,0,right.x};
+							// 門型の柱は細いので、鉄筋・足場・型枠も幅を合わせる。
+							const double slim=PierLayout::isPortal(object) ? .68 : 1;
+							auto point=[&](double x,double y,double z){return Vec3{p.x,ground+y,p.z}+right*x*slim+forward*z;};
+							const double steelTop=Min(height-.8,Max(1.5,height*fraction+2.5));
+							for(int i=0;i<6;++i) for(int side:{-1,1})
 							{
-								site.box(6,{side*1.22,bottom+formHeight*.5,0},{.09,formHeight,1.98});
-								site.box(6,{0,bottom+formHeight*.5,side*.99},{2.50,formHeight,.09});
-								for(double y=bottom+.15;y<bottom+formHeight;y+=.55)
-								{
-									site.box(2,{side*1.30,y,0},{.08,.12,2.25});site.box(2,{0,y,side*1.07},{2.72,.12,.08});
-								}
+								const double x=-.92+i*.368;
+								site.beam(1,point(x,.25,side*.66),point(x,steelTop,side*.66),.04);
 							}
-							site.origin=old;site.right=oldRight;site.forward=oldForward;
+							for(double y=.35;y<steelTop;y+=.36)
+							{
+								site.beam(1,point(-.98,y,-.72),point(.98,y,-.72),.026);
+								site.beam(1,point(-.98,y,.72),point(.98,y,.72),.026);
+								site.beam(1,point(-.98,y,-.72),point(-.98,y,.72),.026);
+								site.beam(1,point(.98,y,-.72),point(.98,y,.72),.026);
+							}
+							// Scaffold uprights and rails follow the height of the active lift.
+							for(int x:{-1,1}) for(int z:{-1,1})
+								site.beam(2,point(x*1.7,.1,z*1.4),point(x*1.7,steelTop+.8,z*1.4),.055);
+							for(double y=1.6;y<steelTop+.8;y+=1.8) for(int side:{-1,1})
+							{
+								site.beam(2,point(-1.7,y,side*1.4),point(1.7,y,side*1.4),.055);
+								site.beam(2,point(side*1.7,y,-1.4),point(side*1.7,y,1.4),.055);
+							}
+							if(fraction>.25 && height>2.5)
+							{
+								const double bottom=Max(.18,height*poured-1.4),formHeight=Min(2.5,height-bottom-.9);
+								const Vec3 old=site.origin,oldRight=site.right,oldForward=site.forward;
+								site.origin={p.x,ground,p.z};site.right=right*slim;site.forward=forward;
+								for(int side:{-1,1})
+								{
+									site.box(6,{side*1.22,bottom+formHeight*.5,0},{.09,formHeight,1.98});
+									site.box(6,{0,bottom+formHeight*.5,side*.99},{2.50,formHeight,.09});
+									for(double y=bottom+.15;y<bottom+formHeight;y+=.55)
+									{
+										site.box(2,{side*1.30,y,0},{.08,.12,2.25});site.box(2,{0,y,side*1.07},{2.72,.12,.08});
+									}
+								}
+								site.origin=old;site.right=oldRight;site.forward=oldForward;
+							}
 						}
 					}
 				}

@@ -69,6 +69,7 @@ set(CITY_TEST_SOURCES
 	"src/save/RoadBinary.cpp"
 	"src/road/RoadPlanDraft.cpp"
 	"src/road/RoadPlanConstruction.cpp"
+	"src/road/PierLayout.cpp"
 	"src/road/RoadConstructionStart.cpp"
 	"src/road/RoadConstruction.cpp"
 	"src/render/RoadRenderer_Clusters.cpp"

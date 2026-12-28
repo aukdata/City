@@ -1,5 +1,6 @@
 ﻿#include "../gen/GenerationSettings.hpp"
 #include "RoadNetwork.hpp"
+#include "PierLayout.hpp"
 #include "../world/World.hpp"
 
 int RoadNetwork::addNode(Vec3 pos, NodeType type)
@@ -647,38 +648,5 @@ void RoadNetwork::updateEdgeElevation(int edgeId, const World& world)
 
 void RoadNetwork::generatePiersForEdge(int edgeId, const World& world)
 {
-	const RoadEdge* edge = getEdge(edgeId);
-	if (!edge || !edge->useElevation) return;
-
-	// 橋脚だけ再生成し、同じ道路にある他の設備を保持する。
-	Array<int> previous;
-	for (const auto& object : objects()) { if (object.id >= 0 && object.parentEdgeId == edgeId && object.type == RoadObjectType::Pier) { previous << object.id; } }
-	for (const int id : previous) { removeObject(id); }
-
-	const auto bez = getBezier(edgeId);
-	if (!bez) return;
-
-	const auto& settings = GenerationSettings::get();
-	const float totalLen = bez->totalLength;
-	if (totalLen < settings.roads_pierMinimumSpan || edge->tunnel) { return; }
-	const int steps = Max(1, static_cast<int>(Ceil(totalLen / settings.roads_pierInterval)));
-
-	for (int i = 0; i < steps; ++i)
-	{
-		const float s = totalLen * (i + .5f) / steps;
-
-		const Vec3 pos = bez->positionAt(s);
-		const float terrainY = world.sampleHeight(
-			static_cast<float>(pos.x), static_cast<float>(pos.z));
-		const float gap = static_cast<float>(pos.y) - terrainY;
-
-		if (gap >= settings.roads_pierMinimumClearance)
-		{
-			RoadObject pier;
-			pier.parentEdgeId = edgeId;
-			pier.arcPos = s;
-			pier.type = RoadObjectType::Pier;
-			addObject(pier);
-		}
-	}
+	PierLayout::place(*this, world, {edgeId});
 }

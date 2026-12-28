@@ -1,4 +1,5 @@
 ﻿#include "RoadConstruction.hpp"
+#include "PierLayout.hpp"
 #include "RoadGeometry.hpp"
 
 namespace RoadConstruction
@@ -109,8 +110,10 @@ namespace RoadConstruction
 				for (const auto& object : network.objects())
 				{
 					if (object.id < 0 || object.parentEdgeId != edgeId || object.type != RoadObjectType::Pier) continue;
-					const Vec3 p = curve->positionAt(object.arcPos);
-					volumes << Volume{ParcelGeometry::footprint({p.x,p.z}, 3.0, 0), -10000, p.y};
+					for (const auto& column : PierLayout::columnsOf(*edge, *curve, object))
+					{
+						volumes << Volume{ParcelGeometry::footprint({column.position.x, column.position.z}, column.footingHalf + .6, 0), -10000, column.position.y};
+					}
 				}
 			}
 			// Bucket the short swept quads by chunk; no full-world scan when a road starts.

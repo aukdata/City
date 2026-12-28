@@ -152,4 +152,6 @@ struct RoadObject
 	float           scale = 1.0f;
 	float           yawOffset = 0.0f;       ///< Y軸回転オフセット [rad]
 	float           heightOverride = -1.0f; ///< -1 = 地形まで自動延伸
+	float           columnLeft = 0.0f;      ///< 橋脚の左の柱（床版の中心から右が正）[m]。右の柱と同じ値なら単柱
+	float           columnRight = 0.0f;     ///< 橋脚の右の柱 [m]。左の柱と離れていれば門型
 };

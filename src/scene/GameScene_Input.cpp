@@ -1,4 +1,5 @@
 ﻿#include "GameScene.hpp"
+#include "../road/PierLayout.hpp"
 #include "WorldSelection.hpp"
 #include "RoadSelection.hpp"
 #include "../debug/DebugLog.hpp"
@@ -1171,15 +1172,8 @@ void GameScene::invokeAutoPlace(Vec3 start, Vec3 goal)
 	}
 
 	// 生成エッジの高さ・橋脚更新
-	for (const int eid : edgeIds)
-	{
-		m_network.updateEdgeElevation(eid, m_world);
-		if (const RoadEdge* edge = m_network.getEdge(eid))
-		{
-			if (edge->useElevation)
-				m_network.generatePiersForEdge(eid, m_world);
-		}
-	}
+	for (const int eid : edgeIds) { m_network.updateEdgeElevation(eid, m_world); }
+	PierLayout::place(m_network, m_world, edgeIds);
 
 	RoadTerrainFit::apply(m_network,m_world,HashSet<int>{edgeIds.begin(),edgeIds.end()});
 	m_worldRenderer.invalidateTerrainForEdges(m_network,edgeIds);

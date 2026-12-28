@@ -1,4 +1,5 @@
 ﻿#include "GameScene.hpp"
+#include "../road/PierLayout.hpp"
 #include "../road/RoadConstructionStart.hpp"
 #include "../gen/RoadTerrainFit.hpp"
 
@@ -37,11 +38,7 @@ void GameScene::prepareConstructionSite(const Array<int>& edgeIds)
 {
 	if (edgeIds.isEmpty()) return;
 	Stopwatch timer{StartImmediately::Yes};
-	for (const int id : edgeIds)
-	{
-		if (const auto* edge = m_network.getEdge(id); edge && edge->useElevation)
-			m_network.generatePiersForEdge(id, m_world);
-	}
+	PierLayout::place(m_network, m_world, edgeIds);
 	const auto affected = RoadConstruction::affectedCells(m_network, edgeIds, m_world,
 		[this](const Chunk& chunk, int col, int row) -> Optional<RoadConstruction::Bounds>
 		{

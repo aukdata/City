@@ -4,6 +4,7 @@
 #include "RoadPathfinder.hpp"
 #include "TransportClearance.hpp"
 #include "RailCostProfile.hpp"
+#include "../road/PierLayout.hpp"
 #include "UrbanFacilities.hpp"
 #include "RoadAlignment.hpp"
 #include "../railway/RailTimetable.hpp"
@@ -478,7 +479,6 @@ namespace RailwayAlignment
 						const double height = point.y-world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.z));
 						edge->useElevation |= height>3; edge->tunnel |= height < -5;
 					}
-					if (edge->useElevation) { network.infrastructure().generatePiersForEdge(id,world); }
 				}
 			}
 			turnarounds+=plan.turnaround;
@@ -872,6 +872,7 @@ namespace RailwayAlignment
 		}
 		DBG_LOG(U"[StationCurvature] violations={}"_fmt(stationViolations));
 		if (roads) { RailDepotBuilder::generate(network,world,*roads); }
+		PierLayout::placeAll(network.infrastructure(),world);
 		UrbanFacilities::generateSubways(world,network,towns);
 		int sharedEnds=0;
 		for (const auto& entry : endUse) { sharedEnds+=(entry.second[0]>1 && entry.second[1]==0)+(entry.second[1]>1 && entry.second[0]==0); }

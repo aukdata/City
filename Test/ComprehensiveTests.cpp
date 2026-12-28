@@ -1,5 +1,8 @@
 ﻿#include "TestCases.hpp"
 #include "TestRunner.hpp"
+#include "src/road/PierLayout.hpp"
+#include "src/road/RoadGeometry.hpp"
+#include "src/render/BridgeStructure.hpp"
 #include "src/road/RoadPlanConstruction.hpp"
 #include "src/save/RoadBinary.hpp"
 #include "src/road/NodeMarkings.hpp"
@@ -178,6 +181,51 @@ void registerComprehensiveTests(TestRunner& runner)
 			const Vec3 a{33000,50,33000},b=a+Vec3{length,0,0};const int id=*roads.addEdge(roads.addNode(a),roads.addNode(b),a.lerp(b,1.0/3),a.lerp(b,2.0/3));roads.getEdge(id)->useElevation=true;
 			roads.generatePiersForEdge(id,world);int piers=0;for(const auto& object:roads.objects()) { piers+=object.id>=0 && object.parentEdgeId==id && object.type==RoadObjectType::Pier; }
 			context.expect(piers>0,U"Even a {} m viaduct segment has a support"_fmt(length));
+		}
+	});
+	runner.add(U"Comprehensive.PiersAvoidRoadsBelow",[](TestContext& context)
+	{
+		// 直交する道は支間を伸ばしてまたぎ、真下を並んで走る道は門型でまたぐ。どちらも車道に柱を立てない。
+		const auto addRoad=[](RoadNetwork& roads,Vec3 a,Vec3 b) { return *roads.addEdge(roads.addNode(a),roads.addNode(b),a.lerp(b,1.0/3),a.lerp(b,2.0/3)); };
+		for (const bool parallel:{false,true})
+		{
+			World world;flatWorld(world);RoadNetwork roads;
+			const double ground=world.sampleHeight(33000,33000);
+			const Vec3 a{33000,ground+10,33000},b=a+Vec3{299,0,0};
+			const int viaduct=addRoad(roads,a,b);roads.getEdge(viaduct)->useElevation=true;
+			const int street=parallel ? addRoad(roads,{32950,ground,33001},{33350,ground,33001}) : addRoad(roads,{33105,ground,32900},{33105,ground,33100});
+			const auto summary=PierLayout::placeAll(roads,world);
+			context.expect(summary.onRoadRegular>0,U"The even spacing would put columns on the road (parallel={})"_fmt(parallel));
+			context.expect(summary.onRoad==0,U"No column stands on the road (parallel={} piers={} portals={})"_fmt(parallel,summary.piers,summary.portals));
+			context.expect(parallel ? summary.portals==summary.piers : summary.portals==0,U"Portal frames are used only above the parallel road (parallel={} portals={}/{})"_fmt(parallel,summary.portals,summary.piers));
+			context.expect(summary.longestSpan<=50,U"Spans stay realistic ({:.1f} m)"_fmt(summary.longestSpan));
+			const auto roadbed=RoadGeometry::roadbedRangeAt(*roads.getEdge(street),.5f);const auto curve=roads.getBezier(viaduct);
+			int overlaps=0,columns=0;
+			for (const auto& object:roads.objects())
+			{
+				if (object.id<0 || object.parentEdgeId!=viaduct) { continue; }
+				for (const auto& column:PierLayout::columnsOf(*roads.getEdge(viaduct),*curve,object))
+				{
+					const double lateral=parallel ? 33001-column.position.z : column.position.x-33105;
+					++columns;overlaps+=lateral+column.footingHalf>roadbed.left && lateral-column.footingHalf<roadbed.right;
+				}
+			}
+			context.expect(columns>0 && overlaps==0,U"Column bases stay outside the roadbed ({}/{} overlap)"_fmt(overlaps,columns));
+			// 梁の下に車の通れる高さが残り、面の向きは外側。
+			if (parallel)
+			{
+				for (const auto& object:roads.objects())
+				{
+					if (object.id<0 || !PierLayout::isPortal(object)) { continue; }
+					const auto mesh=BridgeStructure::support(*roads.getEdge(viaduct),*curve,object,world,ground+10-1.05);
+					const double middle=(object.columnLeft+object.columnRight)*.5;const Vec3 centre=PierLayout::deckCentre(*roads.getEdge(viaduct),*curve,object.arcPos);
+					double soffit=Math::Inf;
+					for (const auto& v:mesh.vertices) { if (v.pos.y>ground+1 && Abs(v.normal.y+1)<.01) { soffit=Min<double>(soffit,v.pos.y); } }
+					context.expect(soffit-ground>=4.7-.01,U"The beam leaves road clearance ({:.2f} m, middle {:.1f})"_fmt(soffit-ground,middle));
+					context.expect(mesh.vertices.count_if([&](const Vertex3D& v) { return v.pos.y>ground+8.9 && v.normal.y>.9; })>=4,U"The beam top faces up at {:.0f}"_fmt(centre.x));
+					break;
+				}
+			}
 		}
 	});
 	runner.add(U"Comprehensive.ExpandedMapLocations",[](TestContext& context)

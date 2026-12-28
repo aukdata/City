@@ -634,6 +634,8 @@ bool RoadBinary::writeGlobal(const FilePath& path, const RoadNetwork& network, S
 		w.write(obj.scale);
 		w.write(obj.yawOffset);
 		w.write(obj.heightOverride);
+		w.write(obj.columnLeft);
+		w.write(obj.columnRight);
 	}
 
 	// RoadRoute 配列
@@ -828,6 +830,7 @@ bool RoadBinary::readGlobal(const FilePath& path, RoadNetwork& destination, bool
 		{
 			return false;
 		}
+		if (version >= 23 && (!r.read(obj.columnLeft) || !r.read(obj.columnRight))) { return false; }
 		obj.type = static_cast<RoadObjectType>(objType);
 		network.addObject(obj);
 	}

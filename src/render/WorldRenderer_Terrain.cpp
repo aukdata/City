@@ -1,4 +1,5 @@
 ﻿#include "WorldRenderer.hpp"
+#include "../road/PierLayout.hpp"
 #include "TerrainSurfaceGeometry.hpp"
 #include "TerrainMaterials.hpp"
 #include "RegionalTerrain.hpp"
@@ -310,17 +311,19 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 		for(const auto& object:network.objects())
 		{
 			if(object.id<0 || object.parentEdgeId!=edgeId || object.type!=RoadObjectType::Pier) continue;
-			const Vec3 position=bezOpt->positionAt(object.arcPos);
 			const Vec3 right=tangentToRight(bezOpt->tangentAt(object.arcPos)),along{-right.z,0,right.x};
-			const double halfWidth=edge->edgeState==EdgeState::UnderConstruction ? 3.0 : 2.4;
-			Array<Vec2> footprint;
-			for(const Vec2 corner:{Vec2{-1,-1},Vec2{1,-1},Vec2{1,1},Vec2{-1,1}})
+			for(const auto& column:PierLayout::columnsOf(*edge,*bezOpt,object))
 			{
-				const Vec3 p=position+right*corner.x*halfWidth+along*corner.y*halfWidth;
-				footprint << Vec2{p.x,p.z};
+				const double halfWidth=column.footingHalf+(edge->edgeState==EdgeState::UnderConstruction ? .6 : 0);
+				Array<Vec2> footprint;
+				for(const Vec2 corner:{Vec2{-1,-1},Vec2{1,-1},Vec2{1,1},Vec2{-1,1}})
+				{
+					const Vec3 p=column.position+right*corner.x*halfWidth+along*corner.y*halfWidth;
+					footprint << Vec2{p.x,p.z};
+				}
+				// Shallow foundation bed; the simulation heightfield remains unchanged.
+				registerSubtractionFootprint(std::move(footprint),static_cast<float>(column.position.y)+100.0f);
 			}
-			// Shallow foundation bed; the simulation heightfield remains unchanged.
-			registerSubtractionFootprint(std::move(footprint),static_cast<float>(position.y)+100.0f);
 		}
 		if(subtractor.quads.isEmpty()) return none;
 		for(const Key key:touchedChunkSet) subtractor.touchedChunkKeys << key;

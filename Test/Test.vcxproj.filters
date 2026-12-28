@@ -841,6 +841,9 @@
     <ClCompile Include="MountainRoadTests.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\road\PierLayout.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\road\RoadConstructionStart.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

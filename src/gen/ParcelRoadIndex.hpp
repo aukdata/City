@@ -3,6 +3,7 @@
 #include "ParcelGeometry.hpp"
 #include "../road/RoadNetwork.hpp"
 #include "../road/RoadGeometry.hpp"
+#include "../road/PierLayout.hpp"
 #include "../railway/TrainNetwork.hpp"
 #include "../railway/RailwaySite.hpp"
 #include "../road/RoadEnvironment.hpp"
@@ -60,6 +61,19 @@ public:
 			}
 		});
 		for (const auto& batch : batches) { for (const auto& [key,quad] : batch) { m_buckets[key] << quad; } }
+		if (!includeElevated) { return; }
+		// 門型の橋脚の柱は床版の外に立つので、建物が重ならないように登録する。
+		for (const auto& object : network.objects())
+		{
+			if (object.id < 0 || object.type != RoadObjectType::Pier || !PierLayout::isPortal(object)) { continue; }
+			const auto* edge = network.getEdge(object.parentEdgeId);
+			const auto curve = network.getBezier(object.parentEdgeId);
+			if (!edge || !curve || (!includeRailway && !edge->hasRoadLanes())) { continue; }
+			for (const auto& column : PierLayout::columnsOf(*edge, *curve, object))
+			{
+				add(ParcelGeometry::footprint({column.position.x, column.position.z}, column.footingHalf, 0));
+			}
+		}
 	}
 
 	/// @param world 指定時は、十分な土かぶりのある地下の線路を除く。地下鉄の上には建物が建つ。

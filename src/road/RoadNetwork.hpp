@@ -150,6 +150,7 @@ public:
 	void updateEdgeElevation(int edgeId, const World& world);
 
 	/// @brief 高架エッジに橋脚を自動配置する
+	/// @details 下の道路と線路を避ける。区間が多いときは PierLayout::place へまとめて渡す（索引の作成が 1 回で済む）。
 	void generatePiersForEdge(int edgeId, const World& world);
 
 	// ── ポスト処理 ──

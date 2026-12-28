@@ -185,6 +185,7 @@
     <ClCompile Include="..\src\save\RoadBinary.cpp" />
     <ClCompile Include="..\src\road\RoadPlanDraft.cpp" />
     <ClCompile Include="..\src\road\RoadPlanConstruction.cpp" />
+    <ClCompile Include="..\src\road\PierLayout.cpp" />
     <ClCompile Include="..\src\road\RoadConstructionStart.cpp" />
     <ClCompile Include="..\src\road\RoadConstruction.cpp" />
     <ClCompile Include="..\src\render\RoadRenderer_Construction.cpp" />
