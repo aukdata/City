@@ -325,7 +325,9 @@ void SourceWater::applyChannel(const ChannelCandidate& candidate,ChannelHead& st
 	const auto i=candidate.index;const double t=candidate.t;
 	if (channelDepth(i)<=.003 || candidate.distance-candidate.halfWidth>=state.nearest) { return; }
 	const auto& c=m_channels[i];
-	state.nearest=candidate.distance-candidate.halfWidth;state.bankClip=candidate.halfWidth+kWetBankMargin-candidate.distance;
+	state.nearest = candidate.distance - candidate.halfWidth;
+	// 細い沢では本流用の岸の余白だけで水面が数倍に膨らまないようにする。
+	state.bankClip = std::min(kWetBankMargin, candidate.halfWidth * .5) - state.nearest;
 	const double startOffset=channelDepth(i)-c.depth;
 	const double endOffset=c.downstream>=0 ? channelDepth(static_cast<std::size_t>(c.downstream))-m_channels[static_cast<std::size_t>(c.downstream)].depth
 		: c.downstream==-2 ? 0 : startOffset;

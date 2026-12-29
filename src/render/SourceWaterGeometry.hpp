@@ -4,7 +4,7 @@
 /// @brief Shared production water mesh builder, also exercised by native rendering tests.
 namespace SourceWaterGeometry
 {
-	/// @brief Per-chunk river lookups on the half-step lattice. They depend only on position and the
+	/// @brief Per-chunk river lookups on the quarter-step lattice. They depend only on position and the
 	/// fixed routed topology, so a chunk rebuilt for new water depths reuses them unchanged.
 	struct LatticeCache
 	{

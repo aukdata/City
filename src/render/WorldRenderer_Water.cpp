@@ -49,12 +49,14 @@ namespace SourceWaterGeometry
 		const int corners = cells+1;
 		MeshData data;
 		data.vertices.resize(static_cast<size_t>(corners)*corners);
-		// Lattice lookups are cached by half-step index; the position itself is always computed as before.
+		// 水位が変わっても、同じ水際の頂点に近い河道は変わらない。
+		const int side = 4*cells + 1;
+		Array<uint32> refined;
 		const bool cached=cache && mode==2 && !water.channels().empty();
-		if (cached && (cache->owner!=&water || cache->side!=2*cells+1))
+		if (cached && (cache->owner!=&water || cache->side!=side))
 		{
-			const size_t nodes=static_cast<size_t>(2*cells+1)*(2*cells+1);
-			cache->owner=&water;cache->side=2*cells+1;
+			const size_t nodes=static_cast<size_t>(side)*side;
+			cache->owner=&water;cache->side=side;
 			cache->reach.assign(nodes,-2);cache->first.assign(nodes,0);cache->count.assign(nodes,0);cache->candidates.clear();
 		}
 		const auto vertexAt=[&](double wx,double wz,int hx,int hz)
@@ -98,7 +100,7 @@ namespace SourceWaterGeometry
 		{
 			for (int x=0;x<=cells;++x)
 			{
-				data.vertices[static_cast<size_t>(z)*corners+x]=vertexAt(originX+x*step,originZ+z*step,2*x,2*z);
+				data.vertices[static_cast<size_t>(z)*corners+x]=vertexAt(originX+x*step,originZ+z*step,4*x,4*z);
 			}
 		};
 		// 初回は水路の候補を1つの配列へ書き足すので、順に計算する。
@@ -114,27 +116,48 @@ namespace SourceWaterGeometry
 				const uint32 a=static_cast<uint32>(z*corners+x), b=a+1, c=a+corners, d=c+1;
 				const float minimum=Min({data.vertices[a].tex.x,data.vertices[b].tex.x,data.vertices[c].tex.x,data.vertices[d].tex.x});
 				const float maximum=Max({data.vertices[a].tex.x,data.vertices[b].tex.x,data.vertices[c].tex.x,data.vertices[d].tex.x});
-				if (mode==2 && maximum<=.002f) { continue; }
-				// Add five samples only where a wet/dry contour crosses the 16 m cell.
-				// The wet interior and simulation retain their existing spacing.
-				if (mode==2 && step==16.0 && !water.channels().empty() && minimum<=.002f)
+				// 細い沢は16mの四隅がすべて陸でも升の中を横切る。中心から水際までの距離で拾う。
+				int divisions = 1;
+				if (mode == 2 && step == 16.0 && !water.channels().empty() && minimum <= .002f)
 				{
-					std::array<uint32,9> ids{a,0,b,0,0,0,c,0,d};
-					for (const int slot:{1,3,4,5,7})
+					constexpr double kNarrow = 9.; // 半幅 [m]。
+					const double radius = step * Math::Sqrt2 * .5;
+					const auto river = world.rivers().nearest({wx,wz}, radius + kNarrow * .5);
+					if (river.reach >= 0 && river.halfWidth < kNarrow && river.distance <= river.halfWidth * 1.5 + radius)
 					{
-						ids[slot]=static_cast<uint32>(data.vertices.size());
-						data.vertices << vertexAt(originX+(x+(slot%3)*.5)*step,originZ+(z+(slot/3)*.5)*step,2*x+slot%3,2*z+slot/3);
+						divisions = 4;
 					}
-					for (int row=0;row<2;++row)
-					{
-						for (int col=0;col<2;++col)
-						{
-							const int i=row*3+col;
-							data.indices << TriangleIndex32{ids[i],ids[i+3],ids[i+1]} << TriangleIndex32{ids[i+1],ids[i+3],ids[i+4]};
-						}
-					}
+					else if (maximum > .002f) { divisions = 2; }
 				}
-				else { data.indices << TriangleIndex32{a,c,b} << TriangleIndex32{b,c,d}; }
+				if (divisions == 1)
+				{
+					if (mode != 2 || maximum > .002f) { data.indices << TriangleIndex32{a,c,b} << TriangleIndex32{b,c,d}; }
+					continue;
+				}
+				// 沢は4m、広い河道の岸は8m。隣の升との境界には同じ頂点を使う。
+				if (refined.isEmpty()) { refined.assign(static_cast<size_t>(side) * side, 0); }
+				std::array<uint32, 25> ids{};
+				const int stride = divisions + 1, jump = 4 / divisions;
+				for (int row = 0; row <= divisions; ++row) for (int col = 0; col <= divisions; ++col)
+				{
+					const int u = 4*x + col*jump, v = 4*z + row*jump;
+					auto& id = ids[row*stride + col];
+					if (u%4 == 0 && v%4 == 0) { id = static_cast<uint32>((v/4)*corners + u/4); continue; }
+					auto& stored = refined[v*side + u];
+					if (!stored)
+					{
+						stored = static_cast<uint32>(data.vertices.size());
+						data.vertices << vertexAt(originX + u*step*.25, originZ + v*step*.25, u, v);
+					}
+					id = stored;
+				}
+				for (int row = 0; row < divisions; ++row) for (int col = 0; col < divisions; ++col)
+				{
+					const int i = row*stride + col;
+					const uint32 p = ids[i], q = ids[i+1], r = ids[i+stride], s = ids[i+stride+1];
+					if (Max({data.vertices[p].tex.x,data.vertices[q].tex.x,data.vertices[r].tex.x,data.vertices[s].tex.x}) <= .002f) { continue; }
+					data.indices << TriangleIndex32{p,r,q} << TriangleIndex32{q,r,s};
+				}
 			}
 		}
 		// Finite differences supply gentle flow-aligned highlights without another simulation field.
