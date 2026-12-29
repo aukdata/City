@@ -389,6 +389,7 @@ void VehicleManager::updateActiveVehicle(Vehicle& v, double dt,
 		if (v.stopSignWait <= 0.0f)
 		{
 			v.stopSignWait = 0.0f;
+			v.stoppedAtSign = true;
 			v.state = VehicleState::Moving;
 		}
 		return;
@@ -451,6 +452,7 @@ void VehicleManager::advanceOnConnection(Vehicle& v, double dt,
 	if (v.arcPos >= conn->path.totalLength)
 	{
 		v.currentEdge = conn->toEdgeId;
+		v.stoppedAtSign = false;
 		v.currentLane = conn->toLaneIndex;
 		v.location = VehicleLocation::OnLane;
 
@@ -620,9 +622,19 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 	}
 
 	case TrafficControl::Stop:
-		if (const auto a = stopLineAccel(v.speed, distToStop, kStopSignDist, params))
+		// IDM の仮想先行車から s0 離れた点が停止位置。車種によって s0 は異なる。
+		if (v.stoppedAtSign)
+		{
+			if (v.speed<kStopArrivalThreshold && hasConflictingTraffic(v,exitNId,v.currentEdge,simGraph))
+			{
+				v.speed=0;
+				return;
+			}
+			break;
+		}
+		if (const auto a = stopLineAccel(v.speed, distToStop, kStopSignDist + params.s0, params))
 			accel = Min(accel, *a);
-		if (distToStop > 0.0f && distToStop < 1.0f && v.speed < kStopArrivalThreshold)
+		if (distToStop <= params.s0 + .35f && v.speed < kStopArrivalThreshold)
 		{
 			v.speed = 0.0f;
 			v.state = VehicleState::WaitingStopSign;
@@ -704,6 +716,7 @@ namespace
 	                     float arcPos, float estimatedTime)
 	{
 		v.currentEdge      = edgeId;
+		v.stoppedAtSign    = false;
 		v.currentLane      = laneIndex;
 		v.arcPos           = arcPos;
 		v.dormantTotalTime = estimatedTime;
@@ -1136,6 +1149,14 @@ bool VehicleManager::hasConflictingTraffic(const Vehicle& v, int nodeId,
 		const float otherDist = otherFwd
 			? (otherEdge->length - other.arcPos)
 			: other.arcPos;
+		// 複数方向の停止車が互いを永久に待たないようにする。進入中の車は必ず優先。
+		if (other.speed<kStopArrivalThreshold)
+		{
+			if (other.state==VehicleState::WaitingStopSign) { continue; }
+			const auto control=getEdgeControl(nodeId,other.currentEdge,simGraph);
+			if ((control==TrafficControl::Stop || control==TrafficControl::Yield)
+				&& (other.id>v.id || (v.stoppedAtSign && !other.stoppedAtSign && control==TrafficControl::Stop))) { continue; }
+		}
 		if (otherDist < kYieldDist && otherDist > 0.0f)
 			return true;
 	}

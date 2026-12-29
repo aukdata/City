@@ -137,6 +137,7 @@ struct Vehicle
 
 	// 一時停止
 	float        stopSignWait    = 0.0f;  ///< 一時停止の残り待機時間 [game sec]
+	bool         stoppedAtSign   = false; ///< 今の道路の出口で一時停止を終え、安全確認中
 
 	// トリップ計測
 	GameTime departedAt = 0.0;
