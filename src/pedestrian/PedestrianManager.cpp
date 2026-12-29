@@ -18,7 +18,7 @@ void PedestrianManager::rebuild(
 	const World& world, const RoadNetwork& roads, const BuildingAccessIndex& access, const TrainNetwork& trains)
 {
 	m_walk.rebuild(world, roads, access, trains);
-	m_reservedBenches.clear();
+	m_reservedPlaces.clear();
 	m_busDirty=true;
 	m_garagesDirty=true;
 	m_components.clear();
@@ -101,10 +101,10 @@ void PedestrianManager::rebuild(
 	m_stationQueues.clear();
 	for (auto& person : m_people)
 	{
-		// 改築で座席番号が変わった場合は、改めて現在地から出発地へ帰る。
-		if (person.bench>=0)
+		// 改築で店や座席の位置が変わった場合は、改めて現在地から出発地へ帰る。
+		if (person.visit.node>=0)
 		{
-			person.bench=-1;
+			person.visit={};
 			person.finalWalk=true;
 			person.state=PedestrianState::Planning;
 			person.readyAt=m_now;
@@ -433,23 +433,26 @@ bool PedestrianManager::chooseRailTrip(Pedestrian& person,size_t source,bool dri
 	return beginTrip(person.id,destination.key,drive ? PedestrianTripMode::ParkAndRide : PedestrianTripMode::Train);
 }
 
-/// @brief 近隣の住民が駅前へ散歩して一休みする。行きと帰りは実際の歩道を通る。
+/// @brief 近隣の住民が散歩や食事に出る。広場の席と駅ビルの店内は一人ずつ予約する。
 bool PedestrianManager::visitPlaza(Pedestrian& person,size_t source)
 {
 	const int station=m_nearStation[source];
 	if (station<0 || person.bus>=0 || person.space>=0) { return false; }
-	const auto& seats=m_walk.stations()[station].benches;
-	if (seats.isEmpty() || person.position.distanceFromSq(m_walk.nodes()[seats.front().node].position)>Square(450.)
-		|| random()%100>=14) { return false; }
-	const size_t first=random()%seats.size();
-	for (size_t i=0;i<seats.size();++i)
+	const auto& place=m_walk.stations()[station];
+	const double distance=person.position.distanceFromSq(place.platform);
+	if (distance>Square(510.) || (place.benches.isEmpty() && place.shops.isEmpty())) { return false; }
+	const uint32 choice=random()%100;
+	const bool rest=choice<14 && !place.benches.isEmpty();
+	if (!rest && (place.shops.isEmpty() || choice>=(distance<Square(255.) ? 48u : 30u))) { return false; }
+	const auto& stops=rest ? place.benches : place.shops;
+	const size_t first=random()%stops.size();
+	for (size_t i=0;i<stops.size();++i)
 	{
-		const auto& seat=seats[(first+i)%seats.size()];
-		if (!m_reservedBenches.insert(seat.node).second) { continue; }
+		const auto& stop=stops[(first+i)%stops.size()];
+		if (!m_reservedPlaces.insert(stop.node).second) { continue; }
 		person.destination=person.origin;
 		person.mode=PedestrianTripMode::Walk;
-		person.bench=seat.node;
-		person.benchHeading=seat.heading;
+		person.visit=stop;
 		resumeWalk(person,person.node,false);
 		return true;
 	}
@@ -601,8 +604,13 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 	{
 		if (person.state==PedestrianState::Resting && person.readyAt<=m_now)
 		{
-			m_reservedBenches.erase(person.bench);
-			person.bench=-1;
+			m_reservedPlaces.erase(person.visit.node);
+			if (person.visit.shop && person.id<2000)
+			{
+				DBG_LOG(U"[StationShop] leave person={} node={} returnTo={} time={:.1f}"_fmt(
+					person.id,person.visit.node,person.destination,m_now));
+			}
+			person.visit={};
 			startFinalWalk(person,person.node);
 		}
 		if (person.state == PedestrianState::Inside && person.readyAt <= m_now)

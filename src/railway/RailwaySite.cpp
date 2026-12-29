@@ -7,6 +7,36 @@
 
 namespace RailwaySite
 {
+	uint32 Arcade::tenant(int station,int index,double side) const
+	{
+		// 広場側は最初の一軒が改札になる。反対側は異なる店から始める。
+		constexpr std::array<uint32,12> shops{10,6,25,16,7,9,23,0,11,15,2,5};
+		const int offset=side<0 ? Max(0,first+index-1) : first+index+5;
+		return shops[static_cast<size_t>(station+offset)%shops.size()];
+	}
+
+	Array<Arcade> arcades(const World& world,const Frame& frame,const StationConcourse& site)
+	{
+		Array<Arcade> result;
+		int first=0;
+		for (const Vec2 span : site.spans)
+		{
+			double low=Math::Inf,high=-Math::Inf;
+			for (double z=span.x;z<=span.y;z+=2.)
+			for (const double x : {site.left,site.right})
+			{
+				const Vec3 p=frame.point(x,0,z);
+				const double ground=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z))-frame.origin.y;
+				low=Min(low,ground);
+				high=Max(high,ground);
+			}
+			const int bays=Max(1,static_cast<int>((span.y-span.x)/6.+.5));
+			result << Arcade{span,low,high,bays,first};
+			first+=bays;
+		}
+		return result;
+	}
+
 	double stationMinimumRadius(const TrainNetwork& network,int station)
 	{
 		const auto* node=network.getNode(station); if (!node) { return 0; }

@@ -585,7 +585,7 @@ namespace RailFacilities
 			};
 			const Color oak{166,107,61},dark{66,51,43},steel{89,96,100},ivory{219,213,187};
 			const Color trim=cool ? steel : dark;
-			const bool tableService=tenant==2 || tenant==7 || tenant==11;
+			const bool tableService=RailwaySite::Arcade::tableService(tenant);
 			const Color wallColor=tableService ? Color{142,123,101} : (tenant==6 ? Color{200,196,162} : Color{182,151,112});
 			piece(cool ? Color{185,198,203} : wallColor,depth-.055,1.5,0,.10,2.78,half*2);
 			piece(cool ? Color{159,168,169} : Color{123,92,66},depth*.5,.137,0,depth,.048,half*2);
@@ -709,21 +709,14 @@ namespace RailFacilities
 		/// @brief 高架下の駅ビル。改札とコンコースの入口、通りに面した店、上の階の窓を並べる。
 		void concourse(Geometry& geometry,const World& world,const TrackNode& node,const RailwaySite::Frame& base,const Array<Vec3>& piers)
 		{
-			constexpr double kBay = 6, kUnderDeck = -.45, kStoreyHeight = 4.4, kApron = 2.5, kFoundation = .8;
-			// 街の店と同じ絵柄を使用。パン、そば、書店、薬局、喫茶、弁当、生花など。
-			constexpr std::array<uint32,12> kShops{10,6,25,16,7,9,23,0,11,15,2,5};
+			constexpr double kUnderDeck = -.45, kStoreyHeight = 4.4, kApron = 2.5, kFoundation = .8;
 			BuildingSignage::Builder signs{geometry.parts[ShopSign]};
 			const auto& site = *node.concourse;
 			const double width = site.right - site.left, middleX = (site.left + site.right) * .5;
-			std::array<size_t,2> shops{static_cast<size_t>(node.id),static_cast<size_t>(node.id+5)};
-			for (const Vec2 span : site.spans)
+			for (const auto& arcade : RailwaySite::arcades(world,base,site))
 			{
-				const double length = span.y - span.x, middleZ = (span.x + span.y) * .5;
-				double low = Math::Inf, high = -Math::Inf;
-				for (double z = span.x; z <= span.y; z += 2)
-				{
-					for (const double x : {site.left,site.right}) { const double ground = groundAt(world,base.point(x,0,z)) - base.origin.y; low = Min(low,ground); high = Max(high,ground); }
-				}
+				const Vec2 span=arcade.span;
+				const double length=span.y-span.x,middleZ=(span.x+span.y)*.5,low=arcade.low,high=arcade.high;
 				// 改札と地上店舗の開口を別々に切り欠く。床・階間・側壁・駅ビル中央の躯体はつなげる。
 				constexpr double gateDepth=3.6;
 				const double bottom=low-kFoundation;
@@ -734,7 +727,8 @@ namespace RailFacilities
 				};
 				const int storeys = Max(1,static_cast<int>((kUnderDeck - high) / kStoreyHeight + .35));
 				const double storey = (kUnderDeck - high) / storeys;
-				const int bays = Max(1,static_cast<int>(length / kBay + .5)); const double bay = length / bays;
+				const int bays=arcade.bays;
+				const double bay=arcade.pitch();
 				const double shopDepth=Min(2.86,width*.30);
 				mass(site.left,bottom,high+.11,span.x,span.y);
 				mass(site.left,high+2.95,kUnderDeck,span.x,span.y);
@@ -743,7 +737,7 @@ namespace RailFacilities
 					const double z=span.x+bay*i;
 					mass(site.left,high+.11,high+2.95,Max(span.x,z-.25),Min(span.y,z+.25));
 					if (i==bays) { continue; }
-					const double left=site.left+((span==site.spans.front() && i==0) ? gateDepth : shopDepth);
+					const double left=site.left+(arcade.gate(i,-1.) ? gateDepth : shopDepth);
 					const double right=site.right-shopDepth;
 					if (right>left)
 					{
@@ -760,14 +754,13 @@ namespace RailFacilities
 					for (int index = 0; index <= bays; ++index) { facade(Concrete,Clamp(span.x + bay * index,span.x + .25,span.y - .25),(high + kUnderDeck) * .5,.35,kUnderDeck - high,.5); }
 					for (int index = 0; index < bays; ++index)
 					{
-						const double z = span.x + bay * (index + .5);
-						const bool gate = side < 0 && span == site.spans.front() && index == 0;
+						const double z=arcade.center(index);
+						const bool gate=arcade.gate(index,side);
 						const auto detail = [&](Material material,double dx,double y,double dz,double d,double h,double w)
 						{
 							fixture(geometry,material,base,{wall+side*dx,high+y,z+dz},{d,h,w});
 						};
-						auto& shop=shops[side<0 ? 0 : 1];
-						const uint32 tenant=kShops[shop%kShops.size()];
+						const uint32 tenant=arcade.tenant(node.id,index,side);
 						const double canopy=gate ? 3.2 : (tenant%3==1 ? 1.35 : .88);
 						facade(Roof,z,high+3.03,canopy,.14,bay-.5);
 						detail(Sash,canopy,3.02,0,.07,.19,bay-.5);
@@ -792,7 +785,6 @@ namespace RailFacilities
 						}
 						else
 						{
-							++shop;
 							const Float3 normal{base.right*side};
 							const auto panel=[&](double dx,double y,double dz,double w,double h,const RectF& uv)
 							{

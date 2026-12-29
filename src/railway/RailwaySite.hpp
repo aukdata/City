@@ -17,6 +17,21 @@ namespace RailwaySite
 		Vec3 origin, along, right;
 		Vec3 point(double x, double y, double z) const { return origin + right*x + Vec3{0,y,0} + along*z; }
 	};
+	/// @brief 高架下の連続する一棟。改札と店の位置、地盤から決めた床の高さを歩行経路と描画で共有する。
+	struct Arcade
+	{
+		Vec2 span;
+		double low,high;
+		int bays,first;
+		double pitch() const { return (span.y-span.x)/bays; }
+		double center(int index) const { return span.x+pitch()*(index+.5); }
+		bool gate(int index,double side) const { return first+index==0 && side<0; }
+		uint32 tenant(int station,int index,double side) const;
+		static bool tableService(uint32 tenant) { return tenant==2 || tenant==7 || tenant==11; }
+		static bool retail(uint32 tenant) { return tenant==10 || tenant>=15; }
+	};
+	[[nodiscard]] Array<Arcade> arcades(const World& world,const Frame& frame,const StationConcourse& site);
+
 	/// @brief 駅の周囲に実際に立つ橋脚。駅座標の x,z と基礎の半幅 y [m] を返す。
 	Array<Vec3> stationPiers(const TrainNetwork& network,const Frame& frame);
 	Array<Array<Vec3>> stationPaths(const TrainNetwork& network, int station);

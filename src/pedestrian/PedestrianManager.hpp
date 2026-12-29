@@ -28,7 +28,7 @@ enum class PedestrianState : uint8
 	LeavingParking,
 	WaitingBus,
 	RidingBus,
-	Resting ///< 駅前広場のベンチで休んでいる。
+	Resting ///< 駅前での休憩・買い物・食事。
 };
 struct Pedestrian
 {
@@ -49,8 +49,7 @@ struct Pedestrian
 	VehicleType parkedType=VehicleType::PassengerCar;
 	double parkingDistance=0;
 	bool returning=false;
-	int bench=-1; ///< 駅前で使う座席の歩行ノード。復路では解放する。
-	float benchHeading=0;
+	PedestrianStation::Place visit; ///< 予約したベンチ・客席・売り場。復路では解放する。
 	int bus=-1, fromStop=0; ///< 往復に用いる便と乗車側。0 は駅、1 は沿線。
 };
 /// @brief 敷地間の移動、駅・駐車場の乗換、距離別の更新予算を管理する。
@@ -159,7 +158,7 @@ private:
 	HashTable<int, Array<int>> m_stationQueues, m_trainPassengers;
 	HashSet<uint64> m_busyCrossings, m_servedStations;
 	uint64 m_accessRevision = 0;
-	HashSet<int> m_busyJunctions, m_reservedBenches;
+	HashSet<int> m_busyJunctions, m_reservedPlaces;
 	bool visitPlaza(Pedestrian& person,size_t source);
 	HashTable<int, Array<size_t>> m_components, m_stationSites;
 	Stats m_stats;

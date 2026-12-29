@@ -12,7 +12,7 @@ bool PedestrianManager::beginTrip(int id, int64 destination, PedestrianTripMode 
 	const auto from = m_walk.siteIndex(person.origin), to = m_walk.siteIndex(destination);
 	if (!from || !to || person.origin == destination || person.state == PedestrianState::RidingCar ||
 		person.state == PedestrianState::RidingTrain || person.state == PedestrianState::RidingBus ||
-		person.state == PedestrianState::WaitingBus || person.space>=0 || person.bench>=0)
+		person.state == PedestrianState::WaitingBus || person.space>=0 || person.visit.node>=0)
 	{
 		return false;
 	}
@@ -139,7 +139,7 @@ bool PedestrianManager::plan(Pedestrian& person)
 		finish(person);
 		return false;
 	}
-	int target = person.bench>=0 ? person.bench : m_walk.sites()[*destination].node;
+	int target = person.visit.node>=0 ? person.visit.node : m_walk.sites()[*destination].node;
 	if (!person.finalWalk && person.mode==PedestrianTripMode::Bus)
 	{
 		const auto line=m_busLines.find(person.bus);
@@ -182,7 +182,7 @@ bool PedestrianManager::plan(Pedestrian& person)
 	if (!route)
 	{
 		++m_stats.failedRoutes;
-		if (person.bench>=0) { m_reservedBenches.erase(person.bench); person.bench=-1; }
+		if (person.visit.node>=0) { m_reservedPlaces.erase(person.visit.node); person.visit={}; }
 		if (person.bus>=0) { person.bus=-1; person.home=-1; }
 		// 駅の改築などで車室まで歩けなくなったときは往復の予約も解く。
 		if (person.space>=0) { releaseSpace(person); }
@@ -232,14 +232,20 @@ void PedestrianManager::arriveOnFoot(Pedestrian& person)
 	person.distance = 0;
 	person.waitingSince = m_now;
 	person.sampledAt = m_now;
-	if (person.bench>=0)
+	if (person.visit.node>=0)
 	{
-		person.node=person.bench;
+		person.node=person.visit.node;
 		person.position=m_walk.nodes()[person.node].position;
-		person.heading=person.benchHeading;
+		person.heading=person.visit.heading;
 		person.state=PedestrianState::Resting;
-		person.readyAt=m_now+70+random()%185;
-		if (person.id<1500)
+		const bool eating=person.visit.shop && person.visit.seatHeight>0;
+		person.readyAt=m_now+(eating ? 170+random()%230 : person.visit.shop ? 45+random()%90 : 70+random()%185);
+		if (person.visit.shop && person.id<2000)
+		{
+			DBG_LOG(U"[StationShop] enter person={} origin={} node={} seated={} position={} time={:.1f} until={:.1f}"_fmt(
+				person.id,person.origin,person.node,eating,person.position,m_now,person.readyAt));
+		}
+		else if (!person.visit.shop && person.id<1500)
 		{
 			DBG_LOG(U"[StationPlaza] rest person={} origin={} node={} position={} time={:.1f} until={:.1f}"_fmt(
 				person.id,person.origin,person.node,person.position,m_now,person.readyAt));

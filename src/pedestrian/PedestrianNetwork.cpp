@@ -538,7 +538,7 @@ void PedestrianNetwork::rebuild(
 		}
 		const int doorway = addNode(entrance), wait = addNode(platform);
 		int busNode=-1;
-		Array<PedestrianStation::Bench> benches;
+		Array<PedestrianStation::Place> benches;
 		if (station.forecourt)
 		{
 			const auto& forecourt = *station.forecourt;
@@ -584,7 +584,7 @@ void PedestrianNetwork::rebuild(
 							const double side=row<centerX ? 1. : -1.;
 							const int seat=waypoint(row+side*RailwaySite::kBenchOffset,z);
 							addLink({middle,seat});
-							benches << PedestrianStation::Bench{seat,static_cast<float>(Atan2(side*surface.right.x,side*surface.right.z))};
+							benches << PedestrianStation::Place{seat,static_cast<float>(Atan2(side*surface.right.x,side*surface.right.z))};
 						}
 					}
 				}
@@ -652,7 +652,65 @@ void PedestrianNetwork::rebuild(
 		else { addLink({*street, doorway}); }
 		addLink({doorway, wait});
 		m_stationIndices[station.id] = m_stations.size();
-		m_stations << PedestrianStation{station.id, wait, platform, {}, busNode, frame->along, std::move(benches)};
+		m_stations << PedestrianStation{station.id, wait, platform, {}, busNode, frame->along, std::move(benches),{}};
+		// 広場に実際に面した高架下の引き戸から、客席・陳列棚まで歩けるようにする。
+		if (station.concourse && station.forecourt)
+		{
+			const auto& plaza=*station.forecourt;
+			const auto& hall=*station.concourse;
+			const Vec3 origin=plaza.origin-frame->origin;
+			const double begin=origin.dot(frame->along),wall=hall.left-origin.dot(frame->right);
+			const bool rack=!RailwaySite::hasTransitCircle(plaza) && plaza.size.y>=24.;
+			const double finish=begin+plaza.size.y-(rack ? 5.6 : .7);
+			int last=doorway;
+			const auto at=[&](double x,double z)
+			{
+				Vec3 p=frame->point(x,0,z);
+				p.y=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z))+.14;
+				return p;
+			};
+			const auto linkWalk=[&](double z)
+			{
+				const int next=addNode(at(hall.left-1.92,z));
+				addLink({last,next});
+				last=next;
+			};
+			if (Abs(wall-4.3)<.5 && Abs(begin-(entrance-frame->origin).dot(frame->along))<.5)
+			{
+				auto& shops=m_stations.back().shops;
+				linkWalk(begin);
+				for (const auto& arcade : RailwaySite::arcades(world,*frame,hall))
+				for (int index=0;index<arcade.bays;++index)
+				{
+					const double z=arcade.center(index);
+					if (arcade.gate(index,-1.) || z<=begin || z>finish) { continue; }
+					const uint32 tenant=arcade.tenant(station.id,index,-1.);
+					const double y=arcade.high+.16;
+					const double half=(arcade.pitch()-.56)*.5;
+					const Vec3 stepIn=frame->point(hall.left+.08,y,z);
+					const Vec3 approach=at(hall.left-1.92,z);
+					if (Abs(stepIn.y-approach.y)>.38) { continue; }
+					linkWalk(z);
+					const int door=addNode(stepIn);
+					addLink({last,door});
+					const auto inside=[&](double x,double offset,Vec3 face,float seatHeight)
+					{
+						const int node=addNode(frame->point(hall.left+x,y,z+offset));
+						addLink({door,node});
+						shops << PedestrianStation::Place{node,static_cast<float>(Atan2(face.x,face.z)),seatHeight,true};
+					};
+					if (RailwaySite::Arcade::retail(tenant))
+					{
+						for (const double sign : {-1.,1.}) { inside(1.29,sign*.47,frame->right,0.f); }
+					}
+					else if (RailwaySite::Arcade::tableService(tenant))
+					{
+						for (const double sign : {-1.,1.}) { inside(.87,sign*half*.367,frame->along*sign,.51f); }
+					}
+					else { inside(.78,0.,frame->right,.64f); }
+				}
+			}
+		}
 		// ホームの線形に沿う歩行経路。外側のベンチ・柱と、内側の点字ブロックの間を使う。
 		auto& bays=m_stations.back().boarding;
 		for (const auto& path : RailwaySite::stationPaths(trains,station.id))

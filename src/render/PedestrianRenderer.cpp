@@ -163,8 +163,9 @@ void PedestrianRenderer::render(
 	for (const auto& person : people)
 	{
 		const bool walking = person.state == PedestrianState::Walking;
-		const bool seated=person.state==PedestrianState::Resting;
-		if (!walking && !seated && person.state != PedestrianState::WaitingCar && person.state != PedestrianState::WaitingTrain &&
+		const bool visiting=person.state==PedestrianState::Resting;
+		const bool seated=visiting && person.visit.seatHeight>0;
+		if (!walking && !visiting && person.state != PedestrianState::WaitingCar && person.state != PedestrianState::WaitingTrain &&
 			person.state != PedestrianState::Planning && person.state != PedestrianState::WaitingBus)
 		{
 			continue;
@@ -182,14 +183,14 @@ void PedestrianRenderer::render(
 		// 個体ごとの小さな横ずれだけを描画に加え、共通の移動経路は変えない。
 		const Vec3 right{Cos(person.heading), 0, -Sin(person.heading)};
 		if (walking) { position += right * ((person.id % 7 - 3) * .07); }
-		else if (!seated && person.state!=PedestrianState::WaitingTrain && person.state!=PedestrianState::WaitingBus)
+		else if (!visiting && person.state!=PedestrianState::WaitingTrain && person.state!=PedestrianState::WaitingBus)
 		{
 			position += Vec3{(person.id % 7 - 3) * .32, 0, ((person.id / 7) % 7 - 3) * .32};
 		}
 		const float scale = static_cast<float>(.868 + (person.id % 17) * .011);
 		const float width=static_cast<float>(.91+((person.id/13)%11)*.019);
 		const float height=seated && distance>detail*detail ? scale*.74f : scale;
-		if (seated) { position.y+=.398*(1.-scale); }
+		if (seated) { position.y+=person.visit.seatHeight-.398*scale; }
 		const Mat4x4 transform = (Mat4x4::Scale(Float3{width,height,width}) * Mat4x4::RotateY(person.heading))
 									 .translated(static_cast<float>(position.x), static_cast<float>(position.y),
 										 static_cast<float>(position.z));
