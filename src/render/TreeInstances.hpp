@@ -27,7 +27,7 @@ public:
 	/// @brief 少数の原型と全LODをロード画面でGPUへ用意する。
 	static void preload();
 	void clear();
-	/// @brief 配置済みの木を256mタイルの距離で振り分ける。配置生成は行わない。
+	/// @brief 配置済みの木をタイルと個体ごとの距離で3段階に振り分ける。配置生成は行わない。
 	void append(const Array<TreeInstance>& trees, Point chunk, Vec2 heights, Vec3 eye, double renderDistance = RenderDistance::kDefault);
 	/// @brief 全原型・LOD の枝葉を含む保守的な境界。GPU生成は行わない。
 	[[nodiscard]] static Box bounds(const TreeInstance& tree);
@@ -40,7 +40,7 @@ public:
 	static constexpr uint32 kNearCapacity = 64, kFarCapacity = 1024;
 
 private:
-	static constexpr size_t kBucketCount = kModelCount * 2 * 2;
+	static constexpr size_t kBucketCount = kModelCount * 2 * 3;
 	struct NearBuffer { std::array<TreeTransform, kNearCapacity> values; };
 	struct FarBuffer { std::array<TreeTransform, kFarCapacity> values; };
 	std::array<Array<TreeTransform>, kBucketCount> m_buckets;

@@ -9,7 +9,7 @@ namespace
 	constexpr uint32 kNearCapacity = TreeInstanceRenderer::kNearCapacity;
 	constexpr uint32 kFarCapacity = TreeInstanceRenderer::kFarCapacity;
 	struct SharedPart { Mesh mesh; uint32 triangles = 0; };
-	struct SharedTree { SharedPart wood, leaves, distant; };
+	struct SharedTree { SharedPart wood, leaves, middle, distant; };
 	/// @brief 個体スロットだけをUVへ焼き込み、全チャンクで同じGPUバッチを使う。
 	SharedPart pack(const MeshData& source, uint32 capacity)
 	{
@@ -56,8 +56,19 @@ namespace
 				{
 					model.wood = pack(source.wood, kNearCapacity);
 					model.distant = pack(source.distant, kFarCapacity);
+					auto middle=TreeGeometry::build((i%8)*31,(i%8)>=4,i>=8,false);
+					// 中景の枝と幹を同じ描画にまとめ、葉先を省いても樹冠が浮かないようにする。
+					for (auto& vertex : middle.wood.vertices) { vertex.tex.y=-1; }
+					TreeGeometry::append(middle.leaves,middle.wood);
+					model.middle=pack(middle.leaves,kNearCapacity);
 				}
 				model.leaves = pack(source.leaves, kNearCapacity);
+			}
+			for (uint32 i : {8u,12u})
+			{
+				const auto& tree=models[i];
+				DBG_LOG(U"[TreeModels] model={} triangles near={} middle={} far={}"_fmt(
+					i,tree.leaves.triangles+tree.wood.triangles,tree.middle.triangles,tree.distant.triangles));
 			}
 			DBG_LOG(U"[TreeModels] models={} nearCapacity={} farCapacity={} preloadMs={:.2f}"_fmt(
 				models.size(), kNearCapacity, kFarCapacity, timer.msF()));
@@ -98,23 +109,24 @@ void TreeInstanceRenderer::append(const Array<TreeInstance>& trees, Point chunk,
 	for (const auto& tree : trees)
 	{
 		if (renderDistance != RenderDistance::kDefault && !RenderDistance::contains(eye,bounds(tree),renderDistance)) { continue; }
-		const bool detailed = near[tree.tile];
+		const auto& p=tree.transform.positionWidth;
+		const double distanceSq=eye.distanceFromSq(Vec3{p.x,p.y,p.z});
+		const uint32 hash=static_cast<uint32>(Abs(p.x)*10)*2654435761u ^ static_cast<uint32>(Abs(p.z)*10)*2246822519u;
+		const double jitter=(hash>>16)/65535.;
+		const bool detailed=near[tree.tile] && distanceSq<Square(480.+120.*jitter);
+		const bool close=detailed && (tree.model==kShrubModel || distanceSq<Square(142.+66.*jitter));
 		if (!detailed && tree.model == kShrubModel) { continue; }
 		if (!detailed && renderDistance == RenderDistance::kDefault)
 		{
 			// チャンク単位で森が消えるのを避ける。個体ごとの表示距離は同じ場所で一定。
-			const auto& p = tree.transform.positionWidth;
-			const double distanceSq = eye.distanceFromSq(Vec3{p.x,p.y,p.z});
 			constexpr double full = 2200.;
 			if (distanceSq > full * full)
 			{
-				const uint32 hash = static_cast<uint32>(Abs(p.x)*10) * 2654435761u
-					^ static_cast<uint32>(Abs(p.z)*10) * 2246822519u;
-				const double limit = Math::Lerp(full, TreeGeometry::kForestDistance, (hash >> 16) / 65535.);
+				const double limit = Math::Lerp(full, TreeGeometry::kForestDistance, jitter);
 				if (distanceSq > limit * limit) { continue; }
 			}
 		}
-		const size_t bucket = (tree.model * 2 + tree.palette) * 2 + (detailed ? 1 : 0);
+		const size_t bucket = (tree.model * 2 + tree.palette) * 3 + (close ? 2 : detailed ? 1 : 0);
 		m_buckets[bucket] << tree.transform;
 		if (detailed) { ++m_nearInstances; }
 		else { ++m_farInstances; }
@@ -130,9 +142,10 @@ void TreeInstanceRenderer::draw(const PixelShader& foliage, bool shadowPass)
 	{
 		const auto& transforms = m_buckets[bucket];
 		if (transforms.isEmpty()) { continue; }
-		const auto& model = shared.models[bucket / 4];
-		const bool detailed = (bucket % 2) != 0;
-		const int palette = static_cast<int>((bucket / 2) % 2);
+		const auto& model = shared.models[bucket / 6];
+		const bool detailed = (bucket % 3) != 0;
+		const bool close = (bucket % 3) == 2;
+		const int palette = static_cast<int>((bucket / 3) % 2);
 		const uint32 capacity = detailed ? kNearCapacity : kFarCapacity;
 		const ScopedCustomShader3D shader{detailed ? shared.nearShader : shared.farShader};
 		for (size_t start = 0; start < transforms.size(); start += capacity)
@@ -148,13 +161,13 @@ void TreeInstanceRenderer::draw(const PixelShader& foliage, bool shadowPass)
 				for (uint32 i = 0; i < count; ++i) { m_farInstancesBuffer->values[i] = transforms[start + i]; }
 				Graphics3D::SetVSConstantBuffer(5, m_farInstancesBuffer);
 			}
-			if (detailed && !model.wood.mesh.isEmpty())
+			if (close && !model.wood.mesh.isEmpty())
 			{
-				model.wood.mesh.drawSubset(0, count * model.wood.triangles, LandscapeMaterials::detailColorForKey(105));
+				model.wood.mesh.drawSubset(0, count * model.wood.triangles, LandscapeMaterials::detailColorForKey(105).removeSRGBCurve());
 			}
 			Optional<ScopedCustomShader3D> leavesShader;
 			if (!shadowPass && foliage) { leavesShader.emplace(foliage); }
-			const auto& leaves = detailed ? model.leaves : model.distant;
+			const auto& leaves = close ? model.leaves : detailed ? model.middle : model.distant;
 			leaves.mesh.drawSubset(0, count * leaves.triangles, LandscapeMaterials::detailColorForKey(125 + palette));
 		}
 	}

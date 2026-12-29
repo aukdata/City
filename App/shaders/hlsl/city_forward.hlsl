@@ -451,16 +451,32 @@ float4 Field_PS(s3d::PSInput input) : SV_TARGET { return cultivatedSurface(input
 float4 Paddy_PS(s3d::PSInput input) : SV_TARGET { return cultivatedSurface(input,true); }
 float4 Foliage_PS(s3d::PSInput input) : SV_TARGET
 {
-	float3 position=input.worldPosition*18;
-	float detail=1-smoothstep(.6,2.0,length(fwidth(position)));
-	float leaf=fieldNoise(floor(position.xz+position.y*.43));
+	float3 position=input.worldPosition*8;
+	float detail=1-smoothstep(1.0,3.5,length(fwidth(position)));
+	float2 plane=position.xz+position.y*float2(.54,-.77);
+	float leaf=fieldNoise(floor(plane));
 	float broad=sin(input.worldPosition.x*.73+sin(input.worldPosition.z*.91))*cos(input.worldPosition.y*1.37);
 	float3 color=g_diffuseColor.rgb*lerp(.80,1.10,saturate(.45+broad*.3))*lerp(1,.58+leaf*.84,detail);
 	if (input.uv.x >= 2)
 	{
 		// 木ごとの葉色と、枝下から梢にかけての日当たりを遠近で揃える。
 		color *= lerp(float3(.65,.81,.90), float3(1.22,1.13,.87), saturate(input.uv.x-2));
-		color *= lerp(.70,1.14,smoothstep(.38,1,input.uv.y));
+		// The underside of each spray is shaded. Sunlit tips pick up a warmer green.
+		float light=saturate(input.normal.y*.58+.42);
+		float clump=1-smoothstep(.7,2.2,length(fwidth(plane*.105)));
+		if (clump>0 && input.uv.y>=0)
+		{
+			float shade=valueNoise(plane*.105);
+			color*=lerp(1,.59+.80*shade,clump);
+		}
+		color *= lerp(.66,1.26,smoothstep(.30,1,input.uv.y))*lerp(.81,1.14,light);
+		if (detail>0 && input.uv.y>=0)
+		{
+			float twig=valueNoise(plane*.48);
+			float flecks=saturate(leaf*.47+twig*.73);
+			color *= lerp(1,lerp(float3(.48,.61,.71),float3(1.52,1.36,1.09),flecks),detail);
+			clip(flecks-.24*detail);
+		}
 	}
 	color=autumnLeaves(color,input.worldPosition);
 	if (input.uv.y < -.5) { color = float3(.066,.043,.029); }

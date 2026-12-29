@@ -11,14 +11,14 @@ PSInput transformTree(VSInput input, TreeTransform tree)
 	float cosine = tree.heightRotation.y, sine = tree.heightRotation.z;
 	float3 local = input.position.xyz * scale;
 	float3 world = float3(local.x * cosine + local.z * sine, local.y, -local.x * sine + local.z * cosine) + tree.positionWidth.xyz;
-	float3 normal = normalize(input.normal * scale); // Match Siv3D MeshData::scale.
+	float3 normal = normalize(input.normal / max(abs(scale), .001));
 	PSInput output;
 	output.position = mul(float4(world, 1), g_worldToProjected);
 	output.worldPosition = world;
 	output.normal = normalize(float3(normal.x * cosine + normal.z * sine, normal.y, -normal.x * sine + normal.z * cosine));
 	// Encode the individual tree and its crown height independently of the batch slot.
 	float tint = frac(dot(tree.positionWidth.xz, float2(.2731, .5023)));
-	output.uv = float2(2 + tint, input.uv.y < 0 ? -1 : input.position.y);
+	output.uv = float2(2 + tint, input.uv.y < 0 ? -1 : input.position.y + input.uv.y * .115);
 	return output;
 }
 
