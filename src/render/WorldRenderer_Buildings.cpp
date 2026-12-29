@@ -1066,7 +1066,7 @@ namespace
 	/// @brief Deterministic woodland batches follow undeveloped slopes, excluding roads and plots.
 	template<class HeightSource>
 	void appendWoodland(LandscapeGeometry& groups, const Chunk& chunk,const HeightSource& world,
-		const Array<LandRoadMask>& roadMasks,const RiverNetwork& rivers)
+		const Array<LandRoadMask>& roadMasks,const RiverNetwork& rivers,size_t transportCount)
 	{
 		if (chunk.zoneMap.isEmpty() || chunk.heightMap.isEmpty()) { return; }
 		Grid<bool> blocked(ZONE_CELLS,ZONE_CELLS,false);
@@ -1141,14 +1141,52 @@ namespace
 			const double groveThreshold=chunk.zoneMap[{col,row}]==ZoneType::UrbanControl ? .5 : .66;
 			// 平野では川に沿って河畔林が続く。河原と堤防を空け、木立と草地が交互に現れるようにする。
 			double riverside = 0;
-			if (!rivers.reaches.isEmpty() && cellRelief < .3)
+			if (!rivers.reaches.isEmpty() && cellRelief < .55)
 			{
 				const auto reach = rivers.nearest(cellCenter);
 				if (reach.reach >= 0)
 				{
-					const double setback = RiverNetwork::leveed(rivers.reaches[reach.reach]) ? RiverNetwork::kLeveeOuterToe : 14.;
+					const bool managed=RiverNetwork::leveed(rivers.reaches[reach.reach]);
+					const double setback=managed ? RiverNetwork::kLeveeOuterToe : 14.;
+					// 河原は草の群落と砂礫の露出が交互に続く。堤防の法面と散策路は空ける。
+					const double offset=reach.distance-reach.halfWidth;
+					if (offset>=-9 && offset<=38 && VegetationProfile::copse(cellCenter,managed ? .27 : .18)>.04)
+					{
+						for (uint32 n=0;n<18;++n)
+						{
+							const uint32 salt=cellVisualHash(chunk.coord,col,row,2713u+n*131u);
+							const Vec2 point=cellCenter+Vec2{(salt%1024u)*.015625-8,((salt>>10)%1024u)*.015625-8};
+							const auto local=rivers.nearest(point,32.);
+							if (local.reach<0 || RiverNetwork::leveed(rivers.reaches[local.reach])!=managed) { continue; }
+							const double distance=local.distance-local.halfWidth;
+							if (managed ? (distance<13.8 || distance>23.7 || Abs(distance-18.8)<2.45)
+								: (distance<5.5 || distance>26.)) { continue; }
+							const float px=static_cast<float>(point.x),pz=static_cast<float>(point.y);
+							float ground=world.sampleHeight(px,pz);
+							if (managed) { ground=Max(ground,static_cast<float>(local.surface+RiverNetwork::leveeHeightAt(distance))); }
+							// 渓流では16m格子の谷床が水面標高より低くても、河道の外側は乾いた河原になる。
+							if (ground<local.surface+.10 && (managed || distance<Min(8.,local.halfWidth*.5)+1.5)) { continue; }
+							if (ground>local.surface+(managed ? 5.5 : 10.)) { continue; }
+							// 高水敷では低い株だけ。渓流は砂利地を抜けるとヤナギなどの若木が混じる。
+							const bool sapling=!managed && distance>10. && ((salt>>20)%3)==0;
+							const float size=.65f+.68f*((salt>>24)/255.f);
+							const float width=(sapling ? 5.6f : managed ? 1.73f : 2.75f)*size;
+							if (!clearOfPatches(point,width*.55)) { continue; }
+							if (nearbyRoads[{col,row}].any([&](size_t id)
+								{ return id<transportCount && Circle{point,width*.6+.45}.intersects(roadMasks[id].shape); })) { continue; }
+							if (sapling) { appendLandscapeTree(groups,point,ground-.13f,salt,width,width*1.18,false); }
+							else
+							{
+								const float angle=static_cast<float>(salt%57)*.11f;
+								groups.trees << TreeInstance{{Float4{px,ground-.14f,pz,width},
+									Float4{size*(managed ? .86f : 1.38f),Cos(angle),Sin(angle),0}},
+									TreeInstanceRenderer::kShrubModel,static_cast<uint8>(salt&1u),
+									static_cast<uint8>(TreeGeometry::materialKey(0,point)/1000-1)};
+							}
+						}
+					}
 					const double bank = reach.distance - reach.halfWidth - setback;
-					if (bank >= 0 && bank < 58)
+					if (cellRelief<.3 && bank >= 0 && bank < 58)
 					{
 						riverside = VegetationProfile::copse(cellCenter, .37) * (1 - VegetationProfile::blend(bank, 14., 58.));
 					}
@@ -2268,7 +2306,7 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildLandscapeMeshData(cons
 	stats.patchesMilliseconds = timer.msF() - stats.masksMilliseconds;
 	if (woodland && treesOnly)
 	{
-		appendWoodland(groups, chunk, heights, masks, rivers);
+		appendWoodland(groups, chunk, heights, masks, rivers,roadMaskCount);
 	}
 	stats.woodlandMilliseconds = timer.msF() - stats.masksMilliseconds - stats.patchesMilliseconds;
 	trees = std::move(groups.trees);
@@ -2332,7 +2370,7 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 		if (input.sourceWater) { appendRiverBanks(groups,chunk,input.rivers,roadMasks,roadMasks.size()); }
 		if (input.woodland)
 		{
-			appendWoodland(groups, chunk, world, roadMasks, input.rivers);
+			appendWoodland(groups, chunk, world, roadMasks, input.rivers,roadMasks.size());
 		}
 	}
 

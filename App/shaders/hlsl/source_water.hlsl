@@ -1,8 +1,45 @@
-struct PSInput { float4 position:SV_POSITION; float3 WorldPosition:TEXCOORD0; float2 UV:TEXCOORD1; float3 Normal:TEXCOORD2; };
+﻿struct PSInput { float4 position:SV_POSITION; float3 WorldPosition:TEXCOORD0; float2 UV:TEXCOORD1; float3 Normal:TEXCOORD2; };
 cbuffer PSPerFrame:register(b0) { float3 ambientColor; float3 sunColor; float3 sunDirection; };
 cbuffer PSPerView:register(b1) { float3 eyePosition; };
 cbuffer WaterVisualParams:register(b5) { float4 parameters; };
-float hash(float2 p) { return frac(sin(dot(p,float2(127.1,311.7))) * 43758.5453); }
+// CityLighting supplies a reverse-Z light projection and the same static and moving casters as on land.
+Texture2D shadowMap:register(t1);
+Texture2D movingShadowMap:register(t3);
+SamplerState shadowSampler:register(s1);
+cbuffer CityParameters:register(b4)
+{
+    row_major float4x4 worldToShadow;
+    float4 shadowParameters;
+    float4 fogColorDensity;
+    float4 dynamicShadow;
+    float4 altitudeBands;
+    float4 terrainVariation;
+};
+float waterVisibility(float3 position)
+{
+    if(shadowParameters.w<=0) return 1;
+    float4 projected=mul(float4(position,1),worldToShadow);
+    float3 ndc=projected.xyz/projected.w;
+    float2 uv=ndc.xy*float2(.5,-.5)+.5;
+    if(any(uv<.002)||any(uv>.998)||ndc.z<0||ndc.z>1) return 1;
+    float lit=0;
+    [unroll] for(int y=0;y<2;++y)
+    [unroll] for(int x=0;x<2;++x)
+    {
+        float2 coord=uv+(float2(x,y)-.5)*shadowParameters.xy;
+        float depth=shadowMap.SampleLevel(shadowSampler,coord,0).r;
+        if(dynamicShadow.x>.5) depth=max(depth,movingShadowMap.SampleLevel(shadowSampler,coord,0).r);
+        lit+=(ndc.z+shadowParameters.z*1.5>=depth)?1:0;
+    }
+    float border=saturate(min(min(uv.x,uv.y),min(1-uv.x,1-uv.y))*24);
+    return lerp(1,lit*.25,shadowParameters.w*border);
+}
+float hash(float2 p)
+{
+    float3 h=frac(p.xyx*float3(.1031,.1030,.0973));
+    h+=dot(h,h.yzx+33.33);
+    return frac((h.x+h.y)*h.z);
+}
 float noise(float2 p) { float2 i=floor(p),f=frac(p); f=f*f*(3.0-2.0*f); return lerp(lerp(hash(i),hash(i+float2(1,0)),f.x),lerp(hash(i+float2(0,1)),hash(i+float2(1,1)),f.x),f.y); }
 // The paired samples elongate broad surface detail in the downstream direction.
 float2 streamDetail(float2 q,float2 flow)
@@ -26,6 +63,7 @@ float4 WaterPS(PSInput input):SV_TARGET
     float3 baseNormal=river>0.5 ? float3(0.0,1.0,0.0) : normalize(input.Normal);
 
     float2 detail=float2(0.5,0.0);
+    float2 ripples=float2(0.5,0.0);
     if(river>0.5)
     {
         // Visual time is in game minutes; river speeds are metres per physical second.
@@ -37,9 +75,16 @@ float4 WaterPS(PSInput input):SV_TARGET
         float2 q0=(p-flow*(phase0*24.0)*speed)*0.08;
         float2 q1=(p-flow*(phase1*24.0)*speed)*0.08;
         detail=lerp(streamDetail(q0,flow),streamDetail(q1,flow),phaseBlend);
+        // Blend short displacements too: flow directions differ abruptly at confluences.
+        float smallPhase=frac(t*.63);
+        float2 ripple0=p*1.15-flow*(smallPhase-.5)*1.9;
+        float2 ripple1=p*1.15-flow*(frac(smallPhase+.5)-.5)*1.9;
+        ripples=lerp(streamDetail(ripple0,flow*.48),streamDetail(ripple1,flow*.48),
+            smoothstep(0,1,abs(smallPhase*2-1)));
     }
     float ribbon=detail.x;
-    float2 current=flow*(ribbon-0.5)*0.012+across*detail.y*0.006;
+    float2 current=flow*(ribbon-0.5)*.027+across*detail.y*.019;
+    current+=(flow*(ripples.x-.5)+across*ripples.y)*.066*(1-smoothstep(.3,1.6,length(fwidth(p))));
     float seaAlong=dot(p,float2(0.8,0.6));
     float seaSide=dot(p,float2(-0.6,0.8));
     float swell=sin(seaAlong*0.023-t*0.45)*0.014;
@@ -60,16 +105,26 @@ float4 WaterPS(PSInput input):SV_TARGET
     {
         // Deeper channels absorb the warm bed colour. Broad variations follow the current.
         float pool=streamDetail(p*.026,flow*.42).x;
-        float3 deep=lerp(float3(.012,.054,.062),float3(.023,.091,.108),pool);
-        waterColor=lerp(waterColor,deep,smoothstep(.02,1.25,depth)*.91);
+        float3 deep=lerp(float3(.019,.058,.062),float3(.038,.097,.103),pool);
+        float shoal=noise(p*.082+noise(p*.025)*1.4)*.64+noise(p*.31)*.36;
+        float3 gravel=lerp(float3(.119,.125,.090),float3(.221,.210,.153),shoal);
+        waterColor=lerp(gravel,deep,smoothstep(.02,.95,depth+.46*(.5-shoal)));
     }
     float3 sun=normalize(sunDirection);
     float3 h=normalize(v+sun);
     float specular=pow(max(dot(n,h),0.0),64.0)*lerp(0.12,0.075,river);
     float3 color=lerp(waterColor,sky,clamp(0.03+fresnel*0.80,0.0,0.85))+float3(1.0,0.95,0.82)*specular;
     float streak=smoothstep(0.54,0.76,ribbon)*river*smoothstep(0.08,0.6,depth)*smoothstep(0.02,0.5,speed)*detailFade;
-    color+=float3(0.012,0.023,0.021)*streak;
+    color+=float3(.017,.032,.030)*streak;
+    float visibility=waterVisibility(input.WorldPosition);
+    float roughness=(noise(p*.53)-.5)*.135+(ripples.x-.5)*.225;
+    color*=1+roughness*river*detailFade;
     // Fade inward from the signed shoreline instead of painting an opaque rim over dry ground.
     float alpha=(0.15+0.68*(1.0-exp(-depth*0.9))+fresnel*0.10)*smoothstep(0.002,0.002+edgeWidth,depth);
-    return float4(color*(ambientColor+sunColor*0.6),clamp(alpha,0.0,0.94));
+    // The coarse bed stays visible only in the shallows. Retain sea transparency and the signed edge.
+    float absorption=smoothstep(.02,.86,depth);
+    alpha=lerp(alpha,.955,river*absorption);
+    float3 litColor=color*(ambientColor+sunColor*(.60*visibility));
+    float fog=1-exp(-fogColorDensity.w*length(input.WorldPosition-eyePosition));
+    return float4(lerp(litColor,fogColorDensity.rgb,saturate(fog)),clamp(alpha,0.0,0.96));
 }

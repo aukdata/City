@@ -515,19 +515,36 @@ float4 RiverBank_PS(s3d::PSInput input) : SV_TARGET
 	float grass = dry * smoothstep(.30,.71,patch + .13*variation);
 	float3 reed = lerp(float3(.052,.084,.029),float3(.117,.139,.052),valueNoise(ground/4.5));
 	float3 shore = lerp(stones,reed,grass);
-	// 低水護岸、草地と散策路、芝張りの堤防、舗装した管理用通路。
-	float joint = smoothstep(.41,.48,abs(frac(bankDistance*.75)-.5)) * (1-smoothstep(.1,.6,aa));
-	float3 blocks = float3(.24,.234,.207)*(.81+.21*patch-.32*joint) + gravel*.09;
-	float3 meadow = lerp(float3(.093,.137,.045),float3(.224,.253,.104),patch) * (.88+.20*valueNoise(ground/2.8));
-	float3 grassSlope = meadow * lerp(.85,1.15,smoothstep(35,41,bankDistance));
-	float trail = 1-smoothstep(1.1-aa,1.1+aa,abs(bankDistance-18.8));
-	float3 bench = lerp(meadow,float3(.297,.267,.202)+gravel*.09,trail);
-	float3 works = lerp(blocks,bench,smoothstep(12.8-aa,12.8+aa,bankDistance));
-	works = lerp(works,grassSlope,smoothstep(25-aa,25+aa,bankDistance));
+	// 低水護岸の前の寄せ石と草の生えた砂利地。水際と護岸の境を流下方向に途切れさせる。
+	float pixel = max(length(ddx(ground)),length(ddy(ground)));
+	float sharp = 1 - smoothstep(.16,1.05,pixel);
+	float fine = lerp(.5, valueNoise(ground * 1.78 + 18.3), sharp);
+	float shoal = valueNoise(ground / 39.7 + 11.2) * .68 + valueNoise(ground / 8.2) * .32;
+	float wet = 1 - smoothstep(2,10,bankDistance + patch * 3);
+	float grassEdge = patch + (fine - .5) * .26 + (shoal - .5) * .41;
+	float3 rushes = lerp(float3(.052,.091,.031),float3(.169,.180,.065),fine);
+	float3 riprap = gravel * float3(.61,.61,.56) * lerp(.66,1.23,fine);
+	float3 shoalColor = lerp(riprap,rushes,smoothstep(.52,.75,grassEdge)*(1-wet));
+	float3 lowBank = lerp(stones,shoalColor,smoothstep(2,7,bankDistance));
+	// 護岸ブロックの横目地は法の勾配に沿わせ、遠景で縞にならないようにする。
+	float joint = smoothstep(.41,.48,abs(frac(bankDistance*.91)-.5)) * (1-smoothstep(.08,.36,aa));
+	float3 blocks = float3(.202,.201,.177)*(.73+.3*patch+.19*fine-.32*joint) + gravel*.12;
+	float toe = 8.7 + (shoal-.5)*12 + (fine-.5)*.95;
+	float3 armour = lerp(lowBank,blocks,smoothstep(toe-.95,toe+.18,bankDistance));
+	float windrow = sin(bankDistance * 3.2 + variation*.42) * .034 * sharp;
+	float3 meadow = lerp(float3(.056,.098,.037),float3(.196,.217,.086),smoothstep(.18,.86,grassEdge));
+	meadow *= .8 + .26 * valueNoise(ground / 2.8) + .14 * fine;
+	float3 grassSlope = lerp(meadow,float3(.143,.171,.061),.26) * (.92 + windrow + .11*fine);
+	float trailEdge = abs(bankDistance-18.8)+(fine-.5)*.17;
+	float trail = 1-smoothstep(1.06-aa,1.06+aa,trailEdge);
+	float tracks = 1-smoothstep(.05,.23+aa,abs(trailEdge-.68));
+	float3 bench = lerp(meadow,gravel*.21 + float3(.162,.144,.113) * (.80+.32*fine+.30*tracks),trail);
+	float3 works = lerp(armour,bench,smoothstep(12.7-aa,13.2+aa,bankDistance + .53*(fine-.5)));
+	works = lerp(works,grassSlope,smoothstep(23.6-aa,25.9+aa,bankDistance));
 	float crest = abs(bankDistance-38);
 	float3 pavement = lerp(float3(.095,.095,.088)+gravel*.045,float3(.32,.31,.284),smoothstep(2.1-aa,2.1+aa,crest));
 	works = lerp(works,pavement,1-smoothstep(2.55-aa,2.55+aa,crest));
-	return shadeCity(input,float4(lerp(shore,works,managed*smoothstep(5,7,bankDistance)),coverage));
+	return shadeCity(input,float4(lerp(shore,works,managed*smoothstep(1,4,bankDistance)),coverage));
 }
 
 float4 River_PS(s3d::PSInput input) : SV_TARGET
