@@ -596,6 +596,7 @@
     <ClInclude Include="src\gen\GenerationSettings.hpp" />
     <ClInclude Include="src\gen\GenerationOptions.hpp" />
     <ClInclude Include="src\gen\SettlementDevelopment.hpp" />
+    <ClInclude Include="src\gen\SiteEntrance.hpp" />
     <ClInclude Include="src\gen\NewTownLayout.hpp" />
     <ClInclude Include="src\gen\UrbanStructure.hpp" />
     <ClInclude Include="src\gen\UrbanFacilities.hpp" />

@@ -417,45 +417,78 @@ namespace
 		}
 	}
 
-	/// @brief 平面駐車場の1組分の区画線と車。通路は、隣の組との間に残る舗装面が兼ねる。
+	/// @brief 道路に面する短辺から奥へ車室を並べる。車路の入口だけ外周柵を切る。
 	template<class HeightSource>
 	void appendParkingStalls(LandscapeGeometry& groups, const HeightSource& world, const LandPatch& patch,
 		const Array<LandRoadMask>& roadMasks)
 	{
 		if (patch.polygon.size() != 4) { return; }
-		constexpr int kStalls = 4;
+		const double length = patch.polygon[0].distanceFrom(patch.polygon[1]);
+		const int stalls = static_cast<int>(Round(length / 2.6));
+		if (stalls <= 0) { return; }
 		const Vec2 along = (patch.polygon[1] - patch.polygon[0]).normalized(), across{ -along.y, along.x };
-		const Vec2 center = (patch.polygon[0] + patch.polygon[2]) * .5;
-		const double stall = patch.polygon[0].distanceFrom(patch.polygon[1]) / kStalls;
+		const Vec2 mouth = (patch.polygon[0] + patch.polygon[3]) * .5;
+		const double pitch = length / stalls;
+		const double width = patch.polygon[0].distanceFrom(patch.polygon[3]);
+		const bool single = width < 14.;
+		const double fenceOffset = width * .5 - .15;
 		const float angle = static_cast<float>(std::atan2(along.y, along.x));
-		// あとから道路が通った所には、線も車も残さない。
-		if (roadMasks.any([&](const auto& road) { return Circle{ center, 6 }.intersects(road.shape); })) { return; }
+		// 新設道路が車路を分断した駐車場には車を残さない。
+		Array<Vec2> inside = patch.polygon;
+		inside[0] += along * .8; inside[3] += along * .8;
+		const Polygon shape{ inside };
+		if (roadMasks.any([&](const auto& road) { return shape.intersects(road.shape); })) { return; }
 		const auto place = [&](int material, Vec2 position, float lift, float sizeX, float sizeY, float sizeZ)
 		{
 			appendRotatedBox(groups[material], static_cast<float>(position.x),
 				world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y)) + lift, static_cast<float>(position.y), sizeX, sizeY, sizeZ, angle);
 		};
-		for (int line = 0; line <= kStalls; ++line)
+		const auto fence = [&](Vec2 a, Vec2 b, bool lateral)
 		{
-			for (const double side : { -1.0, 1.0 }) { place(102, center + along * ((line - kStalls / 2) * stall) + across * (side * 6.), .055f, .11f, .012f, 5.0f); }
-		}
-		for (int index = 0; index < kStalls * 2; ++index)
+			const int count = static_cast<int>(Ceil(a.distanceFrom(b) / 2.5));
+			const float span = static_cast<float>(a.distanceFrom(b) / count);
+			for (int i = 0; i <= count; ++i)
+			{
+				place(123, a.lerp(b, static_cast<double>(i) / count), .5f, .085f, 1.f, .085f);
+				if (i == count) { break; }
+				const Vec2 middle = a.lerp(b, (i + .5) / count);
+				for (const float h : { .34f, .9f }) { place(123, middle, h, lateral ? .06f : span, .065f, lateral ? span : .06f); }
+			}
+		};
+		const Vec2 back = mouth + along * (length - .12);
+		fence(back - across * fenceOffset, back + across * fenceOffset, true);
+		for (const double side : { -1., 1. })
 		{
-			// 中央の通路を連続させ、両外側に車室を向かい合わせる。
-			const double side = index < kStalls ? 1. : -1.;
-			const Vec2 position = center + along * ((index % kStalls - (kStalls - 1) * .5) * stall) + across * (side * 6.);
-			place(123, position + across * (side * 1.75), .125f, 1.5f, .16f, .16f);
-			if (((patch.materialVariant >> (index*3)) & 7u) >= 5u) { continue; }
-			place((patch.materialVariant >> (index + 12)) % 3u == 0 ? 108 : 107, position, .62f, 1.7f, .75f, 4.3f);
-			place(109, position, 1.20f, 1.5f, .48f, 2.3f);
+			const Vec2 outer = across * (side * fenceOffset);
+			const Vec2 front = mouth + along * .35;
+			fence(front + outer, back + outer, false);
+			if (single && side < 0) { continue; }
+			fence(front + outer, front + across * (side * (single ? .45 : 3.45)), true);
+			for (int i = 0; i <= stalls; ++i)
+			{
+				const Vec2 line = mouth + along * (pitch * i) + across * (side * (single ? 3. : 6.));
+				place(102, line, .055f, .11f, .012f, 5.f);
+				if (i == stalls) { break; }
+				const Vec2 spot = line + along * (pitch * .5);
+				place(123, spot + across * (side * 1.75), .125f, 1.5f, .16f, .16f);
+				const uint32 paint = buildingLayoutHash(static_cast<int>(spot.x * 4), static_cast<int>(spot.y * 4)) ^ patch.materialVariant;
+				if ((paint >> 29) >= 5u) { continue; }
+				constexpr int kBody[] = { 107, 107, 108, 117, 146, 146, 148, 112 };
+				const int body = kBody[(paint >> 8) & 7u];
+				const bool compact = (paint & 3u) == 0, van = (paint & 3u) == 1;
+				const float widthM = compact ? 1.48f : 1.74f, lengthM = compact ? 3.4f : van ? 4.6f : 4.32f;
+				const float cabin = van || compact ? .72f : .52f;
+				const Vec2 position = spot + along * (((paint >> 12) % 21u) * .01 - .1) + across * (side * (4.4 - lengthM) * .45);
+				const Vec2 roof = position + across * ((paint & 4u) ? .17 : -.17);
+				place(146, position, .22f, widthM - .06f, .27f, lengthM - .45f);
+				place(body, position, .62f, widthM, .74f, lengthM);
+				place(116, roof, .98f + cabin * .5f, widthM - .15f, cabin, lengthM * (van ? .82f : .65f));
+				place(body, roof, .98f + cabin, widthM - .18f, .08f, lengthM * (van ? .8f : .56f));
+			}
 		}
-		// 1組ごとではなく、数組に1本だけ料金の看板を立てる。
-		if (patch.materialVariant % 4u == 0)
-		{
-			const Vec2 position = center + along * (kStalls * .5 * stall - .3) + across * 8.35;
-			BuildingSignage::parking(groups[BuildingSignage::kMaterial], patch.materialVariant,
-				Float3{ static_cast<float>(position.x), world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y)), static_cast<float>(position.y) }, angle);
-		}
+		const Vec2 sign = mouth + along * .4 + across * (single ? .65 : 3.65);
+		BuildingSignage::parking(groups[BuildingSignage::kMaterial], patch.materialVariant,
+			Float3{ static_cast<float>(sign.x), world.sampleHeight(static_cast<float>(sign.x), static_cast<float>(sign.y)), static_cast<float>(sign.y) }, angle);
 	}
 
 	/// @brief まわり 50m に店や事務所がほとんどない店か。駐車場を構える郊外の沿道店とみなす。
@@ -1038,9 +1071,9 @@ namespace
 		}
 		groups.excludedTrees += excludedByFacilities;
 	}
-	/// @brief 町なかの空き区画を、家庭菜園・砂利の月極駐車場・雑草地に使い分ける。向きは隣の家に揃える。
+	/// @brief 住宅に囲まれた空き地の家庭菜園。駐車場は接道を確かめた生成データだけを描画する。
 	template<class HeightSource>
-	void appendVacantLotUse(LandscapeGeometry& groups, const Chunk& chunk, const HeightSource& world, const RiverNetwork& rivers,
+	void appendVacantGardens(LandscapeGeometry& groups, const Chunk& chunk, const HeightSource& world, const RiverNetwork& rivers,
 		const Array<LandRoadMask>& roadMasks)
 	{
 		if (!groups.surfaces || chunk.zoneMap.isEmpty()) { return; }
@@ -1073,29 +1106,13 @@ namespace
 			}
 			return true;
 		};
-		const auto cover=[&](Vec2 center,Vec2 along,Vec2 across,double length,double width)
-		{
-			for (double x=-length;x<=length;x+=2) for (double z=-width;z<=width;z+=2)
-			{
-				const Vec2 local=(center+along*x+across*z-chunkOrigin)/4;
-				const Point cell{static_cast<int>(Floor(local.x)),static_cast<int>(Floor(local.y))};
-				if (InRange(cell.x,0,kPatchCells-1) && InRange(cell.y,0,kPatchCells-1)) { (*covered)[cell]=true; }
-			}
-		};
 		for (int row=1;row<ZONE_CELLS-1;++row) for (int col=1;col<ZONE_CELLS-1;++col)
 		{
 			const ZoneType zone=chunk.zoneMap[{col,row}];
-			if ((zone!=ZoneType::Residential && zone!=ZoneType::LowResidential && zone!=ZoneType::Commercial)
+			if ((zone!=ZoneType::Residential && zone!=ZoneType::LowResidential)
 				|| chunk.buildingGrid[{col,row}].type!=BuildingType::None) { continue; }
 			const uint32 hash=cellVisualHash(chunk.coord,col,row,733u);
-			const uint32 use=hash%100u;
-			// 半分弱は雑草地のまま残す。
-			constexpr uint32 kGardenShare=40, kParkingShare=18;
-			// 商業地の空き地は、草地や畑ではなく時間貸し駐車場にする。
-			const bool commercial=zone==ZoneType::Commercial;
-			const bool garden=!commercial && use<kGardenShare;
-			if (!commercial && use>=kGardenShare+kParkingShare) { continue; }
-			// 家に囲まれた町なかの空き地だけを使う。郊外の原野に駐車場を点在させない。
+			if (hash%100u>=40u) { continue; }
 			Optional<float> angle;int neighbors=0;
 			for (int dz=-1;dz<=1;++dz) for (int dx=-1;dx<=1;++dx)
 			{
@@ -1104,65 +1121,21 @@ namespace
 				++neighbors;
 				if (!angle) { angle=neighbor.angle; }
 			}
-			const int kMinimumNeighbors=commercial ? 1 : 3;
-			if (!angle || neighbors<kMinimumNeighbors) { continue; }
+			if (!angle || neighbors<3) { continue; }
 			const Vec2 along{Cos(*angle),Sin(*angle)},across{-along.y,along.x};
-			const double length=kLotHalf*(garden ? 1.0 : 1.15),width=kLotHalf*(garden ? .72 : 1.0);
-			// 商業地は、マスの中心に置けなければ少しずらして、建物に囲まれた空き地を使い切る。
-			constexpr double kShift=4.5;
-			constexpr std::array<Vec2,9> kShifts{Vec2{0,0},Vec2{-1,0},Vec2{1,0},Vec2{0,-1},Vec2{0,1},Vec2{-1,-1},Vec2{1,-1},Vec2{-1,1},Vec2{1,1}};
-			Vec2 center{0,0};Array<Vec2> outline;
-			for (size_t attempt=0;attempt<(commercial ? kShifts.size() : 1) && outline.isEmpty();++attempt)
-			{
-				center=chunkOrigin+Vec2{(col+.5)*16,(row+.5)*16}+(along*kShifts[attempt].x+across*kShifts[attempt].y)*kShift;
-				Array<Vec2> candidate{center-along*length-across*width,center+along*length-across*width,center+along*length+across*width,center-along*length+across*width};
-				if (!clearOfPatches({candidate[0],candidate[1],candidate[2],candidate[3],center})) { continue; }
-				if (candidate.any([&](Vec2 p) { return std::isfinite(rivers.leveeRoadFloor(p)); })) { continue; }
-				const double roadClearance=kLotHalf*(attempt==0 ? .6 : 1.0);
-				if (roadMasks.any([&](const auto& road) { return Circle{center,roadClearance}.intersects(road.shape); })) { continue; }
-				outline=std::move(candidate);
-			}
-			if (outline.isEmpty()) { continue; }
-			if (commercial)
-			{
-				// 隣のマスからずらした駐車場と重ねない。
-				cover(center,along,across,length,width);
-			}
-			LandPatch lot;lot.polygon=std::move(outline);lot.materialVariant=hash;lot.elevationOffset=.03f;
-			if (garden)
-			{
-				lot.type=LandPatchType::FarmField;
-				appendLandPatchSurface(groups[landPatchMaterialKey(lot.type,lot.materialVariant)],world,lot,roadMasks);
-				continue;
-			}
-			lot.type=commercial ? LandPatchType::ParcelAsphalt : LandPatchType::ParcelGravel;
+			const Vec2 center=chunkOrigin+Vec2{(col+.5)*16,(row+.5)*16};
+			const Vec2 u=along*kLotHalf,v=across*(kLotHalf*.72);
+			LandPatch lot;
+			lot.polygon={center-u-v,center+u-v,center+u+v,center-u+v};
+			if (!clearOfPatches({lot.polygon[0],lot.polygon[1],lot.polygon[2],lot.polygon[3],center})) { continue; }
+			if (lot.polygon.any([&](Vec2 p) { return std::isfinite(rivers.leveeRoadFloor(p)); })) { continue; }
+			if (roadMasks.any([&](const auto& road) { return Circle{center,kLotHalf*.6}.intersects(road.shape); })) { continue; }
+			lot.materialVariant=hash;lot.elevationOffset=.03f;
+			lot.type=LandPatchType::FarmField;
 			appendLandPatchSurface(groups[landPatchMaterialKey(lot.type,lot.materialVariant)],world,lot,roadMasks);
-			const auto place=[&](int material,Vec2 position,float lift,float sizeX,float sizeY,float sizeZ)
-			{
-				appendRotatedBox(groups[material],static_cast<float>(position.x),
-					world.sampleHeight(static_cast<float>(position.x),static_cast<float>(position.y))+lift,static_cast<float>(position.y),sizeX,sizeY,sizeZ,*angle);
-			};
-			// 時間貸し駐車場は、白い区画線と車止めで枠を分ける。
-			for (int line=0;commercial && line<=4;++line)
-			{
-				for (const double side:{-1.0,1.0}) { place(102,center+along*((line-2)*2.6)+across*(side*3.5),.045f,.10f,.012f,4.6f); }
-			}
-			if (commercial)
-			{
-				// 奥の境は生け垣、片側はブロック塀で囲う。
-				place(106,center+across*(width-.3),.40f,static_cast<float>(length*2-.6),.80f,.55f);
-				place(123,center+along*((hash&1u) ? length-.1 : .1-length),.45f,.12f,.90f,static_cast<float>(width*2-1.2));
-			}
-			// 月極駐車場には数台が停まっている。
-			const int cars=static_cast<int>((hash>>8)%(commercial ? 5u : 4u));
-			for (int car=0;car<cars;++car)
-			{
-				const Vec2 position=center+along*((car-1.5)*2.6)+across*(((hash>>(12+car))&1u) ? 2.6 : -2.6);
-				place((hash>>(16+car))%3u==0 ? 108 : 107,position,.62f,1.7f,.75f,4.3f);
-				place(109,position,1.20f,1.5f,.48f,2.3f);
-			}
 		}
 	}
+
 	template<class HeightSource>
 	void appendParcelLandscape(LandscapeGeometry& groups, const HeightSource& world,
 		const Chunk& chunk, const LandPatch& patch, const Array<LandRoadMask>& roadMasks)
@@ -1228,11 +1201,30 @@ namespace
 				}
 				if (ownLot) { connection=candidate; }
 			}
+			// 旗竿地は敷地境界に確保した間口から玄関まで舗装し、庭と通路を区別する。
+			bool paved = false;
+			if (isResidentialBuildingType(building.type))
+			{
+				const Vec2 side = along * 1.1;
+				for (size_t i = 0; i < outline.size(); ++i)
+				{
+					const Vec2 a = outline[i] - facade, b = outline[(i + 1) % outline.size()] - facade;
+					const double depth = -Max(a.dot(inward), b.dot(inward));
+					if (depth < 8. || a.dot(along) > -1.1 || b.dot(along) < 1.1) { continue; }
+					const Vec2 mouth = facade - inward * (depth - .01);
+					Array<Vec2> strip{ mouth - side, mouth + side, facade + side, facade - side };
+					const Polygon path{ strip };
+					if (!path || !Geometry2D::Subtract(path, shape).isEmpty()) { continue; }
+					connection = ParcelAccessGeometry::Connection{ std::move(strip), depth };
+					paved = true;
+					break;
+				}
+			}
 			if (connection)
 			{
 				LandPatch entrance=patch;entrance.type=LandPatchType::ParcelAsphalt;entrance.elevationOffset=Max(patch.elevationOffset+.012f,.035f);
 				entrance.polygon=std::move(connection->polygon);
-				appendLandPatchSurface(groups[100],world,entrance,roadMasks);
+				appendLandPatchSurface(groups[paved ? 119 : 100],world,entrance,roadMasks);
 			}
 		}
 		if (groups.planting && (building.type == BuildingType::MidApartment || building.type == BuildingType::LowApartment))
@@ -1388,13 +1380,15 @@ namespace
 			const auto site = tower ? kOfficeTowerShapes[buildingModelVariant(building.type,
 				chunk.coord.x*ZONE_CELLS+col,chunk.coord.y*ZONE_CELLS+row)] : OfficeTowerShape{0,0,half,half};
 			const double back=site.rearEdge;
-			// 側面の通路か、裏の車路に接する道路が確保できる場合だけ車室を描く。
+			// 店の正面から裏の車室まで側方の車路が連続する場合だけ描く。
 			const auto access = [&](double side)
 			{
 				const Vec2 entry=center+along*(side*(site.siteHalfWidth+1.85));
-				if (fits(entry,1.75) && (!tower || (fits(entry-inward*(half-2),1.75)
-					&& fits(entry+inward*(back+2.5),1.75)))) { return true; }
-				return tower && !clearOfRoad(center+inward*(back+2.5)+along*(side*half),2.5);
+				for (double d = -half + 1.75; d < back + 2.5; d += 1.)
+				{
+					if (!fits(entry + inward * d, 1.75)) { return false; }
+				}
+				return fits(entry + inward * (back + 2.5), 1.75);
 			};
 			const bool through = building.type == BuildingType::Parking || access(1.) || access(-1.);
 			const uint32 seed = cellVisualHash(chunk.coord, col, row, patch.materialVariant);
@@ -2111,7 +2105,7 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildLandscapeMeshData(cons
 	LandscapeGeometry groups;
 	groups.surfaces = !treesOnly; groups.planting = treesOnly;
 	for (const auto& patch : chunk.landPatches) { appendLandPatchMesh(groups,heights,chunk,patch,masks); }
-	appendVacantLotUse(groups,chunk,heights,rivers,masks);
+	appendVacantGardens(groups,chunk,heights,rivers,masks);
 	if (sourceWater) { appendRiverBanks(groups,chunk,rivers,masks,roadMaskCount); }
 	stats.patchesMilliseconds = timer.msF() - stats.masksMilliseconds;
 	if (woodland && treesOnly)
@@ -2176,7 +2170,7 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 	if (includeLandscape)
 	{
 		for (const LandPatch& patch : chunk.landPatches) { appendLandPatchMesh(groups, world, chunk, patch, roadMasks); }
-		appendVacantLotUse(groups, chunk, world, input.rivers, roadMasks);
+		appendVacantGardens(groups, chunk, world, input.rivers, roadMasks);
 		if (input.sourceWater) { appendRiverBanks(groups,chunk,input.rivers,roadMasks,roadMasks.size()); }
 		if (input.woodland)
 		{

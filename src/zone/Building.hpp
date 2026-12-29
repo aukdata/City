@@ -215,10 +215,17 @@ struct BuildingModelLayout
 	bool paired() const { return count == 2; }
 };
 
+/// @brief 同一敷地の店舗・事務所は外壁間の目地だけを残す。住宅には従来の側庭を取る。
+inline float pairedBuildingGap(BuildingType type)
+{
+	const float gap = GenerationSettings::get().buildings_pairedGap;
+	return type == BuildingType::UrbanHousePair ? gap : Min(gap, .10f);
+}
+
 /// @brief 間口の狭い2棟を1敷地に並べるときの、1棟の間口 [m]
 inline float pairedBuildingFrontage(BuildingType type)
 {
-	return (buildingFootprintXZ(type) - GenerationSettings::get().buildings_pairedGap) * 0.5f;
+	return (buildingFootprintXZ(type) - pairedBuildingGap(type)) * 0.5f;
 }
 
 /// @brief 狭小住宅の前面に残す駐車・玄関アプローチの奥行 [m]
@@ -231,7 +238,7 @@ inline BuildingModelLayout buildingModelLayout(BuildingType type, int gx, int gz
 	layout.items[0].variant = buildingModelVariant(type, gx, gz);
 	if (!isPairedBuilding(type, gx, gz)) { return layout; }
 	const auto& settings = GenerationSettings::get();
-	const float lateral = (pairedBuildingFrontage(type) + settings.buildings_pairedGap) * 0.5f;
+	const float lateral = (pairedBuildingFrontage(type) + pairedBuildingGap(type)) * 0.5f;
 	layout.count = 2;
 	for (int side = 0; side < 2; ++side)
 	{

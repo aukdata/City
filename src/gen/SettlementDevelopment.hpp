@@ -32,10 +32,9 @@ public:
 	Validation validateGeneratedCityConstraints() const;
 
 private:
-	/// @brief 中心街の街区の奥に残った広い空き地を、平面駐車場にする。
-	/// @param occupied 道路・線路・駅前広場の範囲
-	/// @return 置いた組の数
-	int placeOpenParking(const Array<StreetBlocks::Block>& blocks, const ParcelRoadIndex& occupied);
+	/// @brief 道路から直接進入できる商業地に平面駐車場を配置し、駐車場数を返す。
+	/// @param occupied 交通施設・建物・通路の空間索引。配置した駐車場も登録する。
+	int placeOpenParking(ParcelRoadIndex& occupied);
 	Array<AgriculturalLayout::Frame> agriculturalFrames() const;
 	World& m_world;
 	RoadNetwork& m_network;
