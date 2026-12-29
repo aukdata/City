@@ -165,6 +165,7 @@ namespace
 		switch (type)
 		{
 		case LandPatchType::ParcelAsphalt: return 119;
+		case LandPatchType::CycleParking: return 120;
 		case LandPatchType::OpenParking: return 119;
 		case LandPatchType::ParcelGravel:  return 120;
 		case LandPatchType::FarmTrack: return 120;
@@ -494,6 +495,87 @@ namespace
 			Float3{ static_cast<float>(sign.x), world.sampleHeight(static_cast<float>(sign.x), static_cast<float>(sign.y)), static_cast<float>(sign.y) }, angle);
 	}
 
+	/// @brief 駅の駐輪場の上屋・金属ラックと自転車を地形上に配置する。
+	template<class HeightSource>
+	void appendCycleShelters(LandscapeGeometry& groups, const HeightSource& world, const LandPatch& patch,
+		const Array<LandRoadMask>& roads)
+	{
+		const auto& p=patch.polygon;
+		if (p.size()!=4 || roads.any([&](const auto& road){return Polygon{p}.intersects(road.shape);})) { return; }
+		const double length=p[3].distanceFrom(p[0]);
+		if (length<7. || p[0].distanceFrom(p[1])<7.) { return; }
+		const Vec2 front=(p[0]+p[1])*.5, across=(p[1]-p[0]).normalized(), along=(p[3]-p[0])/length;
+		const float angle=static_cast<float>(Atan2(across.y,across.x));
+		const auto ground=[&](Vec2 point){return world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.y));};
+		const auto box=[&](int material,Vec2 point,double y,double w,double h,double d)
+		{
+			appendRotatedBox(groups[material],static_cast<float>(point.x),static_cast<float>(y),static_cast<float>(point.y),
+				static_cast<float>(w),static_cast<float>(h),static_cast<float>(d),angle);
+		};
+		// 横から見える細いフレームと車輪は両面の帯でまとめる。
+		const auto bike=[&](Vec2 center,double side,uint32 seed)
+		{
+			const double base=ground(center)+.055;
+			const Vec2 axis=across*side;
+			const Float3 normal{static_cast<float>(along.x),0,static_cast<float>(along.y)};
+			const auto band=[&](int material,Vec2 a,Vec2 b,double width)
+			{
+				const Vec2 delta=b-a, offset=Vec2{-delta.y,delta.x}.normalized()*(width*.5);
+				auto& mesh=groups[material];
+				const uint32 i=static_cast<uint32>(mesh.vertices.size());
+				for (const Vec2 q : {a-offset,b-offset,b+offset,a+offset})
+				{
+					const Vec2 at=center+axis*q.x;
+					mesh.vertices << Vertex3D{Float3{static_cast<float>(at.x),static_cast<float>(base+q.y),static_cast<float>(at.y)},normal,Float2{0,0}};
+				}
+				mesh.indices << TriangleIndex32{i,i+1,i+2} << TriangleIndex32{i,i+2,i+3}
+					<< TriangleIndex32{i+2,i+1,i} << TriangleIndex32{i+3,i+2,i};
+			};
+			for (const double axle : {-.52,.52})
+			{
+				const auto rim=[&](int k){return Vec2{axle+.32*Cos(k*Math::TwoPi/12),.34+.32*Sin(k*Math::TwoPi/12)};};
+				for (int k=0;k<12;++k) { band(115,rim(k),rim(k+1),.048); }
+			}
+			const int paint=(seed&4) ? 108 : ((seed&8) ? 112 : 107);
+			band(paint,{-.52,.34},{-.15,.8},.04);
+			band(paint,{-.52,.34},{-.06,.32},.045);
+			band(paint,{-.06,.32},{-.17,.91},.055);
+			band(paint,{-.06,.32},{.38,.75},.06);
+			band(123,{.52,.34},{.34,1.08},.05);
+			box(115,center-axis*.17,base+.93,.26,.07,.15);
+			box(115,center+axis*.34,base+1.08,.055,.055,.47);
+			if (seed%3) { box(123,center+axis*.59,base+.87,.25,.21,.31); }
+		};
+		const int spans=Max(1,static_cast<int>(Round((length-2.)/3.6)));
+		const double pitch=(length-2.)/spans;
+		for (const double side : {-1.,1.})
+		{
+			const Vec2 row=front+across*(side*2.46)+along*1.5;
+			const double roof=Max(ground(row),ground(row+along*(length-2.)))+2.49;
+			box(102,row-across*(side*1.26)+along*((length-2.)*.5),ground(row)+.065,.08,.015,length-2.);
+			for (int n=0;n<=spans;++n)
+			{
+				const Vec2 at=row+along*(n*pitch), post=at+across*(side*1.06);
+				const double base=ground(post);
+				box(115,post,(base+roof)*.5,.11,roof-base,.11);
+				box(123,at,roof-.11,2.39,.13,.085);
+				if (n==spans) { break; }
+				const Vec2 mid=at+along*(pitch*.5);
+				box(108,mid,roof,2.45,.08,pitch);
+				for (int k=0;k<4;++k) { box(117,at+along*(k*pitch*.25),roof+.05,2.45,.045,.045); }
+				box(116,mid-across*(side*1.2),roof-.015,.10,.16,pitch);
+				box(123,mid+across*(side*.53),ground(mid)+.19,.12,.24,pitch);
+				const int slots=Max(1,static_cast<int>(pitch/.61));
+				for (int j=0;j<slots;++j)
+				{
+					const uint32 seed=cellVisualHash({n,j},n,j,patch.materialVariant^(side>0?513u:117u));
+					if ((seed%10)<3) { continue; }
+					bike(at+along*(pitch*((j+.5)/slots)),side,seed);
+				}
+			}
+		}
+	}
+
 	/// @brief まわり 50m に店や事務所がほとんどない店か。駐車場を構える郊外の沿道店とみなす。
 	bool isRoadsideShop(const BuildingHeightSnapshot& world, const Chunk& chunk, int col, int row)
 	{
@@ -519,7 +601,8 @@ namespace
 			|| patch.type == LandPatchType::PaddyField
 			|| patch.type == LandPatchType::FarmTrack || patch.type == LandPatchType::IrrigationDitch
 			|| patch.type == LandPatchType::Seawall || patch.type == LandPatchType::ParcelAsphalt
-			|| patch.type == LandPatchType::ParcelGravel || patch.type == LandPatchType::GardenSoil || patch.type == LandPatchType::OpenParking);
+			|| patch.type == LandPatchType::ParcelGravel || patch.type == LandPatchType::GardenSoil || patch.type == LandPatchType::OpenParking
+			|| patch.type == LandPatchType::CycleParking);
 		if (groups.surfaces && drawSurface)
 		{
 			int materialKey = landPatchMaterialKey(patch.type, patch.materialVariant);
@@ -539,6 +622,7 @@ namespace
 				}
 			}
 			appendLandPatchSurface(groups[materialKey], world, patch, roadMasks, yard);
+			if (patch.type==LandPatchType::CycleParking) { appendCycleShelters(groups,world,patch,roadMasks); }
 			if (const auto layout = ParkingLayout::from(chunk, patch)) { appendParkingStalls(groups, world, patch, roadMasks, *layout); }
 		}
 		const RectF bounds = boundsOfPolygon(patch.polygon);

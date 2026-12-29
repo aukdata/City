@@ -77,6 +77,7 @@ namespace DistantLand
 			case LandPatchType::GardenSoil: color = ColorF{.053,.094,.027}; break;
 			case LandPatchType::ParcelGravel: color = ColorF{.14,.136,.123}; break;
 			case LandPatchType::ParcelAsphalt:
+			case LandPatchType::CycleParking: color = ColorF{.215,.234,.242}; break;
 			case LandPatchType::OpenParking: color = ColorF{.092,.094,.096}; break;
 			default: return;
 			}

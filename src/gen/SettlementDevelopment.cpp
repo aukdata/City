@@ -2807,6 +2807,52 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 			}
 		}
 	}
+	// 自動車の出入口を確保できなかった駅脇の残地は、広場から直接押し歩いて入る駐輪場にする。
+	// 広場に接する辺を必ず先頭にする。駅舎・ホーム・線路・堤防や既存の車路は侵さない。
+	for (const auto& station : m_trainNetwork.nodes())
+	{
+		if (!station.isPassengerStation() || !station.forecourt) { continue; }
+		const auto frame=RailwaySite::stationFrame(m_trainNetwork,station.id);
+		if (!frame) { continue; }
+		const auto& plaza=*station.forecourt;
+		const RailwaySite::Frame base{plaza.origin,frame->along,frame->right};
+		for (const double sign : {-1.,1.})
+		{
+			const double start=sign>0 ? plaza.size.y+.15 : -.15;
+			int count=0;
+			for (double right=2.; right-7.6>4.-plaza.size.x && count<3; right-=1.)
+			{
+				// 片側2.1mずつの駐輪列を置き、中央の通路と入口を開ける。
+				for (double depth : {30.,24.,18.,12.,8.})
+				{
+					const auto flat=[&](double x,double d){return base.point(x,0,start+sign*d).xz();};
+					const double left=right-7.6;
+					const ParcelGeometry::Quad quad{flat(sign>0 ? left : right,0),flat(sign>0 ? right : left,0),
+						flat(sign>0 ? right : left,depth),flat(sign>0 ? left : right,depth)};
+					if (!available(quad) || !dryLot(quad,.65)) { continue; }
+					const Vec2 center=(quad[0]+quad[2])*.5;
+					Point coord; int col,row;
+					worldToZoneCell(static_cast<float>(center.x),static_cast<float>(center.y),coord,col,row);
+					auto* target=m_world.getChunk(coord);
+					if (!target) { continue; }
+					LandPatch patch;
+					patch.type=LandPatchType::CycleParking;
+					patch.polygon.assign(quad.begin(),quad.end());
+					patch.elevationOffset=.04f;
+					patch.materialVariant=settlementCellHash(m_seed,station.id,col,row);
+					for (const auto& existing : target->landPatches) { patch.id=Max(patch.id,existing.id); }
+					++patch.id;
+					target->landPatches << std::move(patch);
+					target->markMeshDirty();
+					occupied.add(quad);
+					++count;
+					right-=7.;
+					DBG_LOG(U"[CycleParking] station={} position={} depth={:.1f}"_fmt(station.id,center,depth));
+					break;
+				}
+			}
+		}
+	}
 	// 車が到達できない商業街区の内側には中庭を設ける。既存の車路・入口・敷地を横切らない。
 	int courts=0;
 	for (const Point coord : step(Size{WORLD_CHUNKS,WORLD_CHUNKS}))

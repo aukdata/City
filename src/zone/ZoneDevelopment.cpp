@@ -374,7 +374,7 @@ ZoneDevelopmentResult ZoneManager::updateDevelopment(World& world, const RoadNet
 				for (auto& field:neighbor->landPatches)
 				{
 					// 車路の途中が塞がる平面駐車場は敷地ごと取り除く。
-					if (field.type==LandPatchType::OpenParking && field.polygon.size()>=3 && Polygon{field.polygon}.intersects(lot)) { field.polygon.clear();changed=true;continue; }
+					if ((field.type==LandPatchType::OpenParking || field.type==LandPatchType::CycleParking) && field.polygon.size()>=3 && Polygon{field.polygon}.intersects(lot)) { field.polygon.clear();changed=true;continue; }
 					if ((field.type!=LandPatchType::PaddyField && field.type!=LandPatchType::FarmField) || field.polygon.size()<3 || !Polygon{field.polygon}.intersects(lot)) { continue; }
 					field.polygon=trimFieldBehindLot(field.polygon,patch.polygon);changed=true;
 				}

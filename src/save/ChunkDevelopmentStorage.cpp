@@ -19,7 +19,7 @@ namespace
 	/// @brief Retain polygon vertices at their original precision.
 	bool validLandPatch(const LandPatch& patch)
 	{
-		if (static_cast<uint8>(patch.type) > static_cast<uint8>(LandPatchType::OpenParking)
+		if (static_cast<uint8>(patch.type) > static_cast<uint8>(LandPatchType::CycleParking)
 			|| !std::isfinite(patch.elevationOffset) || patch.polygon.size() > 100000) { return false; }
 		for (const auto& point : patch.polygon)
 		{
