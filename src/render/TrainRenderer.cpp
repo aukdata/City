@@ -232,7 +232,7 @@ TrainRenderer::FacilityDraw TrainRenderer::buildFacility(const RailFacilities::G
 		{
 			result.parts[material] = Mesh{geometry.parts[material]};
 			// 金網を簡略化すると不透明な板になるので、遠景では支柱・胴縁と基礎だけを残す。
-			if (material==RailFacilities::FenceMesh) { continue; }
+			if (material==RailFacilities::FenceMesh || material==RailFacilities::ShopSign) { continue; }
 			const auto distant = simplifyMesh(geometry.parts[material], 1.2f);
 			if (!distant.indices.isEmpty()) { result.distant[material] = Mesh{distant}; }
 		}
@@ -261,8 +261,18 @@ void TrainRenderer::drawFacility(const FacilityDraw& draw,Vec3 eye,double distan
 		if (mesh.isEmpty()) { continue; }
 		if (shadow && (material==RailFacilities::Paving || material==RailFacilities::WhiteLine
 			|| material==RailFacilities::Asphalt || material==RailFacilities::Tactile)) { continue; }
+		if (material==RailFacilities::ShopSign)
+		{
+			if (!shadow)
+			{
+				static const Texture signs{U"assets/buildings/commercial/sign_atlas.png",TextureDesc::MippedSRGB};
+				const ScopedRenderStates3D twoSided{RasterizerState::SolidCullNone};
+				mesh.draw(signs,ColorF{1});
+			}
+			continue;
+		}
 		Optional<ScopedCustomShader3D> shader;
-		if (!shadow && material==RailFacilities::Paving && m_pavementShader) { shader.emplace(m_pavementShader); }
+		if (!shadow && (material==RailFacilities::Paving || material==RailFacilities::Concrete) && m_pavementShader) { shader.emplace(m_pavementShader); }
 		if (!shadow && material==RailFacilities::Greenery && m_foliageShader) { shader.emplace(m_foliageShader); }
 		mesh.draw(RailFacilities::color(material));
 	}
@@ -278,15 +288,16 @@ void TrainRenderer::prepareFacilityTextures()
 {
 	if (m_pendingFacilityNames.empty()) { return; }
 	Profiler::EnableAssetCreationWarning(false);
-	const Font font{FontMethod::MSDF,36,Typeface::Bold};
+	const Font font{FontMethod::MSDF,72,Typeface::Bold};
 	for (const auto& name : m_pendingFacilityNames)
 	{
 		RenderTexture texture{512,128,ColorF{.94,.95,.90},TextureFormat::R8G8B8A8_Unorm_SRGB,HasDepth::No,HasMipMap::Yes};
 		{
 			const ScopedRenderTarget2D target{texture};
-			const ScopedRenderStates2D blend{BlendState::Opaque};
-			Rect{0,98,512,20}.draw(ColorF{.15,.46,.38});
-			const double fontSize=Min(40.0,36.0*484/Max(1.0,font(name).region().w));
+			// MSDFの透明部は白地を残す。上書きすると一字ずつ黒い矩形になってしまう。
+			const ScopedRenderStates2D blend{BlendState::Default2D};
+			Rect{0,103,512,18}.draw(ColorF{.10,.44,.32});
+			const double fontSize=Min(74.0,72.0*480/Max(1.0,font(name).region().w));
 			font(name).draw(fontSize,Arg::center=Vec2{256,52},ColorF{.08,.13,.15});
 			Graphics2D::Flush();
 		}

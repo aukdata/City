@@ -1,5 +1,6 @@
 ﻿#include "RailFacilities.hpp"
 #include "RailStructure.hpp"
+#include "BuildingSignage.hpp"
 #include "../gen/GenerationSettings.hpp"
 
 namespace RailFacilities
@@ -124,8 +125,14 @@ namespace RailFacilities
 			{
 				const double z = circle.y + 4 + (circle.h - 8) * (stop + .5) / 3;
 				furniture(Roof,{shelterX,2.75,z},{2.6,.14,7.0});
+				for (const double side : {-1.,1.}) { furniture(Steel,{shelterX+side*1.28,2.75,z},{.08,.26,7.02}); }
+				for (int panel=-3; panel<=3; ++panel) { furniture(Sash,{shelterX,2.83,z+panel},{2.54,.045,.05}); }
+				furniture(Steel,{shelterX,2.65,z-3.45},{2.4,.12,.12});
+				furniture(Steel,{shelterX+.99,1.34,z-3.38},{.11,2.68,.11});
 				for (const double side : {-2.8,0.0,2.8}) { furniture(Steel,{shelterX + .9,1.37,z + side},{.10,2.74,.10}); }
 				furniture(Glass,{shelterX + 1.0,1.35,z},{.05,1.5,5.2});
+				for (const double y : {.63,1.42,2.07}) { furniture(Steel,{shelterX+1.,y,z},{.1,.06,5.6}); }
+				furniture(Sash,{shelterX+.95,1.44,z-1.78},{.10,1.13,.86});
 				furniture(Timber,{shelterX + .5,.50,z},{.45,.09,3.0});
 				for (const double side : {-1.1,1.1}) { furniture(Steel,{shelterX + .5,.29,z + side},{.08,.40,.08}); }
 				geometry.signs << Sign{surface.point(shelterX,ground(shelterX,z - 3.45) + 2.35,z - 3.45),surface.right,U"{} バスのりば"_fmt(stop + 1),2.3};
@@ -154,13 +161,23 @@ namespace RailFacilities
 			{
 				furniture(Roof,{x,2.3,cycleZ},{5.6,.10,4.2});
 				for (const double side : {-2.5,2.5}) { furniture(Steel,{x + side,1.15,cycleZ + 1.8},{.09,2.3,.09}); }
-				for (double bike = -2.4; bike <= 2.41; bike += .6) { furniture(Steel,{x + bike,.45,cycleZ - .4},{.05,.8,1.5}); }
+				for (double bike = -2.4; bike <= 2.41; bike += .6)
+				{
+					furniture(Steel,{x+bike,.44,cycleZ-.52},{.05,.07,1.35});
+					furniture(Steel,{x+bike,.31,cycleZ+.11},{.05,.37,.07});
+					furniture(Steel,{x+bike,.31,cycleZ-1.15},{.05,.37,.07});
+					furniture(Steel,{x+bike,2.36,cycleZ},{.04,.05,4.2});
+				}
 			}
 			for (const double x : {left + 1.2,walkLeft + .6,right - 1.0})
 			{
 				for (const double z : {1.2,depth * .66,depth - 1.0}) { furniture(Steel,{x,2.75,z},{.12,5.5,.12}); furniture(Light,{x,5.5,z},{.9,.14,.4}); }
 			}
-			geometry.signs << Sign{surface.point(circle.x + .4,ground(circle.x,depth * .5) + 2.4,depth * .5),surface.right,U"タクシーのりば",2.4};
+			// 車道上の出入口を避け、外周歩道の縁石手前に乗り場の標柱を立てる。
+			const double taxiX=circle.x-.65,taxiZ=circle.y+circle.h*.27;
+			for (const double dz : {-1.12,1.12}) { furniture(Steel,{taxiX,1.41,taxiZ+dz},{.10,2.82,.10}); }
+			furniture(Steel,{taxiX,2.86,taxiZ},{.09,.07,2.4});
+			geometry.signs << Sign{surface.point(taxiX,ground(taxiX,taxiZ)+2.43,taxiZ),surface.along,U"タクシーのりば",2.4};
 			// 街路から回転広場へ入る車道。広場の外は敷地として建物を避けてある。
 			const Vec3 start = surface.point(circle.center().x,0,circle.center().y);
 			Vec3 along = site.streetAccess - start; along.y = 0; const double length = along.length();
@@ -368,10 +385,12 @@ namespace RailFacilities
 		void concourse(Geometry& geometry,const World& world,const TrackNode& node,const RailwaySite::Frame& base,const Array<Vec3>& piers)
 		{
 			constexpr double kBay = 6, kUnderDeck = -.45, kStoreyHeight = 4.4, kApron = 2.5, kFoundation = .8;
-			static const std::array<StringView,8> kShops{U"ベーカリー",U"そば・うどん",U"書店",U"くすり",U"カフェ",U"おみやげ",U"弁当・惣菜",U"生花"};
+			// 街の店と同じ絵柄を使用。パン、そば、書店、薬局、喫茶、弁当、生花など。
+			constexpr std::array<uint32,12> kShops{10,6,25,16,7,9,23,0,11,15,2,5};
+			BuildingSignage::Builder signs{geometry.parts[ShopSign]};
 			const auto& site = *node.concourse;
 			const double width = site.right - site.left, middleX = (site.left + site.right) * .5;
-			int shop = node.id;
+			std::array<size_t,2> shops{static_cast<size_t>(node.id),static_cast<size_t>(node.id+5)};
 			for (const Vec2 span : site.spans)
 			{
 				const double length = span.y - span.x, middleZ = (span.x + span.y) * .5;
@@ -380,10 +399,27 @@ namespace RailFacilities
 				{
 					for (const double x : {site.left,site.right}) { const double ground = groundAt(world,base.point(x,0,z)) - base.origin.y; low = Min(low,ground); high = Max(high,ground); }
 				}
-				box(geometry.parts[Concrete],base,{middleX,(low - kFoundation + kUnderDeck) * .5,middleZ},{width,kUnderDeck - low + kFoundation,length});
+				// 広場の入口だけを奥に掘り込む。駅ビルの残りと開口の上・下は閉じた躯体のままにする。
+				constexpr double gateDepth=3.6;
+				const double bottom=low-kFoundation;
+				const auto mass=[&](double x,double a,double b,double from,double to)
+				{
+					if (b<=a || to<=from) { return; }
+					box(geometry.parts[Concrete],base,{(x+site.right)*.5,(a+b)*.5,(from+to)*.5},{site.right-x,b-a,to-from});
+				};
 				const int storeys = Max(1,static_cast<int>((kUnderDeck - high) / kStoreyHeight + .35));
 				const double storey = (kUnderDeck - high) / storeys;
 				const int bays = Max(1,static_cast<int>(length / kBay + .5)); const double bay = length / bays;
+				if (span==site.spans.front())
+				{
+					const double from=span.x+.48,to=span.x+bay-.48;
+					mass(site.left,bottom,kUnderDeck,span.x,from);
+					mass(site.left,bottom,kUnderDeck,to,span.y);
+					mass(site.left+gateDepth,bottom,kUnderDeck,from,to);
+					mass(site.left,bottom,high+.11,from,to);
+					mass(site.left,high+3.0,kUnderDeck,from,to);
+				}
+				else { mass(site.left,bottom,kUnderDeck,span.x,span.y); }
 				for (const double side : {-1.0,1.0})
 				{
 					const double wall = side < 0 ? site.left : site.right; const Vec3 along = base.along * -side;
@@ -396,22 +432,86 @@ namespace RailFacilities
 					{
 						const double z = span.x + bay * (index + .5);
 						const bool gate = side < 0 && span == site.spans.front() && index == 0;
-						const double opening = gate ? 3.0 : 2.7;
-						facade(Glass,z,high + .15 + opening * .5,.06,opening,bay - .6);
-						for (const double offset : {-.25,0.0,.25}) { facade(Steel,z + offset * bay,high + .15 + opening * .5,.12,opening,.07); }
-						// 店の看板を掲げる帯と、歩道に張り出す日よけ。
-						facade(Light,z,high + 3.45,.16,.62,bay - .7);
-						facade(Roof,z,high + 3.05,gate ? 3.2 : 1.3,.14,bay - .5);
+						const auto detail = [&](Material material,double dx,double y,double dz,double d,double h,double w)
+						{
+							box(geometry.parts[material],base,{wall+side*dx,high+y,z+dz},{d,h,w});
+						};
+						auto& shop=shops[side<0 ? 0 : 1];
+						const uint32 tenant=kShops[shop%kShops.size()];
+						const double canopy=gate ? 3.2 : (tenant%3==1 ? 1.35 : .88);
+						facade(Roof,z,high+3.03,canopy,.14,bay-.5);
+						detail(Sash,canopy,3.02,0,.07,.19,bay-.5);
+						detail(Light,canopy*.6,2.93,0,.14,.05,bay*.5);
 						if (gate)
 						{
-							geometry.signs << Sign{base.point(wall + side * .22,high + 3.45,z),along,U"改札口",2.6};
-							for (const double post : {-1.0,1.0}) { box(geometry.parts[Steel],base,{wall + side * 3.0,high + 1.5,z + post * (bay * .5 - .5)},{.14,3.0,.14}); }
+							// 広場から見える改札機・券売機・天井灯。中央の通り抜けを空けておく。
+							detail(Recess,-gateDepth+.05,1.55,0,.12,2.87,bay-.98);
+							detail(Light,-1.65,2.96,0,.24,.08,bay-.99);
+							for (const double post : {-1.0,1.0})
+							{
+								detail(Steel,3.0,1.5,post*(bay*.5-.5),.14,3.0,.14);
+								detail(Sash,-1.9,.60,post*.75,1.65,.98,.27);
+								detail(Recess,-1.9,1.11,post*.75,1.68,.09,.28);
+								detail(Tactile,-1.3,1.17,post*.75,.22,.04,.20);
+							}
+							detail(Steel,-2.7,1.07,bay*.5-.96,1.0,1.92,.79);
+							detail(Light,-2.18,1.37,bay*.5-.96,.07,.49,.63);
+							detail(Recess,-2.18,.84,bay*.5-.96,.08,.14,.47);
+							facade(Steel,z,high+3.57,.24,.94,bay-.55);
+							geometry.signs << Sign{base.point(wall+side*.29,high+3.58,z),along,U"改札口",3.2};
 						}
-						else { geometry.signs << Sign{base.point(wall + side * .22,high + 3.45,z),along,String{kShops[static_cast<size_t>(shop++) % kShops.size()]},2.8}; }
+						else
+						{
+							++shop;
+							const Float3 normal{base.right*side};
+							const auto panel=[&](double dx,double y,double dz,double w,double h,const RectF& uv)
+							{
+								signs.face(Float3{base.point(wall+side*dx,high+y,z+dz)},normal,static_cast<float>(w),static_cast<float>(h),uv);
+							};
+							// ガラスの腰壁と欄間、引き戸、建具の引き手を分ける。
+							const double sill=(tenant%2) ? .45 : .24;
+							facade(Glass,z,high+1.50,.075,2.78,bay-.59);
+							facade(Steel,z,high+2.45,.15,.09,bay-.56);
+							facade(Sash,z,high+.14,.14,.12,bay-.5);
+							const Material trim=(tenant%3==0) ? Timber : Sash;
+							for (const double offset : {-1.,1.})
+							{
+								const double wing=bay*.25-.16;
+								detail(trim,.1,.19+sill*.5,offset*(bay*.25+wing*.5),.1,sill,wing);
+								detail(trim,.10,1.52,offset*bay*.25,.12,2.7,.08);
+								detail(Steel,.10,1.52,offset*bay*.40,.08,2.7,.06);
+								detail(Sash,.16,1.12,offset*.13,.08,.48,.04);
+							}
+							facade(Steel,z,high+1.32,.12,2.31,.06);
+							facade(Steel,z,high+3.56,.18,.93,bay-.54);
+							panel(.205,3.56,0,bay-.6,.88,BuildingSignage::Atlas::ground(tenant));
+							panel(.235,3.56,0,3.32,.83,BuildingSignage::Atlas::name(tenant));
+							panel(.19,1.47,(tenant%2 ? 1 : -1)*bay*.33,.6,.96,BuildingSignage::Atlas::stand(tenant));
+							if (tenant%3!=0)
+							{
+								detail(Steel,.64,.68,-bay*.36,.13,1.16,.62);
+								detail(Steel,.60,.16,-bay*.36,.58,.09,.7);
+								panel(.73,.73,-bay*.36,.6,1.01,BuildingSignage::Atlas::stand(tenant));
+							}
+						}
 						for (int floor = 1; floor < storeys; ++floor)
 						{
 							const double y = high + storey * floor + storey * .5 + .15;
-							facade(Glass,z,y,.06,1.7,bay - 1.4); facade(Steel,z,y,.10,1.7,.07);
+							facade(Recess,z,y,.08,1.89,bay-1.04);
+							facade(Sash,z,y-.92,.26,.09,bay-.94);
+							facade(Steel,z,y+.94,.24,.12,bay-.88);
+							for (int pane=0; pane<4; ++pane)
+							{
+								const double paneWidth=(bay-1.18)*.25;
+								const double center=z+paneWidth*(pane-1.5);
+								facade(Glass,center,y,.1,1.73,paneWidth-.06);
+								// 階とテナントでブラインドを下ろす高さを変える。
+								const uint32 shade=BuildingSignage::pick(tenant+static_cast<uint32>(index*41+floor*7),static_cast<uint32>(pane/2));
+								const double drop=.14+.27*(shade%6);
+								facade(shade%4==0 ? Sash : Steel,center,y+.86-drop*.5,.115,drop,paneWidth-.09);
+								if (pane>0) { facade(Sash,center-paneWidth*.5,y,.13,1.74,.055); }
+							}
+							facade(Steel,z,y+.43,.14,.06,bay-1.12);
 						}
 					}
 					facade(Concrete,middleZ,kUnderDeck - .25,.45,.5,length);
@@ -426,11 +526,25 @@ namespace RailFacilities
 				{
 					for (int floor = 0; floor < storeys; ++floor)
 					{
-						box(geometry.parts[Glass],base,{middleX,high + storey * floor + storey * .5 + .1,z},{width * .62,1.7,.12});
+						const double y=high+storey*(floor+.5)+.1;
+						const double paneWidth=width*.62/6;
+						box(geometry.parts[Recess],base,{middleX,y,z},{width*.62+.2,1.9,.15});
+						for (int pane=0; pane<6; ++pane)
+						{
+							const double x=middleX+paneWidth*(pane-2.5);
+							box(geometry.parts[Glass],base,{x,y,z},{paneWidth-.07,1.76,.21});
+							box(geometry.parts[Steel],base,{x,y+.65,z},{paneWidth-.09,.40,.24});
+						}
+						box(geometry.parts[Sash],base,{middleX,y-.93,z},{width*.62+.24,.09,.48});
 					}
 				}
-				geometry.signs << Sign{base.point(site.left - .5,kUnderDeck + .65,middleZ),base.along,node.name + U"駅",Min(9.0,length * .6)};
-				geometry.signs << Sign{base.point(site.right + .5,kUnderDeck + .65,middleZ),base.along * -1,node.name + U"駅",Min(9.0,length * .6)};
+				const double nameWidth=Min(Clamp((node.name.size()+1)*.83+1.2,4.,8.),length*.6);
+				for (const double side : {-1.,1.})
+				{
+					const double wall=side<0 ? site.left : site.right;
+					box(geometry.parts[Steel],base,{wall+.25*side,kUnderDeck+.65,middleZ},{.5,.92,nameWidth+.16});
+					geometry.signs << Sign{base.point(wall+.54*side,kUnderDeck+.65,middleZ),base.along*-side,node.name+U"駅",nameWidth};
+				}
 			}
 			// 車路と空き車室も含めて歩道際まで舗装する。車体は実際の入出庫状態から描く。
 			for (const auto& yard : site.yards)
@@ -468,7 +582,8 @@ namespace RailFacilities
 	{
 		const std::array<ColorF,Count> palette={ColorF{.60,.59,.54},ColorF{.50,.53,.54},ColorF{.38,.42,.43},ColorF{.23,.38,.43},
 			ColorF{.94,.71,.20},ColorF{.49,.33,.20},ColorF{.95,.93,.78},ColorF{.34,.35,.32},
-			ColorF{.72,.69,.62},ColorF{.24,.25,.25},ColorF{.29,.44,.24},ColorF{.92,.92,.86},ColorF{.32,.45,.42}};
+			ColorF{.72,.69,.62},ColorF{.24,.25,.25},ColorF{.29,.44,.24},ColorF{.92,.92,.86},ColorF{.32,.45,.42},
+			ColorF{1},ColorF{.14,.16,.17},ColorF{.72,.74,.73}};
 		return palette[material].removeSRGBCurve();
 	}
 	Geometry station(const TrainNetwork& network, const World& world, int stationId)
@@ -505,9 +620,21 @@ namespace RailFacilities
 				if (covered)
 				{
 					RailStructure::prism(geometry.parts[Roof],path[i-1],path[i],right,right,-4.15,2.45,4.95,4.76);
+					// 折板のはぜ、端部の雨樋、屋根を受ける桁と水下の縦樋。
+					for (int seam=0; seam<=10; ++seam)
+					{
+						RailStructure::prism(geometry.parts[Steel],path[i-1],path[i],right,right,-6.55+.48*seam,.018,5.0,4.94);
+					}
+					for (const double x : {-6.61,-1.69})
+					{
+						RailStructure::prism(geometry.parts[Sash],path[i-1],path[i],right,right,x,.07,5.02,4.73);
+					}
+					RailStructure::prism(geometry.parts[Steel],path[i-1],path[i],right,right,-4.9,.10,4.76,4.53);
 					if (distance>=nextColumn)
 					{
 						box(geometry.parts[Steel],local,{-4.9,2.94,0},{.16,3.78,.16});
+						box(geometry.parts[Sash],local,{-6.09,2.94,0},{.09,3.8,.10});
+						box(geometry.parts[Steel],local,{-6.35,4.72,0},{.6,.11,.1});
 						box(geometry.parts[Steel],local,{-4.1,4.58,0},{4.6,.16,.18});
 						box(geometry.parts[Light],local,{-3.4,4.58,1},{.22,.10,1.45}); nextColumn = distance+12;
 					}
