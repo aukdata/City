@@ -3,6 +3,7 @@
 #include "../road/RoadPlanDraft.hpp"
 #include "../railway/RailwaySite.hpp"
 #include "../world/ParkingLayout.hpp"
+#include "../world/HomeDriveway.hpp"
 #include <queue>
 
 namespace
@@ -38,6 +39,27 @@ void makeDrivePath(const Array<Vec3>& controls, Array<Vec3>& path, double& lengt
 	}
 	path << controls.back();
 	for (size_t j=1;j<path.size();++j) { length+=path[j].distanceFrom(path[j-1]); }
+}
+
+/// @brief 一般道と正対する車庫に限り、敷地の玄関と同じ側の車線に接続する。
+Optional<ParkingSpace> connectHome(const World& world,const RoadEdge& edge,const CubicBezier& curve,
+	const BuildingAccessPoint& point,int siteNode,const HomeDriveway& drive)
+{
+	if (edge.useElevation || edge.tunnel) { return none; }
+	const Vec2 axis=(drive.center-drive.mouth).normalized();
+	const float gate=point.arc+static_cast<float>((drive.mouth-point.position).dot(curve.tangentAt(point.arc).xz()));
+	if (gate<edge.cutoffA+1.4 || gate>edge.length-edge.cutoffB-1.4) { return none; }
+	const Vec3 right=tangentToRight(curve.tangentAt(gate));
+	const Vec3 lane=curve.positionAt(gate)+right*edge.lanes[point.lane].centerAt(gate/edge.length);
+	const Vec2 gap=drive.mouth-lane.xz();
+	if (gap.dot(axis)<.92*gap.length() || gap.length()>8. || Abs(axis.dot(right.xz()))<.96) { return none; }
+	const auto ground=[&](Vec2 p){return Vec3{p.x,world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y))+.115,p.y};};
+	ParkingSpace space;
+	space.node=siteNode;
+	space.key=point.buildingKey;
+	space.road={point.buildingKey,edge.id,point.lane,gate,lane.xz(),point.type};
+	makeDrivePath({lane,ground(drive.mouth),ground(drive.center)},space.path,space.length);
+	return space;
 }
 } // namespace
 int PedestrianNetwork::addNode(Vec3 point)
@@ -131,6 +153,7 @@ void PedestrianNetwork::rebuild(
 	m_sites.clear();
 	m_stations.clear();
 	m_spaces.clear();
+	m_garages.clear();
 	// 敷地の出入口と同じ道路位置で歩道を分割する。反対側の歩道に直接飛び移らない。
 	HashTable<int,Array<const StationYard*>> gates;
 	HashTable<const StationYard*,std::array<int,2>> yardWalks;
@@ -148,6 +171,7 @@ void PedestrianNetwork::rebuild(
 	Array<std::array<Vec2,2>> passages;
 	struct Driveway { ParkingLayout layout; int64 key; float arc; int side; };
 	HashTable<int, Array<Driveway>> driveways;
+	HashTable<int64,HomeDriveway> homes;
 	// 全駐車場ごとの全路線探索を避ける。地上街路だけの近傍索引を再構築につき一度用意する。
 	RoadPlanSnapIndex streets;
 	for (const auto& edge : roads.edges())
@@ -174,6 +198,18 @@ void PedestrianNetwork::rebuild(
 					passages << std::array<Vec2,2>{p[0].lerp(p[1],middle),p[3].lerp(p[2],middle)};
 				}
 				continue;
+			}
+			if (patch.sourceParcelKey>=0 && patch.polygon.size()>=3)
+			{
+				const Point cell{static_cast<int>(patch.sourceParcelKey&255),static_cast<int>((patch.sourceParcelKey>>8)&255)};
+				if (cell.x>=ZONE_CELLS || cell.y>=ZONE_CELLS) { continue; }
+				const auto& house=chunk->buildingGrid[cell];
+				const Vec2 center=ZoneGrid::cellCenterXZ(coord,cell.x,cell.y)+Vec2{house.offsetX,house.offsetZ};
+				if (const auto drive=HomeDriveway::from(house,center,patch))
+				{
+					const int64 key=static_cast<int64>(coord.x+coord.y*WORLD_CHUNKS)*ZONE_CELLS*ZONE_CELLS+cell.y*ZONE_CELLS+cell.x;
+					homes.emplace(key,*drive);
+				}
 			}
 			const auto layout = ParkingLayout::from(*chunk, patch);
 			if (!layout) { continue; }
@@ -392,6 +428,13 @@ void PedestrianNetwork::rebuild(
 						m_siteIndices[point.buildingKey] = m_sites.size();
 						m_sites << PedestrianSite{
 							point.buildingKey, siteNode, entrance, point, parkingSite(point.type), node};
+						if (const auto garage=homes.find(point.buildingKey); garage!=homes.end())
+						{
+							if (auto space=connectHome(world,edge,*curve,point,siteNode,garage->second))
+							{
+								m_garages.emplace(point.buildingKey,std::move(*space));
+							}
+						}
 					}
 				}
 				if (stop.crosswalk >= 0)

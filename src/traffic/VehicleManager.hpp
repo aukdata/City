@@ -112,7 +112,8 @@ public:
 	/// @brief 広場から出る前に合流先を確保し、後続車にも車体長を知らせる。
 	bool reserveBusMerge(int id,const BuildingAccessPoint& exit,const SimGraph& graph);
 	void cancelBusMerge(int id) { m_busMerges.erase(id); }
-	int reserveBusId() { return m_nextId++; }
+	/// @brief 車庫とロータリーの車両にも公道と同じ一意なIDを割り振る。
+	int reserveVehicleId() { return m_nextId++; }
 	/// @brief 空いている車線にだけ合流し、市内の停留所で待ってから駅に戻る。
 	struct StationTrip
 	{

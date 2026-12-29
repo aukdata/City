@@ -19,6 +19,7 @@ void PedestrianManager::rebuild(
 {
 	m_walk.rebuild(world, roads, access, trains);
 	m_busDirty=true;
+	m_garagesDirty=true;
 	m_components.clear();
 	m_stationSites.clear();
 	m_accessRevision = access.revision();
@@ -170,6 +171,7 @@ void PedestrianManager::initialize(const World& world, const RoadNetwork& roads,
 	m_trainPassengers.clear();
 	m_busLines.clear();
 	m_busSigns.clear();
+	m_homeCars.clear();
 	m_stats = {};
 	m_now = 0;
 	m_planCursor = 0;
@@ -197,7 +199,7 @@ void PedestrianManager::populate()
 		const auto& home = m_walk.sites()[homes.isEmpty() ? random()%m_walk.sites().size() : homes[random()%homes.size()]];
 		Pedestrian person;
 		person.id = id;
-		person.origin = home.key;
+		person.residence=person.origin=home.key;
 		person.node = home.node;
 		person.position = home.entrance;
 		person.speed =
@@ -431,8 +433,9 @@ void PedestrianManager::chooseTrip(Pedestrian& person)
 	PedestrianTripMode mode = PedestrianTripMode::Walk;
 	size_t destination = local[random() % local.size()];
 	const uint32 preference = random() % 100;
-	if (m_carsEnabled && preference<18 && chooseRailTrip(person,*source)) { return; }
-	if (m_carsEnabled && preference>=28 && preference<55 && chooseShoppingTrip(person,component)) { return; }
+	const bool canDrive=m_carsEnabled && (person.residence==person.origin || !m_homeCars.contains(person.origin));
+	if (canDrive && preference<18 && chooseRailTrip(person,*source)) { return; }
+	if (canDrive && preference>=28 && preference<55 && chooseShoppingTrip(person,component)) { return; }
 	if (preference < 28 && m_nearStation[*source] >= 0 && m_stationSites.size() > 1)
 	{
 		for (int attempt = 0; attempt < 12; ++attempt)
@@ -460,7 +463,7 @@ void PedestrianManager::chooseTrip(Pedestrian& person)
 				continue;
 			}
 			const double distance = person.position.distanceFromSq(m_walk.sites()[candidate].entrance);
-			if (m_carsEnabled && preference < 55 && m_nearParking[*source] >= 0 && m_nearParking[candidate] >= 0 &&
+			if (canDrive && preference < 55 && m_nearParking[*source] >= 0 && m_nearParking[candidate] >= 0 &&
 				m_nearParking[*source] != m_nearParking[candidate] && distance > Square(300.0))
 			{
 				destination = candidate;
@@ -507,6 +510,7 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 		populate();
 	}
 	if (buses) { updateBuses(*buses,roads,vehicles); }
+	if (m_carsEnabled) { updateGarages(vehicles); }
 	transfers(vehicles, graph, roads, trains);
 	updateParking(vehicles,graph,roads);
 	m_busyCrossings.clear();

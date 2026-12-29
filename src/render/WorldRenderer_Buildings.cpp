@@ -7,6 +7,7 @@
 #include "LandscapeMaterials.hpp"
 #include "ParcelAccessGeometry.hpp"
 #include "../world/ParkingLayout.hpp"
+#include "../world/HomeDriveway.hpp"
 #include "TreeGeometry.hpp"
 #include "BuildingLod.hpp"
 #include "VegetationProfile.hpp"
@@ -787,74 +788,6 @@ namespace
 			footprint - 0.2f, FrontageGeometry::kPairedApronThickness, FrontageGeometry::kPairedApronDepth, building.angle);
 	}
 
-	/// @brief 戸建ての側方にカーポートか物置を置き、隣家との間の空地を生活の設備で埋める。
-	template<class HeightSource>
-	void appendHouseSideStructure(LandscapeGeometry& groups, const HeightSource& world, const Building& building,
-		Point chunkCoord, int col, int row, float cx, float cz, uint32 hash, const Array<LandRoadMask>& roadMasks)
-	{
-		const uint32 kind = hash % 10u;
-		if (kind >= 7u) { return; }
-		const float half = buildingFootprintXZ(building.type) * 0.5f;
-		const float cosA = Math::Cos(building.angle), sinA = Math::Sin(building.angle);
-		auto worldOffset = [&](float lx, float lz) { return Vec2{ cx + lx * cosA - lz * sinA, cz + lx * sinA + lz * cosA }; };
-		const float side = ((hash >> 5) & 1u) ? 1.0f : -1.0f;
-		const bool carport = kind < 5u;
-		const float width = carport ? 2.8f : 1.8f;
-		const float depth = carport ? 5.0f : 1.4f;
-		const float lx = side * (half + 0.25f + width * 0.5f);
-		const float lz = carport ? -half + depth * 0.5f : half - depth * 0.5f;
-		const Vec2 center = worldOffset(lx, lz);
-		const double reach = Max(width, depth) * 0.5;
-		for (const auto& road : roadMasks)
-		{
-			if (!TreeGeometry::clearOfCorridor(center, reach + 0.5, road.shape)) { return; }
-		}
-		constexpr float cellSize = static_cast<float>(CHUNK_SIZE) / ZONE_CELLS;
-		const int globalCol = chunkCoord.x * ZONE_CELLS + col, globalRow = chunkCoord.y * ZONE_CELLS + row;
-		for (int dz = -2; dz <= 2; ++dz)
-		{
-			for (int dx = -2; dx <= 2; ++dx)
-			{
-				const int x = globalCol + dx, z = globalRow + dz;
-				if ((dx == 0 && dz == 0) || x < 0 || z < 0) { continue; }
-				const Chunk* other = world.getChunk(Point{ x / ZONE_CELLS, z / ZONE_CELLS });
-				if (!other) { continue; }
-				const Building& neighbor = other->buildingGrid[{ x % ZONE_CELLS, z % ZONE_CELLS }];
-				if (neighbor.type == BuildingType::None || neighbor.type == BuildingType::Farmland) { continue; }
-				const Vec2 neighborCenter{ (x + 0.5) * cellSize + neighbor.offsetX, (z + 0.5) * cellSize + neighbor.offsetZ };
-				if (center.distanceFrom(neighborCenter) < buildingFootprintXZ(neighbor.type) * 0.72 + reach + 0.3) { return; }
-			}
-		}
-		const float baseY = world.sampleHeight(static_cast<float>(center.x), static_cast<float>(center.y));
-		if (carport)
-		{
-			appendRotatedBox(groups[100], static_cast<float>(center.x), baseY + 0.03f, static_cast<float>(center.y), width, 0.04f, depth, building.angle);
-			appendRotatedBox(groups[(hash >> 7) & 1u ? 108 : 117], static_cast<float>(center.x), baseY + 2.35f, static_cast<float>(center.y),
-				width + 0.2f, 0.08f, depth + 0.2f, building.angle);
-			for (const float px : { -1.0f, 1.0f })
-			{
-				for (const float pz : { -1.0f, 1.0f })
-				{
-					const Vec2 post = worldOffset(lx + px * (width * 0.5f - 0.1f), lz + pz * (depth * 0.5f - 0.1f));
-					appendRotatedBox(groups[115], static_cast<float>(post.x), baseY + 1.17f, static_cast<float>(post.y), 0.08f, 2.34f, 0.08f, building.angle);
-				}
-			}
-			if (((hash >> 9) % 3u) != 0u)
-			{
-				const Vec2 car = worldOffset(lx, lz - 0.2f);
-				appendRotatedBox(groups[((hash >> 11) & 1u) ? 107 : 108], static_cast<float>(car.x), baseY + 0.72f, static_cast<float>(car.y),
-					1.65f, 1.30f, 4.10f, building.angle);
-			}
-		}
-		else
-		{
-			appendRotatedBox(groups[(hash >> 7) & 1u ? 102 : 141], static_cast<float>(center.x), baseY + 1.0f, static_cast<float>(center.y),
-				width, 2.0f, depth, building.angle);
-			appendRotatedBox(groups[108], static_cast<float>(center.x), baseY + 2.05f, static_cast<float>(center.y),
-				width + 0.1f, 0.1f, depth + 0.1f, building.angle);
-		}
-	}
-
 	float targetBuildingModelFootprint(BuildingType type)
 	{
 		return buildingFootprintXZ(type);
@@ -1019,6 +952,138 @@ namespace
 		const double scale=GenerationSettings::get().vegetation_parkScaleMinimum+(variation%11)*GenerationSettings::get().vegetation_parkScaleVariationStep;
 		appendLandscapeTree(groups,position,groundY,variation,4.8*scale,4.8*heightScale*scale,false);
 	}
+	/// @brief 住宅裏や街区内に残る小区画。畝に沿って植えるか、引き戸の物置と作業床を置く。
+	template<class HeightSource>
+	void appendKitchenGarden(LandscapeGeometry& groups,const HeightSource& world,Vec2 center,float angle,uint32 seed,bool shed)
+	{
+		const Vec2 along{Cos(angle),Sin(angle)},back{-along.y,along.x};
+		const auto ground=[&](Vec2 p){return world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y));};
+		const auto box=[&](int key,Vec2 p,double y,double w,double h,double d)
+		{
+			if (!groups.surfaces) { return; }
+			appendRotatedBox(groups[key],static_cast<float>(p.x),static_cast<float>(y),static_cast<float>(p.y),
+				static_cast<float>(w),static_cast<float>(h),static_cast<float>(d),angle);
+		};
+		if (shed)
+		{
+			if (!groups.surfaces) { return; }
+			const float base=ground(center);
+			const int wall=seed%2 ? 141 : 107;
+			box(117,center-back*.35,base+.05,2.82,.23,2.28);
+			box(wall,center,base+1.15,2.46,2.02,1.55);
+			box(115,center+back*.04,base+2.16,2.68,.14,1.83);
+			for (int i=-3;i<=3;++i) { box(123,center+along*(i*.385),base+2.25,.04,.045,1.76); }
+			for (const double side : {-1.,1.})
+			{
+				box(123,center+along*(side*.54)-back*.8,base+1.12,1.05,1.83,.052);
+				box(115,center+along*(side*.145)-back*.852,base+1.04,.04,.28,.064);
+			}
+			return;
+		}
+		for (int i=-1;i<=1;++i)
+		{
+			const Vec2 row=center+along*(i*.93);
+			const float base=ground(row);
+			box(133,row,base+.082,.77,.19,3.11);
+			for (const double side : {-1.,1.})
+			{
+				box(118,row+along*(side*.39),base+.12,.056,.21,3.17);
+				box(118,row+back*(side*1.556),base+.12,.75,.21,.054);
+			}
+			if (!groups.planting || (seed+i*11u)%5==0) { continue; }
+			for (int j=-2;j<=2;++j)
+			{
+				const uint32 v=seed+(i+1)*33u+(j+2)*73u;
+				const Vec2 p=row+back*(j*.61)+along*(.018*static_cast<double>(v%5)-.04);
+				const double width=.48+(v%12)*.015;
+				appendLandscapeTree(groups,p,base+.11f,v,width,width*((seed+i)%2==0 ? .81 : 1.32),false);
+			}
+		}
+	}
+
+	/// @brief 道路側の余白に門柱と植え込みを配置。敷地に入る車路と玄関の幅を優先する。
+	template<class HeightSource,class Fits>
+	void appendHomeFront(LandscapeGeometry& groups,const HeightSource& world,const Building& house,
+		const LandPatch& patch,Vec2 center,Vec2 across,Vec2 inward,uint32 seed,const Optional<HomeDriveway>& drive,const Fits& fits)
+	{
+		const auto ground=[&](Vec2 p){return world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y));};
+		const auto block=[&](int material,Vec2 point,double y,double w,double h,double d)
+		{
+			if (!groups.surfaces) { return; }
+			appendRotatedBox(groups[material],static_cast<float>(point.x),static_cast<float>(y),static_cast<float>(point.y),
+				static_cast<float>(w),static_cast<float>(h),static_cast<float>(d),house.angle);
+		};
+		if (drive && groups.surfaces)
+		{
+			// 土間は勾配に沿って分割。端の一対の車止めと片持ち屋根は車体の進路を空ける。
+			const int panels=static_cast<int>(Ceil(drive->length/1.4));
+			for (int i=0;i<panels;++i)
+			{
+				const Vec2 p=drive->mouth+inward*((i+.5)*drive->length/panels);
+				block(117,p,ground(p)+patch.elevationOffset-.025,2.74,.14,drive->length/panels-.016);
+			}
+			for (const double side : {-1.,1.})
+			{
+				const Vec2 p=drive->center+across*(side*.69)+inward*1.65;
+				block(123,p,ground(p)+.146,.49,.16,.17);
+			}
+			if (drive->roof)
+			{
+				const double side=drive->x<0 ? -1. : 1.;
+				const double roof=ground(drive->center)+2.57;
+				const int frame=(seed>>8)%3 ? 115 : 141;
+				for (const double dz : {-1.65,1.65})
+				{
+					const Vec2 axis=drive->center+inward*dz,p=axis+across*(side*1.25);
+					const double bottom=ground(p);
+					block(frame,p,(roof+bottom)*.5,.13,roof-bottom,.17);
+					block(frame,axis,roof-.09,2.67,.17,.12);
+				}
+				block((seed>>9)%2 ? 108 : 145,drive->center,roof,2.69,.08,5.06);
+				for (int i=-3;i<=3;++i) { block(frame,drive->center+inward*(i*.835),roof+.04,2.73,.065,.045); }
+				for (const double x : {-1.34,1.34}) { block(frame,drive->center+across*x,roof,.064,.15,5.1); }
+			}
+		}
+		const double half=house.depth()*.5;
+		bool post=false;
+		const double preferred=drive ? (drive->x>0 ? -1. : 1.) : ((seed&1) ? 1. : -1.);
+		for (const double side : {preferred,-preferred})
+		{
+			if (drive && side*drive->x>0 && Abs(drive->x)<house.frontage()*.5) { continue; }
+			if (side!=preferred && seed%3) { continue; }
+			const double x=side*(2.82+(seed%8)*.095);
+			const Vec2 facade=center+across*x-inward*half;
+			// 臨街側に奥行の取れる家は主木、狭い前庭には低い生垣を入れる。
+			for (double radius : {1.26,.91,.57})
+			{
+				if (drive && Abs(drive->x-x)<radius+1.5) { continue; }
+				const Vec2 at=facade-inward*(radius+.28);
+				if (!fits(at,radius)) { continue; }
+				const float base=ground(at);
+				block((seed>>4)%3 ? 117 : 141,at,base+.105,radius*1.65,.34,radius*1.04);
+				block(106,at,base+.32,radius*1.55,.22,radius*.95);
+				if (groups.planting && (radius>.6 || seed%3==0))
+				{
+					const auto variant=seed^(side>0 ? 13217u : 35287u);
+					appendLandscapeTree(groups,at,base+.35f,variant,1.58*radius,radius*2.32+1.,variant%7==0);
+				}
+				if (!post && groups.surfaces)
+				{
+					const Vec2 pillar=at-across*(side*(radius*.86+.33));
+					if (fits(pillar,.36))
+					{
+						const double y=ground(pillar);
+						block((seed>>6)%2 ? 117 : 141,pillar,y+.64,.50,1.34,.26);
+						block(115,pillar-inward*.17,y+.88,.435,.32,.19);
+						block(107,pillar-inward*.15,y+1.17,.25,.095,.042);
+						post=true;
+					}
+				}
+				break;
+			}
+		}
+	}
+
 	/// @brief 車路を取れなかった商業地の裏。店側を開けて物置・空調設備・植込みを境界に寄せる。
 	template<class HeightSource>
 	void appendServiceCourt(LandscapeGeometry& groups,const HeightSource& world,const LandPatch& patch,
@@ -1646,9 +1711,37 @@ namespace
 		if (building.type == BuildingType::Detached || building.type == BuildingType::UrbanHousePair)
 		{
 			const uint32 seed = cellVisualHash(chunk.coord, col, row, patch.materialVariant);
+			const auto drive=HomeDriveway::from(building,center,patch);
+			if (building.type==BuildingType::Detached)
+			{
+				appendHomeFront(groups,world,building,patch,center,along,inward,seed,drive,fits);
+			}
 			const bool hedge = patch.type == LandPatchType::GardenSoil || seed % 4u == 0;
 			if (hedge) { appendBoundary(106, .92f, .42f); }
 			else { appendBoundary(123, .60f, .12f); }
+			Array<Vec2> gardens;
+			if (building.type==BuildingType::Detached)
+			{
+				// 家の裏にまとまった余白が残る場合だけ、塀と軒を避けて使う。
+				double rear=0;
+				for (const Vec2 p : patch.polygon) { rear=Max(rear,(p-center).dot(inward)); }
+				const double start=Min(half+17.5,rear-2.24);
+				for (int i=0;i<3 && start>=half+2.6;++i)
+				{
+					const double x=(i==0 ? 0. : i==1 ? -2.4 : 2.4);
+					for (double z=start;z>=half+2.6;z-=.65)
+					{
+						const Vec2 c=center+along*x+inward*z;
+						if (!fits(c,2.23) || gardens.any([&](Vec2 q){return q.distanceFromSq(c)<Square(4.6);})) { continue; }
+						if (Abs(world.sampleHeight(static_cast<float>(c.x),static_cast<float>(c.y))
+							-world.sampleHeight(static_cast<float>(c.x+inward.x*1.8),static_cast<float>(c.y+inward.y*1.8)))>.14) { continue; }
+						appendKitchenGarden(groups,world,c,building.angle,seed+47*i,gardens.isEmpty() && seed%5<3);
+						gardens << c;
+						break;
+					}
+					if (gardens.size()>=2) { break; }
+				}
+			}
 			if (!groups.planting || seed % 7u == 0) { return; }
 			const int limit = 1 + static_cast<int>((seed >> 6) % (hedge ? 3u : 2u));
 			std::array<Vec2,3> planted;
@@ -1665,7 +1758,9 @@ namespace
 					const Vec2 position = i < 2 ? center + inward * (half + margin) + along * (side * offset)
 						: center + along * (side * (half + margin)) + inward * (i < 4 ? offset : -offset);
 					if (!fits(position, margin)) { continue; }
-					bool crowded = false;
+					if (drive && Abs((position-drive->center).dot(along))<margin+1.5
+						&& (position-drive->center).dot(inward)<margin+2.67) { continue; }
+					bool crowded=gardens.any([&](Vec2 p){return p.distanceFromSq(position)<Square(margin+2.23);});
 					for (int j = 0; j < count; ++j) { crowded |= position.distanceFrom(planted[j]) < 4.0; }
 					if (crowded) { continue; }
 					const double height = width * (1.04 + .065 * ((variation >> 8) % 10u));
@@ -2590,10 +2685,6 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 				{
 					const float width=b.frontage()+.12f,height=(gy-ground)*2+.12f;
 					appendRotatedBox(groups[117],cx,gy-height*.5f,cz,width,height,b.depth()+.12f,b.angle);
-				}
-				if (b.type==BuildingType::Detached || b.type==BuildingType::LowApartment)
-				{
-					appendHouseSideStructure(groups,world,b,chunk.coord,col,row,cx,cz,cellVisualHash(chunk.coord,col,row,6113),roadMasks);
 				}
 				const int gx = chunk.coord.x * ZONE_CELLS + col;
 				const int gz = chunk.coord.y * ZONE_CELLS + row;

@@ -357,7 +357,7 @@ void BusSystem::prepareStations(const TrainNetwork& rail,const World& world,cons
 		// 車体先端が歩道へ出る前の直線で合流を待つ。
 		line.hold=line.distances.back();
 		approach(false);
-		line.id=vehicles.reserveBusId();
+		line.id=vehicles.reserveVehicleId();
 		DBG_LOG(U"[StationBus] station={} bus={} bay={} gate={} edge={} entry={:.1f} exit={:.1f} stop={} pos={} length={:.1f}"_fmt(
 			node.id,line.id,bay+1,site.streetAccess,line.trip.entry.edgeId,line.trip.entry.arc,line.trip.exit.arc,line.trip.stop.edgeId,line.trip.stop.position,line.distances.back()));
 		m_shuttles << std::move(line);

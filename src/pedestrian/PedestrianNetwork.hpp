@@ -69,6 +69,8 @@ public:
 	[[nodiscard]] const Array<PedestrianSite>& sites() const { return m_sites; }
 	[[nodiscard]] const Array<PedestrianStation>& stations() const { return m_stations; }
 	[[nodiscard]] const HashTable<int64,ParkingSpace>& spaces() const { return m_spaces; }
+	/// @brief 自宅の出入口と前面道路の間の経路。時間貸しの空車検索からは除く。
+	[[nodiscard]] const HashTable<int64,ParkingSpace>& garages() const { return m_garages; }
 	[[nodiscard]] uint64 revision() const { return m_revision; }
 	[[nodiscard]] int lastExpansions() const { return m_lastExpansions; }
 
@@ -84,7 +86,7 @@ private:
 	Array<Shape> m_shapes;
 	Array<PedestrianSite> m_sites;
 	Array<PedestrianStation> m_stations;
-	HashTable<int64,ParkingSpace> m_spaces;
+	HashTable<int64,ParkingSpace> m_spaces, m_garages;
 	HashTable<int64, size_t> m_siteIndices;
 	HashTable<int, size_t> m_stationIndices;
 	HashTable<Point, Array<int>> m_spatial;

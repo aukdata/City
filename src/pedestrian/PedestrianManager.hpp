@@ -32,6 +32,7 @@ enum class PedestrianState : uint8
 struct Pedestrian
 {
 	int id = -1, node = -1, carrier = -1;
+	int64 residence=-1; ///< 入居時の住宅。立ち寄り先を自宅の車庫として扱わない。
 	int64 origin = -1, destination = -1, fromParking = -1, toParking = -1;
 	int fromStation = -1, toStation = -1;
 	PedestrianState state = PedestrianState::Inside;
@@ -109,6 +110,20 @@ private:
 	bool chooseBusTrip(Pedestrian& person);
 	void joinBusQueue(Pedestrian& person);
 	void arrangeBusQueue(const BusEnd& stop,bool station);
+	/// @brief 世帯で共有する1台。外出中は道路か目的地の車室が描画を引き継ぐ。
+	enum class GarageState { Parked,Leaving,Away,Returning };
+	struct HomeCar
+	{
+		int id=-1,driver=-1;
+		VehicleType type=VehicleType::PassengerCar;
+		GarageState state=GarageState::Parked;
+		double distance=0;
+	};
+	bool m_garagesDirty=true;
+	HashTable<int64,HomeCar> m_homeCars;
+	void updateGarages(VehicleManager& vehicles);
+	Optional<int> departHome(Pedestrian& person,const BuildingAccessPoint& from,const BuildingAccessPoint& to,
+		VehicleType type,VehicleManager& vehicles,const SimGraph& graph,const RoadNetwork& roads);
 	PedestrianNetwork m_walk;
 	HashTable<int64,int> m_spaceOwners;
 	HashTable<int,Array<int64>> m_stationSpaces;
