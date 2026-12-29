@@ -258,6 +258,98 @@ namespace RailFacilities
 	}
 	namespace
 	{
+		/// @brief 高架下駐車場の外周。車路の取付口、駅舎の壁、橋脚の基礎でフェンスを切る。
+		void parkingFence(Geometry& geometry,const World& world,const RailwaySite::Frame& base,
+			const StationConcourse& site,const StationYard& yard,const Array<Vec3>& piers)
+		{
+			constexpr double kHalfGate=3.35, kPitch=2., kTop=1.32;
+			const Vec3 up{0,1,0};
+			const auto edge=[&](Vec2 start,Vec2 end)
+			{
+				const double length=start.distanceFrom(end);
+				const Vec2 direction=(end-start)/length, normal{direction.y,-direction.x};
+				const Vec3 along=base.right*direction.x+base.along*direction.y;
+				const Vec3 right{along.z,0,-along.x};
+				const auto foot=[&](double at)
+				{
+					const Vec2 q=start+direction*at;
+					Vec3 p=base.point(q.x,0,q.y);
+					p.y=groundAt(world,p)+.085;
+					return p;
+				};
+				Array<Vec2> gaps;
+				const auto skip=[&](Vec2 center,double halfWidth,double depth)
+				{
+					if (Abs((center-start).dot(normal))>depth) { return; }
+					const double at=(center-start).dot(direction);
+					if (at+halfWidth>0 && at-halfWidth<length)
+					{
+						gaps << Vec2{Max(0.,at-halfWidth),Min(length,at+halfWidth)};
+					}
+				};
+				skip(yard.gate,kHalfGate,.15);
+				for (Vec3 p : piers) { skip({p.x,p.z},p.y+.15,p.y+.1); }
+				if (direction.x!=0)
+				{
+					for (Vec2 span : site.spans)
+					{
+						skip({(site.left+site.right)*.5,(span.x+span.y)*.5},(site.right-site.left)*.5+1.3,(span.y-span.x)*.5+1.);
+					}
+				}
+				gaps.sort_by([](Vec2 a,Vec2 b) { return a.x<b.x; });
+				gaps << Vec2{length,length};
+				double from=0;
+				for (const Vec2 gap : gaps)
+				{
+					const double low=from, span=gap.x-low;
+					from=Max(from,gap.y);
+					if (span<.42) { continue; }
+					const int count=static_cast<int>(Ceil(span/kPitch));
+					Vec3 previous{};
+					for (int i=0;i<=count;++i)
+					{
+						const double at=low+span*i/count;
+						const Vec3 current=foot(at);
+						const RailwaySite::Frame post{current,along,right};
+						box(geometry.parts[Steel],post,{0,.68,0},{.067,1.36,.067});
+						if ((i==0 || i==count) && Abs((start+direction*at).distanceFrom(yard.gate)-kHalfGate)<.08)
+						{
+							box(geometry.parts[Tactile],post,{0,1.17,0},{.092,.22,.092});
+						}
+						if (i>0)
+						{
+							RailStructure::prism(geometry.parts[Concrete],previous,current,right,right,0,.10,.14,-.09);
+							for (double y : {.21,kTop})
+							{
+								RailStructure::prism(geometry.parts[Steel],previous,current,right,right,0,.026,y+.022,y-.022);
+							}
+							// 細線は両面の帯にし、奥の車や人が網目の間から見えるようにする。
+							const auto wire=[&](Vec3 a,Vec3 b,Vec3 width)
+							{
+								auto& mesh=geometry.parts[FenceMesh];
+								BridgeStructure::quad(mesh,a-width,b-width,b+width,a+width);
+								BridgeStructure::quad(mesh,a+width,b+width,b-width,a-width);
+							};
+							for (int row=1;row<7;++row)
+							{
+								const Vec3 lift=up*(.21+(kTop-.21)*row/7.);
+								wire(previous+lift,current+lift,up*.006);
+							}
+							const int wires=static_cast<int>(Ceil(span/count/.13));
+							for (int j=1;j<wires;++j)
+							{
+								const Vec3 p=previous.lerp(current,static_cast<double>(j)/wires);
+								wire(p+up*.21,p+up*kTop,along*.006);
+							}
+						}
+						previous=current;
+					}
+				}
+			};
+			for (double x : {yard.left,yard.right}) { edge({x,yard.start},{x,yard.end}); }
+			for (double z : {yard.start,yard.end}) { edge({yard.left,z},{yard.right,z}); }
+		}
+
 		/// @brief 高架下の駅ビル。改札とコンコースの入口、通りに面した店、上の階の窓を並べる。
 		void concourse(Geometry& geometry,const World& world,const TrackNode& node,const RailwaySite::Frame& base,const Array<Vec3>& piers)
 		{
@@ -336,6 +428,7 @@ namespace RailFacilities
 					groundTile(geometry.parts[Asphalt],world,base,x,Min(x+2,yard.right+apron),z,Min(z+2,yard.end+apron),.085);
 				}
 				if (yard.edgeId<0) { continue; }
+				parkingFence(geometry,world,base,site,yard,piers);
 				const Vec3 gate=base.point(yard.gate.x,0,yard.gate.y),curb=base.point(yard.curb.x,0,yard.curb.y);
 				const Vec3 axis=(curb-gate).normalized();
 				const RailwaySite::Frame path{gate,axis,{axis.z,0,-axis.x}};
@@ -361,7 +454,7 @@ namespace RailFacilities
 	{
 		const std::array<ColorF,Count> palette={ColorF{.60,.59,.54},ColorF{.50,.53,.54},ColorF{.38,.42,.43},ColorF{.23,.38,.43},
 			ColorF{.94,.71,.20},ColorF{.49,.33,.20},ColorF{.95,.93,.78},ColorF{.34,.35,.32},
-			ColorF{.72,.69,.62},ColorF{.24,.25,.25},ColorF{.29,.44,.24},ColorF{.92,.92,.86}};
+			ColorF{.72,.69,.62},ColorF{.24,.25,.25},ColorF{.29,.44,.24},ColorF{.92,.92,.86},ColorF{.32,.45,.42}};
 		return palette[material].removeSRGBCurve();
 	}
 	Geometry station(const TrainNetwork& network, const World& world, int stationId)

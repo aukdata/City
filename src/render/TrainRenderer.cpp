@@ -213,6 +213,8 @@ TrainRenderer::FacilityDraw TrainRenderer::buildFacility(const RailFacilities::G
 		if (!geometry.parts[material].indices.isEmpty())
 		{
 			result.parts[material] = Mesh{geometry.parts[material]};
+			// 金網を簡略化すると不透明な板になるので、遠景では支柱・胴縁と基礎だけを残す。
+			if (material==RailFacilities::FenceMesh) { continue; }
 			const auto distant = simplifyMesh(geometry.parts[material], 1.2f);
 			if (!distant.indices.isEmpty()) { result.distant[material] = Mesh{distant}; }
 		}
