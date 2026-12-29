@@ -195,7 +195,7 @@ void PedestrianNetwork::rebuild(
 			if (arc < edge->cutoffA || arc > curve->totalLength-edge->cutoffB) { continue; }
 			const Vec2 right = tangentToRight(curve->tangentAt(arc)).xz();
 			const Vec2 delta = layout->gate() - curve->positionAt(arc).xz();
-			if (Abs(right.dot(layout->along)) < .94 || delta.dot(layout->along) < 0
+			if (Abs(right.dot(layout->entranceDirection())) < .94 || delta.dot(layout->entranceDirection()) < 0
 				|| delta.length() > edge->totalWidth()*.5 + (patch.type == LandPatchType::OpenParking ? 2. : 12.)) { continue; }
 			// 落成順・チャンク内の配列順に依存せず、再構築後も同じ車室を参照する。
 			const int64 key = (int64{1} << 62) | (static_cast<int64>(Round(layout->mouth.x*100)) << 32)
@@ -598,10 +598,17 @@ void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge,
 	for (const double side : {-1.,1.})
 	{
 		if (!layout.hasRow(side)) { continue; }
-		const Vec2 walkway = gate + layout.across * (side * (layout.approach>0 ? 1.4 : 2.25));
-		const int gateNode = addNode(ground(walkway));
-		addLink({gateNode,sidewalk});
-		int previous = gateNode;
+		const Vec2 aisleStart=layout.mouth+layout.across*layout.aisle;
+		const Vec2 walkway=aisleStart+layout.across*(side*(layout.approach>0 || layout.sideGate ? 1.4 : 2.25));
+		const Vec2 footGate=layout.sideGate ? gate-layout.along*1.35 : walkway-layout.along*layout.approach;
+		int previous=addNode(ground(footGate));
+		addLink({previous,sidewalk});
+		if (layout.sideGate)
+		{
+			const int turnNode=addNode(ground(layout.corner()-layout.along*1.35+layout.across*(side*1.4)));
+			addLink({previous,turnNode});
+			previous=turnNode;
+		}
 		for (int i=0; i<layout.count; ++i)
 		{
 			ParkingSpace space;
@@ -611,19 +618,20 @@ void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge,
 			space.exit = {space.key,edge.id,lane,exitArc,lanePoint(exitArc),BuildingType::Parking};
 			const double depth = layout.approach + (i+.5)*layout.pitch;
 			const Vec2 spot = layout.stall(i,side);
-			const Vec3 bend = ground(gate + layout.along * depth);
+			const Vec3 bend = ground(aisleStart + layout.along * ((i+.5)*layout.pitch));
 			const auto route = [&](Vec2 lanePosition)
 			{
 				Array<Vec3> points{ground(lanePosition)};
 				if (turn > .05f) { points << approach; }
 				// 入口付近は車道からそのまま回り込み、奥の車室へは車路の中央を通る。
-				if (depth > 3.) { points << ground(gate); }
+				if (layout.sideGate) { points << ground(gate) << ground(layout.corner()); }
+				else if (depth > 3.) { points << ground(gate); }
 				points << bend << ground(spot);
 				return points;
 			};
 			makeDrivePath(route(space.road.position),space.path,space.length);
 			makeDrivePath(route(space.exit.position),space.exitPath,space.exitLength);
-			const Vec2 beside = layout.along * (depth - layout.pitch*.44);
+			const Vec2 beside = layout.along * ((i+.06)*layout.pitch);
 			space.node = addNode(ground(spot - layout.along * (layout.pitch*.44)));
 			const int walk = addNode(ground(walkway + beside));
 			addLink({space.node,walk}); addLink({walk,previous});

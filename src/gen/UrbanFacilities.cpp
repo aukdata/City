@@ -22,7 +22,7 @@ namespace UrbanFacilities
 			Vec2 center;
 			double score;
 			double intensity = 0;
-			OfficeTowerShape shape{};
+			uint8 preferredTower = 0;
 		};
 		Vec2 local(const MapGenerator::Settlement& town, Vec2 point)
 		{
@@ -223,13 +223,13 @@ namespace UrbanFacilities
 							building.edgeId = edge.id;
 							building.edgeT = curve->tFromArcLength(static_cast<float>(arc));
 							building.angle = static_cast<float>(Atan2(-normal.x, normal.y));
-							OfficeTowerShape shape{};
+							uint8 preferredTower = 0;
 							if (type == BuildingType::OfficeTower)
 							{
 								Point coord;
 								int col = 0, row = 0;
 								ZoneGrid::worldToZoneCell(static_cast<float>(center.x), static_cast<float>(center.y), coord, col, row);
-								shape = kOfficeTowerShapes[buildingModelVariant(type, coord.x * ZONE_CELLS + col, coord.y * ZONE_CELLS + row)];
+								preferredTower = buildingModelVariant(type, coord.x * ZONE_CELLS + col, coord.y * ZONE_CELLS + row);
 							}
 							// 主要駅の表通りには商業床の需要が集まる。副駅や裏通りは従来の採算のまま。
 							double demand = intensity;
@@ -242,7 +242,7 @@ namespace UrbanFacilities
 									demand = Max(demand, intensity * (1 + .52 * nearStation * hub.strength));
 								}
 							}
-							candidates << Candidate{building, center, score, demand, shape};
+							candidates << Candidate{building, center, score, demand, preferredTower};
 						}
 					}
 				}
@@ -327,32 +327,58 @@ namespace UrbanFacilities
 					const double population = townPopulation(town);
 					double supplied = 0;
 					Array<double> heights;
+					Array<uint8> plans;
 					while (static_cast<int>(selected.size()) < wanted)
 					{
 						// 1棟建つと賃料が下がるので、残りの敷地の採算を計算し直す。
 						for (auto& candidate : candidates)
 						{
-							// 同じ駅周辺で同規模の貸し床が重なるほど、先に建ったビルと入居者を取り合う。
-							// 立地と床需要で黒字になる候補の中で、高さや場所の異なる計画にも余地を残す。
-							double competition = 0;
-							for (size_t i = 0; i < selected.size(); ++i)
+							// 隣接する敷地で同じ設計が続くときだけ、同じ36m区画に収まる別案も査定する。
+							// 既に供給した床面積と同規模ビルとの競合をどの案にも反映する。
+							const auto repeated = [&](uint8 plan)
 							{
-								const double distance = selected[i].distanceFrom(candidate.center);
-								const double heightGap = Abs(heights[i] - candidate.shape.height);
-								const double nearby = Clamp(1. - distance / 420., 0., 1.);
-								competition += nearby * Clamp(1. - heightGap / 14., 0., 1.);
+								for (size_t i=0; i<selected.size(); ++i)
+								{
+									if (plans[i]==plan && selected[i].distanceFromSq(candidate.center)<Square(300.)) { return true; }
+								}
+								return false;
+							};
+							const auto profit = [&](uint8 plan)
+							{
+								const auto& shape=kOfficeTowerShapes[plan];
+								double competition=0;
+								for (size_t i=0; i<selected.size(); ++i)
+								{
+									const double nearby=Clamp(1.-selected[i].distanceFrom(candidate.center)/420.,0.,1.);
+									competition+=nearby*Clamp(1.-Abs(heights[i]-shape.height)/14.,0.,1.);
+								}
+								return towerProfit(shape,candidate.intensity/(1.+.28*competition),population,supplied);
+							};
+							uint8 chosen=candidate.preferredTower;
+							double best=profit(chosen);
+							if (repeated(chosen))
+							{
+								double alternative=0;
+								for (uint8 plan=0; plan<kOfficeTowerShapes.size(); ++plan)
+								{
+									if (repeated(plan)) { continue; }
+									const double value=profit(plan);
+									if (value>alternative) { chosen=plan; alternative=value; }
+								}
+								if (alternative>0) { best=alternative; }
 							}
-							// 同じ規模の供給が集中した場所では期待賃料自体も下がる。
-							const double demand = candidate.intensity / (1. + .28 * competition);
-							candidate.score = -towerProfit(candidate.shape, demand, population, supplied);
+							candidate.building.towerModel=static_cast<uint8>(chosen+1);
+							candidate.score=-best;
 						}
 						candidates.remove_if([](const Candidate& candidate) { return candidate.score >= 0; });
 						candidates.stable_sort_by([](const Candidate& a, const Candidate& b) { return a.score < b.score; });
 						size_t tried = 0;
 						while (tried < candidates.size() && !place(candidates[tried])) { ++tried; }
 						if (tried == candidates.size()) { break; }
-						supplied += candidates[tried].shape.floorArea;
-						heights << candidates[tried].shape.height;
+						const uint8 chosen=static_cast<uint8>(candidates[tried].building.towerModel-1);
+						plans << chosen;
+						supplied += kOfficeTowerShapes[chosen].floorArea;
+						heights << kOfficeTowerShapes[chosen].height;
 						// 建てられなかった敷地は、次の回も建てられない。
 						candidates.erase(candidates.begin(), candidates.begin() + tried + 1);
 					}

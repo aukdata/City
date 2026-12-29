@@ -490,9 +490,12 @@ namespace
 			}
 			return;
 		}
-		const Vec2 sign = layout.approach>0 ? layout.gate()+along*.4+across*1.55 : mouth + along * .4 + across * (layout.rowOffset - 2.35);
+		const Vec2 entry=layout.entranceDirection();
+		const Vec2 sign = layout.sideGate ? layout.gate()+entry*.6-along*1.60 :
+			layout.approach>0 ? layout.gate()+along*.4+across*1.55 : mouth + along * .4 + across * (layout.rowOffset - 2.35);
 		BuildingSignage::parking(groups[BuildingSignage::kMaterial], patch.materialVariant,
-			Float3{ static_cast<float>(sign.x), world.sampleHeight(static_cast<float>(sign.x), static_cast<float>(sign.y)), static_cast<float>(sign.y) }, angle);
+			Float3{ static_cast<float>(sign.x), world.sampleHeight(static_cast<float>(sign.x), static_cast<float>(sign.y)), static_cast<float>(sign.y) },
+			static_cast<float>(Atan2(entry.y,entry.x)));
 	}
 
 	/// @brief 駅の駐輪場の上屋・金属ラックと自転車を地形上に配置する。
@@ -938,6 +941,7 @@ namespace
 	BuildingModelLayout fittedLayout(const Building& building, int gx, int gz)
 	{
 		auto layout = buildingModelLayout(building.type, gx, gz);
+		if (building.type==BuildingType::OfficeTower) { layout.items[0].variant=building.towerVariant(gx,gz); }
 		if (building.widthDm && layout.paired())
 		{
 			const float shift = (building.frontage() + pairedBuildingGap(building.type)) * .25f;
@@ -1514,16 +1518,64 @@ namespace
 		}
 		// 高層ビルの模型には前庭も含まれる。その奥に残る敷地だけを使う。
 		const bool tower = building.type == BuildingType::OfficeTower;
-		if (tower || building.type == BuildingType::Shop || building.type == BuildingType::Office
-			|| building.type == BuildingType::Factory)
+		if (tower)
 		{
-			const auto site = tower ? kOfficeTowerShapes[buildingModelVariant(building.type,
-				chunk.coord.x*ZONE_CELLS+col,chunk.coord.y*ZONE_CELLS+row)] : OfficeTowerShape{0,0,half,half};
-			const double back=site.rearEdge;
+			const auto& site=kOfficeTowerShapes[building.towerVariant(chunk.coord.x*ZONE_CELLS+col,chunk.coord.y*ZONE_CELLS+row)];
+			const auto parking=ParkingLayout::from(chunk,patch);
+			const bool drive=parking && parking->sideGate;
+			// 高木・縁石・腰掛けをまとめた植栽帯。建物の実際の側面から測り、正面の出入口は塞がない。
+			const auto planter=[&](Vec2 at,double room,bool lateral,uint32 variation)
+			{
+				const double width=Min(4.35,(room-2.15)/1.1);
+				if (width<1.55 || !fits(at,TreeGeometry::horizontalClearance(width))) { return; }
+				const float ground=world.sampleHeight(static_cast<float>(at.x),static_cast<float>(at.y));
+				if (groups.planting) { appendLandscapeTree(groups,at,ground+.21f,variation,width,width*1.36+1.65,false); }
+				if (!groups.surfaces) { return; }
+				const auto piece=[&](int material,Vec2 pos,float y,float w,float h,float d)
+				{
+					appendRotatedBox(groups[material],static_cast<float>(pos.x),ground+y,static_cast<float>(pos.y),
+						lateral?d:w,h,lateral?w:d,building.angle);
+				};
+				piece(117,at,.20f,3.65f,.38f,2.16f);
+				piece(106,at,.45f,3.40f,.40f,1.95f);
+				const Vec2 bench=at+(lateral ? along : -inward)*1.27;
+				piece(108,bench,.25f,1.82f,.43f,.25f);
+				piece(105,bench,.50f,2.70f,.10f,.48f);
+			};
+			const uint32 seed=cellVisualHash(chunk.coord,col,row,patch.materialVariant);
+			const double rear=half-site.rearEdge;
+			if (!drive && rear>4.5)
+			{
+				for (int i=-2; i<=2; ++i)
+				{
+					const Vec2 pos=center+along*(i*5.8)+inward*(site.rearEdge+rear*.5);
+					planter(pos,rear,false,seed+static_cast<uint32>(i+2)*11);
+				}
+			}
+			const double gap=half-site.siteHalfWidth;
+			if (gap>3.6)
+			{
+				for (const double side : {-1.,1.})
+				{
+					if (drive && side>0) { continue; }
+					const Vec2 rowCenter=center+along*(side*(site.siteHalfWidth+gap*.5));
+					for (int i=0; i<5; ++i)
+					{
+						const double z=-half+3.5+i*6.25;
+						if (z>site.rearEdge-2. || (side>0 && parking && i==0)) { continue; }
+						planter(rowCenter+inward*z,gap,true,seed+static_cast<uint32>(i)*13+(side>0 ? 7u : 0u));
+					}
+				}
+			}
+			return;
+		}
+		if (building.type == BuildingType::Shop || building.type == BuildingType::Office || building.type == BuildingType::Factory)
+		{
+			const double back=half;
 			// 店の正面から裏の車室まで側方の車路が連続する場合だけ描く。
 			const auto access = [&](double side)
 			{
-				const Vec2 entry=center+along*(side*(site.siteHalfWidth+1.85));
+				const Vec2 entry=center+along*(side*(half+1.85));
 				for (double d = -half + 1.75; d < back + 2.5; d += 1.)
 				{
 					if (!fits(entry + inward * d, 1.75)) { return false; }
@@ -1540,23 +1592,7 @@ namespace
 						world.sampleHeight(static_cast<float>(pos.x),static_cast<float>(pos.y)) + lift,
 						static_cast<float>(pos.y), x, y, z, building.angle);
 				};
-				// 奥行きのある細い高層棟は、片側に車路3.5mと幅2.4mの縦列駐車を並べる。
-				if (tower && half-site.siteHalfWidth>=6.)
-				{
-					for (const double side : {-1.,1.})
-					{
-						const Vec2 lane=center+along*(side*(site.siteHalfWidth+1.8));
-						if (!fits(lane-inward*(half-2.),1.7) || !fits(lane,1.7) || !fits(lane+inward*12.,1.7)) { continue; }
-						for (int i=0;i<4;++i)
-						{
-							const Vec2 spot=center+along*(side*(half-1.55))+inward*((i-1.5)*6.2);
-							if (!fits(spot,1.3) || !fits(spot-inward*3.,1.3) || !fits(spot+inward*3.,1.3)) { continue; }
-							place(102,spot-along*(side*1.2),.06f,.10f,.014f,6.0f);
-							for (const double end : {-3.,3.}) { place(102,spot+inward*end,.06f,2.4f,.014f,.10f); }
-						}
-					}
-				}
-				const int bays=through ? (tower ? 8 : 4) : 0;
+				const int bays=through ? 4 : 0;
 				for (int i = 0; i < bays; ++i)
 				{
 					const Vec2 spot = center + inward * (back + 7.5) + along * ((i - (bays-1)*.5) * 2.55);
@@ -1566,7 +1602,7 @@ namespace
 				}
 			}
 			// 道路と反対側の敷地境界に植え込みを残す。駐車列のある店はその奥に限定する。
-			if (!groups.planting || (!tower && seed % 4u == 0)) { return; }
+			if (!groups.planting || seed % 4u == 0) { return; }
 			const double depth = through ? 13.5 : 5.;
 			for (const double side : {-1.,1.})
 			{
@@ -2332,7 +2368,26 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 			{
 				const float gy = buildingBaseHeight(world,b,cx,cz);
 				const float ground=world.sampleHeight(cx,cz);
-				if (gy-ground>.07f)
+				if (b.type==BuildingType::OfficeTower)
+				{
+					// 段差を受ける基礎は前庭込みの模型の下だけに設ける。
+					// 傾斜地でも外周の車路・白線・植栽は地形と同じ高さのまま残す。
+					const auto& site=kOfficeTowerShapes[b.towerVariant(chunk.coord.x*ZONE_CELLS+col,chunk.coord.y*ZONE_CELLS+row)];
+					const Vec2 side{Cos(b.angle),Sin(b.angle)},inward{-side.y,side.x};
+					const double front=-17.9;
+					const Vec2 base=Vec2{cx,cz}+inward*((front+site.rearEdge)*.5);
+					float low=ground;
+					for (const double x : {-site.siteHalfWidth,site.siteHalfWidth})
+					for (const double z : {front,site.rearEdge})
+					{
+						const Vec2 p=Vec2{cx,cz}+side*x+inward*z;
+						low=Min(low,world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y)));
+					}
+					const float h=Max(.12f,gy-low+.12f);
+					appendRotatedBox(groups[117],static_cast<float>(base.x),gy-h*.5f,static_cast<float>(base.y),
+						static_cast<float>(site.siteHalfWidth*2.),h,static_cast<float>(site.rearEdge-front),b.angle);
+				}
+				else if (gy-ground>.07f)
 				{
 					const float width=b.frontage()+.12f,height=(gy-ground)*2+.12f;
 					appendRotatedBox(groups[117],cx,gy-height*.5f,cz,width,height,b.depth()+.12f,b.angle);

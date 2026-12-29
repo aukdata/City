@@ -400,6 +400,17 @@ struct Building
 	float        offsetZ  = 0.0f;             ///< ゾーンセル中心からの Z オフセット [m]
 	uint8        widthDm  = 0;                ///< 敷地に合わせた間口 [dm]。0は標準幅。
 	uint8        depthDm  = 0;                ///< 敷地に合わせた奥行 [dm]。0は標準奥行。
+	uint8        towerModel = 0;              ///< 選定した高層棟の模型番号（1始まり）。0は立地から選ぶ。
+	/// @brief 植栽・外構と建物の描画が参照する同一の高層棟案。
+	uint8 towerVariant(int gx,int gz) const
+	{
+		return towerModel && towerModel<=kOfficeTowerShapes.size() ? static_cast<uint8>(towerModel-1)
+			: buildingModelVariant(BuildingType::OfficeTower,gx,gz);
+	}
+	bool validTowerModel() const
+	{
+		return towerModel==0 || (type==BuildingType::OfficeTower && towerModel<=kOfficeTowerShapes.size());
+	}
 	float frontage() const { return widthDm ? widthDm * .1f : buildingFootprintXZ(type); }
 	float depth() const { return depthDm ? depthDm * .1f : buildingFootprintXZ(type); }
 };

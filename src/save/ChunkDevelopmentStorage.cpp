@@ -4,14 +4,14 @@
 namespace
 {
 	constexpr uint32 kMagic = 0x56454443; // CDEV
-	constexpr uint16 kVersion = 3;
+	constexpr uint16 kVersion = 4;
 	constexpr int kCellCount = ZONE_CELLS * ZONE_CELLS;
 
 	/// @brief Check serialized building values before publishing or restoring a snapshot.
 	bool validBuilding(const Building& building)
 	{
 		return static_cast<uint8>(building.type) < static_cast<uint8>(BuildingType::Count)
-			&& std::isfinite(building.builtAt) && std::isfinite(building.angle)
+			&& building.validTowerModel() && std::isfinite(building.builtAt) && std::isfinite(building.angle)
 			&& std::isfinite(building.edgeT) && std::isfinite(building.offsetX)
 			&& std::isfinite(building.offsetZ) && building.edgeId >= -1;
 	}
@@ -59,7 +59,7 @@ bool ChunkDevelopmentStorage::write(const FilePath& path, const Chunk& chunk)
 			writer.write(static_cast<uint16>(index)); writer.write(static_cast<uint8>(building.type));
 			writer.write(building.builtAt); writer.write(building.angle); writer.write(building.edgeId);
 			writer.write(building.edgeT); writer.write(building.offsetX); writer.write(building.offsetZ);
-			writer.write(building.widthDm); writer.write(building.depthDm);
+			writer.write(building.widthDm); writer.write(building.depthDm); writer.write(building.towerModel);
 		}
 
 		writer.write(static_cast<uint32>(chunk.landPatches.size()));
@@ -79,7 +79,7 @@ bool ChunkDevelopmentStorage::read(const FilePath& path, Chunk& chunk)
 {
 	BinaryReader reader{path};
 	uint32 magic = 0, count = 0; uint16 version = 0; int32 x = 0, y = 0; uint8 urban = 0;
-	if (!reader || !reader.read(magic) || magic != kMagic || !reader.read(version) || (version != 2 && version != kVersion)
+	if (!reader || !reader.read(magic) || magic != kMagic || !reader.read(version) || (version < 2 || version > kVersion)
 		|| !reader.read(x) || !reader.read(y) || Point{x, y} != chunk.coord
 		|| !reader.read(urban) || urban > 1) { return false; }
 	Grid<ZoneType> zones{ZONE_CELLS, ZONE_CELLS, ZoneType::Unzoned};
@@ -96,7 +96,8 @@ bool ChunkDevelopmentStorage::read(const FilePath& path, Chunk& chunk)
 			|| type >= static_cast<uint8>(BuildingType::Count)
 			|| !reader.read(building.builtAt) || !reader.read(building.angle) || !reader.read(building.edgeId)
 			|| !reader.read(building.edgeT) || !reader.read(building.offsetX) || !reader.read(building.offsetZ)
-			|| (version >= 3 && (!reader.read(building.widthDm) || !reader.read(building.depthDm)))) { return false; }
+			|| (version >= 3 && (!reader.read(building.widthDm) || !reader.read(building.depthDm)))
+			|| (version >= 4 && !reader.read(building.towerModel))) { return false; }
 		building.type = static_cast<BuildingType>(type);
 		const Point cell{index % ZONE_CELLS, index / ZONE_CELLS};
 		if (!validBuilding(building) || buildings[cell].type != BuildingType::None) { return false; }

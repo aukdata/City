@@ -17,7 +17,7 @@ namespace
 	constexpr uint32 kMaxVertices = 4'000'000;
 	constexpr uint64 kMaxFileBytes = 1ULL << 30;
 	constexpr uint64 kZoneRecordBytes = 3;
-	constexpr uint64 kBuildingRecordBytes = 33;
+	constexpr uint64 kBuildingRecordBytes = 34;
 	constexpr uint64 kPatchHeaderBytes = 25;
 	constexpr uint64 kVertexBytes = 16;
 	constexpr uint32 kBitsPerByte = 8;
@@ -107,7 +107,8 @@ namespace
 		return first.type == second.type && first.edgeId == second.edgeId
 			&& sameBits(first.builtAt, second.builtAt) && sameBits(first.angle, second.angle)
 			&& sameBits(first.edgeT, second.edgeT) && sameBits(first.offsetX, second.offsetX)
-			&& sameBits(first.offsetZ, second.offsetZ) && first.widthDm == second.widthDm && first.depthDm == second.depthDm;
+			&& sameBits(first.offsetZ, second.offsetZ) && first.widthDm == second.widthDm && first.depthDm == second.depthDm
+			&& first.towerModel == second.towerModel;
 	}
 
 	bool validZone(ZoneType zone)
@@ -118,7 +119,7 @@ namespace
 	bool validBuilding(const Building& building)
 	{
 		return static_cast<uint8>(building.type) < static_cast<uint8>(BuildingType::Count)
-			&& building.edgeId >= -1 && std::isfinite(building.builtAt) && std::isfinite(building.angle)
+			&& building.validTowerModel() && building.edgeId >= -1 && std::isfinite(building.builtAt) && std::isfinite(building.angle)
 			&& std::isfinite(building.edgeT) && building.edgeT >= 0.0f && building.edgeT <= 1.0f
 			&& std::isfinite(building.offsetX) && std::isfinite(building.offsetZ);
 	}
@@ -184,7 +185,7 @@ namespace
 		uint32 magic = 0, chunkSize = 0, chunkCount = 0;
 		uint16 version = 0, worldChunks = 0, heightCells = 0, zoneCells = 0;
 		if (!readValues(reader, magic, version, worldChunks, chunkSize, heightCells, zoneCells, chunkCount)
-			|| magic != DevelopmentSnapshot::kMagic || (version != 1 && version != DevelopmentSnapshot::kVersion)
+			|| magic != DevelopmentSnapshot::kMagic || (version < 1 || version > DevelopmentSnapshot::kVersion)
 			|| worldChunks != WORLD_CHUNKS || chunkSize != CHUNK_SIZE || heightCells != HEIGHT_CELLS
 			|| zoneCells != ZONE_CELLS || chunkCount > kChunkCount)
 		{
@@ -213,7 +214,7 @@ namespace
 			const Point coord{ cx, cy };
 			totalPatches += patchCount;
 			if (seenChunks[coordIndex] || !world.getChunk(coord) || totalPatches > kMaxPatches
-				|| !containsBytes(reader, zoneCount * kZoneRecordBytes + buildingCount * (version == 1 ? 31 : kBuildingRecordBytes)
+				|| !containsBytes(reader, zoneCount * kZoneRecordBytes + buildingCount * (version == 1 ? 31 : version == 2 ? 33 : kBuildingRecordBytes)
 					+ patchCount * kPatchHeaderBytes))
 			{
 				return false;
@@ -249,7 +250,8 @@ namespace
 				uint8 type = 0;
 				if (!readValues(reader, entry.cell, type, building.builtAt, building.angle, building.edgeId,
 					building.edgeT, building.offsetX, building.offsetZ)
-					|| (version >= 2 && !readValues(reader, building.widthDm, building.depthDm)) || entry.cell >= kCellCount
+					|| (version >= 2 && !readValues(reader, building.widthDm, building.depthDm))
+					|| (version >= 3 && !reader.read(building.towerModel)) || entry.cell >= kCellCount
 					|| seenBuildings[entry.cell])
 				{
 					return false;
@@ -410,7 +412,7 @@ namespace
 				if (!sameBuilding(building, kDefaultBuilding)
 					&& !writeValues(writer, static_cast<uint16>(cell), static_cast<uint8>(building.type),
 						building.builtAt, building.angle, building.edgeId, building.edgeT, building.offsetX, building.offsetZ,
-						building.widthDm, building.depthDm))
+						building.widthDm, building.depthDm, building.towerModel))
 				{
 					return false;
 				}
