@@ -901,6 +901,9 @@ void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge,
 		{
 			ParkingSpace space;
 			space.key = lot + ++bay;
+			// 入口の車室は来客用。奥は敷地と車室で変え、向かい合う二列で同じ空き方にしない。
+			const uint32 use=buildingLayoutHash(static_cast<int>(lot>>32),static_cast<int>(space.key&0x7fffffff));
+			space.leaseable=openLot && i>0 && use%100<68;
 			space.lot = lot;
 			space.road = {space.key,edge.id,lane,entryArc,lanePoint(entryArc),BuildingType::Parking};
 			space.exit = {space.key,edge.id,lane,exitArc,lanePoint(exitArc),BuildingType::Parking};

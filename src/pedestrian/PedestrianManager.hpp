@@ -34,6 +34,8 @@ struct Pedestrian
 {
 	int id = -1, node = -1, carrier = -1;
 	int64 residence=-1; ///< 入居時の住宅。立ち寄り先を自宅の車庫として扱わない。
+	int64 household=-1; ///< 戸建ては住宅単位、集合住宅は入居世帯ごとに車を所有する。
+	int64 garageKey(int64 site) const { return site==residence ? household : site; }
 	int64 origin = -1, destination = -1, fromParking = -1, toParking = -1;
 	int fromStation = -1, toStation = -1;
 	PedestrianState state = PedestrianState::Inside;
@@ -118,6 +120,7 @@ private:
 	struct HomeCar
 	{
 		int id=-1,driver=-1;
+		int64 residence=-1; ///< 世帯が属する建物。複数の世帯が同じ玄関を使う。
 		int64 lease=-1; ///< 外出中も確保する月極車室。負なら自宅敷地内。
 		VehicleType type=VehicleType::PassengerCar;
 		GarageState state=GarageState::Parked;
@@ -126,8 +129,9 @@ private:
 	bool m_garagesDirty=true;
 	HashTable<int64,HomeCar> m_homeCars;
 	HashSet<int64> m_leasedSpaces;
+	HashSet<int64> m_movingLots; ///< 月極・時間貸しが共用する一台幅の車路。
 	[[nodiscard]] const ParkingSpace* homeSpace(int64 home) const;
-	[[nodiscard]] const ParkingSpace* nearbyLease(size_t site);
+	[[nodiscard]] const ParkingSpace* nearbyLease(size_t site,int resident);
 	void updateGarages(VehicleManager& vehicles);
 	Optional<int> departHome(Pedestrian& person,const BuildingAccessPoint& from,const BuildingAccessPoint& to,
 		VehicleType type,VehicleManager& vehicles,const SimGraph& graph,const RoadNetwork& roads);

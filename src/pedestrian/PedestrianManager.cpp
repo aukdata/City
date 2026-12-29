@@ -150,7 +150,7 @@ void PedestrianManager::rebuild(
 			const auto parking = m_walk.siteIndex(person.fromParking);
 			if (parking)
 			{
-				const auto* garage=homeSpace(person.fromParking);
+				const auto* garage=homeSpace(person.garageKey(person.fromParking));
 				person.node = garage ? garage->node : m_walk.sites()[*parking].node;
 				person.position = m_walk.nodes()[person.node].position;
 				continue;
@@ -183,6 +183,7 @@ void PedestrianManager::initialize(const World& world, const RoadNetwork& roads,
 	m_busSigns.clear();
 	m_homeCars.clear();
 	m_leasedSpaces.clear();
+	m_movingLots.clear();
 	m_stats = {};
 	m_now = 0;
 	m_planCursor = 0;
@@ -198,19 +199,30 @@ void PedestrianManager::populate()
 		return;
 	}
 	// 住民の最初の出発地は住宅から選ぶ。開発前の地図では他の出入口も使えるようにする。
-	Array<size_t> homes;
+	// 人口統計と同じ住宅収容人数で入居先を重み付けする。
+	Array<std::pair<uint32,size_t>> homes;
+	uint32 capacity=0;
 	for (size_t i=0;i<m_walk.sites().size();++i)
 	{
-		if (isResidentialBuildingType(m_walk.sites()[i].vehicle.type)) { homes << i; }
+		const int occupants=buildingCapacity(m_walk.sites()[i].vehicle.type);
+		if (occupants<=0) { continue; }
+		capacity+=occupants;
+		homes.emplace_back(capacity,i);
 	}
 	const int count = m_targetPopulation;
 	m_people.reserve(count);
 	for (int id = 0; id < count; ++id)
 	{
-		const auto& home = m_walk.sites()[homes.isEmpty() ? random()%m_walk.sites().size() : homes[random()%homes.size()]];
+		const auto ticket=random()%(capacity ? capacity : m_walk.sites().size());
+		const auto site=std::upper_bound(homes.begin(),homes.end(),ticket,
+			[](size_t value,const auto& entry){ return value<entry.first; });
+		const auto& home=m_walk.sites()[site==homes.end() ? ticket : site->second];
 		Pedestrian person;
 		person.id = id;
 		person.residence=person.origin=home.key;
+		const auto type=home.vehicle.type;
+		const bool apartment=type==BuildingType::HighApartment || type==BuildingType::MidApartment || type==BuildingType::LowApartment;
+		person.household=apartment ? (int64{1}<<56)+id : home.key;
 		person.node = home.node;
 		person.position = home.entrance;
 		person.speed =
@@ -507,7 +519,7 @@ void PedestrianManager::chooseTrip(Pedestrian& person)
 	PedestrianTripMode mode = PedestrianTripMode::Walk;
 	size_t destination = local[random() % local.size()];
 	const uint32 preference = random() % 100;
-	const auto car=m_homeCars.find(person.origin);
+	const auto car=m_homeCars.find(person.garageKey(person.origin));
 	const bool canDrive=m_carsEnabled && (car==m_homeCars.end() ||
 		(person.residence==person.origin && car->second.state==GarageState::Parked));
 	if (canDrive && preference<18 && chooseRailTrip(person,*source,true)) { return; }

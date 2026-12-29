@@ -164,7 +164,7 @@ bool PedestrianManager::plan(Pedestrian& person)
 		const auto parking = m_walk.siteIndex(person.fromParking);
 		if (parking)
 		{
-			const auto* garage=homeSpace(person.fromParking);
+			const auto* garage=homeSpace(person.garageKey(person.fromParking));
 			target = garage ? garage->node : m_walk.sites()[*parking].node;
 		}
 		else
