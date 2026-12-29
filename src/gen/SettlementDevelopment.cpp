@@ -2714,7 +2714,25 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 		{
 			const Vec2 mid = curve->positionAt(curve->totalLength*.5f).xz();
 			const int town = nearestSettlementIndex(m_districts,static_cast<float>(mid.x),static_cast<float>(mid.y));
-			if (town<0 || UrbanMorphology::downtownIntensity(m_districts[town].plan,planLocal(m_districts[town],mid))<.25) { continue; }
+			if (town<0 || UrbanMorphology::downtownIntensity(m_districts[town].plan,planLocal(m_districts[town],mid))<.25)
+			{
+				// 地方の商店街や駅のない集落でも、店舗が面する街路の小さな間口を拾う。
+				bool commercial=false;
+				for (double d=0.;d<length && !commercial;d+=14.)
+				{
+					const float arc=static_cast<float>(Min(d+7.,length));
+					const Vec2 at=curve->positionAt(arc).xz(),across=tangentToRight(curve->tangentAt(arc)).xz();
+					for (const double sign : {-1.,1.})
+					{
+						const Vec2 p=at+across*(sign*(edge.totalWidth()*.5+3.));
+						Point coord; int col,row;
+						worldToZoneCell(static_cast<float>(p.x),static_cast<float>(p.y),coord,col,row);
+						const auto* block=m_world.getChunk(coord);
+						if (block && block->zoneMap[{col,row}]==ZoneType::Commercial) { commercial=true; break; }
+					}
+				}
+				if (!commercial) { continue; }
+			}
 		}
 		const double start = edge.cutoffA + .6, end = length - edge.cutoffB - .6;
 		constexpr double pitch = ParkingLayout::kBayWidth, depth = ParkingLayout::kBayDepth;
@@ -2948,7 +2966,7 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 			const auto& b=chunk->buildingGrid[cell];
 			if (b.type!=BuildingType::NarrowShop && b.type!=BuildingType::Shop && b.type!=BuildingType::Office) { continue; }
 			const auto* edge=m_network.getEdge(b.edgeId);
-			if (!edge || access.metres(*edge,b.edgeT*edge->length)>500.) { continue; }
+			if (!edge || (chunk->zoneMap[cell]!=ZoneType::Commercial && access.metres(*edge,b.edgeT*edge->length)>500.)) { continue; }
 			const Vec2 inward{-Sin(b.angle),Cos(b.angle)};
 			const Vec2 rearWall=cellCenterXZ(coord,cell.x,cell.y)+Vec2{b.offsetX,b.offsetZ}+inward*(b.depth()*.5);
 			for (const double gap : {8.,13.,18.,4.5})
