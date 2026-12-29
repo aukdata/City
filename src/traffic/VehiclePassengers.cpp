@@ -4,7 +4,7 @@
 #include "../gen/GenerationSettings.hpp"
 
 Optional<int> VehicleManager::boardPassenger(int passengerId, const BuildingAccessPoint& from,
-	const BuildingAccessPoint& to, const SimGraph& graph, const RoadNetwork& roads)
+	const BuildingAccessPoint& to, const SimGraph& graph, const RoadNetwork& roads, int parkedId, VehicleType type)
 {
 	if (vehicleCount() >= GenerationSettings::get().traffic_maximumVehicles)
 	{
@@ -23,12 +23,14 @@ Optional<int> VehicleManager::boardPassenger(int passengerId, const BuildingAcce
 	{
 		return none;
 	}
-	if (!m_laneTraffic.hasSpace(from.edgeId, from.lane, from.arc, VehicleType::PassengerCar))
+	if (!m_laneTraffic.hasSpace(from.edgeId, from.lane, from.arc, type) || (parkedId>=0 && m_vehicleIndices.contains(parkedId)))
 	{
 		return none;
 	}
 	Vehicle car;
-	car.id = m_nextId++;
+	// 出庫時は入庫前と同じIDと車種を復元し、車体色と車種を保つ。
+	car.id = parkedId>=0 ? parkedId : m_nextId++;
+	car.type = type;
 	car.passengerId = passengerId;
 	car.currentEdge = from.edgeId;
 	car.currentLane = from.lane;

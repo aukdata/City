@@ -60,6 +60,7 @@ void VehicleManager::init(const SimGraph& simGraph, const RoadNetwork& network, 
 {
 	m_world = world;
 	m_passengerArrivals.clear();
+	m_busyParking.clear();
 	m_pedestrianCrossings.clear();
 	m_waitingPassengerCount=0;
 	m_spawnCredit = GenerationSettings::get().traffic_burst;
@@ -652,7 +653,10 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 		const float remaining = (v.goalArc - v.arcPos) * (fwdLane ? 1.0f : -1.0f);
 		if (remaining >= -.5f && remaining <= advance + .5f)
 		{
-			v.arcPos = v.goalArc; v.speed = 0; v.tripCompleted = true; return;
+			v.arcPos = v.goalArc;
+			v.speed = 0;
+			v.tripCompleted = !(v.passengerId>=0 && m_busyParking.contains(v.destinationBuilding));
+			return;
 		}
 	}
 	if (fwdLane)

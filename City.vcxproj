@@ -476,6 +476,7 @@
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="src\time\GameClock.hpp" />
     <ClInclude Include="src\world\Chunk.hpp" />
+    <ClInclude Include="src\world\ParkingLayout.hpp" />
     <ClInclude Include="src\world\World.hpp" />
     <ClInclude Include="src\world\TerrainErosion.hpp" />
     <ClInclude Include="src\world\ZoneGrid.hpp" />

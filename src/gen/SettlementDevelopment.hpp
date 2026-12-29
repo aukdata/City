@@ -5,6 +5,8 @@
 #include "StreetBlocks.hpp"
 #include "ParcelRoadIndex.hpp"
 
+class StationAccess;
+
 /// @brief 集落の土地利用・建物・敷地を生成する。画面や描画資産を所有しない。
 class SettlementDevelopment
 {
@@ -34,7 +36,7 @@ public:
 private:
 	/// @brief 道路から直接進入できる商業地に平面駐車場を配置し、駐車場数を返す。
 	/// @param occupied 交通施設・建物・通路の空間索引。配置した駐車場も登録する。
-	int placeOpenParking(ParcelRoadIndex& occupied);
+	int placeOpenParking(ParcelRoadIndex& occupied, const StationAccess& access);
 	Array<AgriculturalLayout::Frame> agriculturalFrames() const;
 	World& m_world;
 	RoadNetwork& m_network;

@@ -6,6 +6,7 @@
 #include "TerrainSurfaceGeometry.hpp"
 #include "LandscapeMaterials.hpp"
 #include "ParcelAccessGeometry.hpp"
+#include "../world/ParkingLayout.hpp"
 #include "TreeGeometry.hpp"
 #include "BuildingLod.hpp"
 #include "VegetationProfile.hpp"
@@ -420,21 +421,16 @@ namespace
 	/// @brief 道路に面する短辺から奥へ車室を並べる。車路の入口だけ外周柵を切る。
 	template<class HeightSource>
 	void appendParkingStalls(LandscapeGeometry& groups, const HeightSource& world, const LandPatch& patch,
-		const Array<LandRoadMask>& roadMasks)
+		const Array<LandRoadMask>& roadMasks, const ParkingLayout& layout)
 	{
-		if (patch.polygon.size() != 4) { return; }
-		const double length = patch.polygon[0].distanceFrom(patch.polygon[1]);
-		const int stalls = static_cast<int>(Round(length / 2.6));
-		if (stalls <= 0) { return; }
-		const Vec2 along = (patch.polygon[1] - patch.polygon[0]).normalized(), across{ -along.y, along.x };
-		const Vec2 mouth = (patch.polygon[0] + patch.polygon[3]) * .5;
-		const double pitch = length / stalls;
-		const double width = patch.polygon[0].distanceFrom(patch.polygon[3]);
-		const bool single = width < 14.;
+		const Vec2 along = layout.along, across = layout.across, mouth = layout.mouth;
+		const double length = layout.length, width = layout.width;
+		const bool single = layout.single;
+		const int stalls = layout.count;
 		const double fenceOffset = width * .5 - .15;
 		const float angle = static_cast<float>(std::atan2(along.y, along.x));
 		// 新設道路が車路を分断した駐車場には車を残さない。
-		Array<Vec2> inside = patch.polygon;
+		Array<Vec2> inside = layout.outline();
 		inside[0] += along * .8; inside[3] += along * .8;
 		const Polygon shape{ inside };
 		if (roadMasks.any([&](const auto& road) { return shape.intersects(road.shape); })) { return; }
@@ -455,6 +451,14 @@ namespace
 				for (const float h : { .34f, .9f }) { place(123, middle, h, lateral ? .06f : span, .065f, lateral ? span : .06f); }
 			}
 		};
+		if (layout.approach > 0)
+		{
+			for (const double side : {-1.,1.})
+			{
+				const Vec2 curb = layout.gate() + across * (side*1.6);
+				fence(curb+along*.3,curb+along*layout.approach,false);
+			}
+		}
 		const Vec2 back = mouth + along * (length - .12);
 		fence(back - across * fenceOffset, back + across * fenceOffset, true);
 		for (const double side : { -1., 1. })
@@ -462,31 +466,31 @@ namespace
 			const Vec2 outer = across * (side * fenceOffset);
 			const Vec2 front = mouth + along * .35;
 			fence(front + outer, back + outer, false);
+			if (layout.direct()) { continue; }
 			if (single && side < 0) { continue; }
-			fence(front + outer, front + across * (side * (single ? .45 : 3.45)), true);
+			fence(front + outer, front + across * (side * (layout.rowOffset - 2.55)), true);
 			for (int i = 0; i <= stalls; ++i)
 			{
-				const Vec2 line = mouth + along * (pitch * i) + across * (side * (single ? 3. : 6.));
+				const Vec2 line = layout.line(i, side);
 				place(102, line, .055f, .11f, .012f, 5.f);
 				if (i == stalls) { break; }
-				const Vec2 spot = line + along * (pitch * .5);
+				const Vec2 spot = layout.stall(i, side);
 				place(123, spot + across * (side * 1.75), .125f, 1.5f, .16f, .16f);
-				const uint32 paint = buildingLayoutHash(static_cast<int>(spot.x * 4), static_cast<int>(spot.y * 4)) ^ patch.materialVariant;
-				if ((paint >> 29) >= 5u) { continue; }
-				constexpr int kBody[] = { 107, 107, 108, 117, 146, 146, 148, 112 };
-				const int body = kBody[(paint >> 8) & 7u];
-				const bool compact = (paint & 3u) == 0, van = (paint & 3u) == 1;
-				const float widthM = compact ? 1.48f : 1.74f, lengthM = compact ? 3.4f : van ? 4.6f : 4.32f;
-				const float cabin = van || compact ? .72f : .52f;
-				const Vec2 position = spot + along * (((paint >> 12) % 21u) * .01 - .1) + across * (side * (4.4 - lengthM) * .45);
-				const Vec2 roof = position + across * ((paint & 4u) ? .17 : -.17);
-				place(146, position, .22f, widthM - .06f, .27f, lengthM - .45f);
-				place(body, position, .62f, widthM, .74f, lengthM);
-				place(116, roof, .98f + cabin * .5f, widthM - .15f, cabin, lengthM * (van ? .82f : .65f));
-				place(body, roof, .98f + cabin, widthM - .18f, .08f, lengthM * (van ? .8f : .56f));
 			}
 		}
-		const Vec2 sign = mouth + along * .4 + across * (single ? .65 : 3.65);
+		if (layout.direct())
+		{
+			for (int i = 0; i < stalls; ++i)
+			{
+				const Vec2 front = layout.bayMouth(i);
+				const Vec2 line = front + along * (length * .5) - across * (layout.pitch * .5);
+				place(102, line, .055f, 5.f, .012f, .09f);
+				if (i+1 == stalls) { place(102, line + across * layout.pitch, .055f, 5.f, .012f, .09f); }
+				place(123, front + along * (length - .85), .125f, .16f, .16f, 1.5f);
+			}
+			return;
+		}
+		const Vec2 sign = layout.approach>0 ? layout.gate()+along*.4+across*1.55 : mouth + along * .4 + across * (layout.rowOffset - 2.35);
 		BuildingSignage::parking(groups[BuildingSignage::kMaterial], patch.materialVariant,
 			Float3{ static_cast<float>(sign.x), world.sampleHeight(static_cast<float>(sign.x), static_cast<float>(sign.y)), static_cast<float>(sign.y) }, angle);
 	}
@@ -536,7 +540,7 @@ namespace
 				}
 			}
 			appendLandPatchSurface(groups[materialKey], world, patch, roadMasks, yard);
-			if (patch.type == LandPatchType::OpenParking) { appendParkingStalls(groups, world, patch, roadMasks); }
+			if (const auto layout = ParkingLayout::from(chunk, patch)) { appendParkingStalls(groups, world, patch, roadMasks, *layout); }
 		}
 		const RectF bounds = boundsOfPolygon(patch.polygon);
 		const float cx = static_cast<float>(bounds.x + bounds.w * 0.5);
@@ -1144,6 +1148,7 @@ namespace
 		const int row = static_cast<int>((patch.sourceParcelKey >> 8) & 255);
 		if (col >= ZONE_CELLS || row >= ZONE_CELLS) { return; }
 		const Building& building = chunk.buildingGrid[{ col, row }];
+		if (building.type == BuildingType::Parking) { return; }
 		const Vec2 center{ chunk.coord.x * CHUNK_SIZE + (col + 0.5) * 16 + building.offsetX,
 			chunk.coord.y * CHUNK_SIZE + (row + 0.5) * 16 + building.offsetZ };
 		const Vec2 inward{ -Sin(building.angle), Cos(building.angle) };
@@ -1375,7 +1380,7 @@ namespace
 		// 高層ビルの模型には前庭も含まれる。その奥に残る敷地だけを使う。
 		const bool tower = building.type == BuildingType::OfficeTower;
 		if (tower || building.type == BuildingType::Shop || building.type == BuildingType::Office
-			|| building.type == BuildingType::Factory || building.type == BuildingType::Parking)
+			|| building.type == BuildingType::Factory)
 		{
 			const auto site = tower ? kOfficeTowerShapes[buildingModelVariant(building.type,
 				chunk.coord.x*ZONE_CELLS+col,chunk.coord.y*ZONE_CELLS+row)] : OfficeTowerShape{0,0,half,half};
@@ -1390,7 +1395,7 @@ namespace
 				}
 				return fits(entry + inward * (back + 2.5), 1.75);
 			};
-			const bool through = building.type == BuildingType::Parking || access(1.) || access(-1.);
+			const bool through = access(1.) || access(-1.);
 			const uint32 seed = cellVisualHash(chunk.coord, col, row, patch.materialVariant);
 			if (groups.surfaces)
 			{
@@ -1413,10 +1418,6 @@ namespace
 							if (!fits(spot,1.3) || !fits(spot-inward*3.,1.3) || !fits(spot+inward*3.,1.3)) { continue; }
 							place(102,spot-along*(side*1.2),.06f,.10f,.014f,6.0f);
 							for (const double end : {-3.,3.}) { place(102,spot+inward*end,.06f,2.4f,.014f,.10f); }
-							const uint32 paint=seed >> (i*3+(side>0 ? 12 : 0));
-							if ((paint&7u)>4u) { continue; }
-							place((paint&16u) ? 107 : 108,spot,.62f,1.72f,.75f,4.35f);
-							place(109,spot,1.2f,1.50f,.48f,2.3f);
 						}
 					}
 				}
@@ -1427,9 +1428,6 @@ namespace
 					if (!fits(spot, 2.9) || !fits(spot - inward * 4.5, 2.1)) { continue; }
 					for (const double side : {-1.,1.}) { place(102, spot + along * (side * 1.23), .055f, .09f, .012f, 4.8f); }
 					place(123, spot + inward * 1.68, .13f, 1.5f, .17f, .16f);
-					if (((seed >> (i*3)) & 7u) > (tower ? 4u : 2u)) { continue; }
-					place(((seed >> (16+i)) & 1u) ? 107 : 108, spot, .62f, 1.7f, .75f, 4.3f);
-					place(109, spot, 1.20f, 1.5f, .48f, 2.3f);
 				}
 			}
 			// 道路と反対側の敷地境界に植え込みを残す。駐車列のある店はその奥に限定する。
@@ -1591,7 +1589,7 @@ namespace
 	                           int col, int row, const Building& building, float cx, float cz,
 	                           float cellSize,const Array<LandRoadMask>& roadMasks)
 	{
-		// 駐車枠・精算機・駐車車両は専用OBJに含まれる。
+		// 駐車枠と外周柵は敷地側で描き、駐車車両は車両描画に任せる。
 		if (building.type == BuildingType::Parking)
 		{
 			return;
@@ -1602,11 +1600,10 @@ namespace
 		const float lotSize = cellSize * (0.74f + static_cast<float>((hash >> 3) % 3u) * 0.010f);
 		const bool commercialLike = (building.type == BuildingType::Shop || building.type == BuildingType::Office
 			|| building.type == BuildingType::Factory || building.type == BuildingType::PublicFacility);
-		const int surfaceKey = (building.type == BuildingType::Parking) ? 119 : (commercialLike ? 120 : (((hash >> 9) % 100u < 8u) ? 121 : 120));
-		const float surfaceSize = (building.type == BuildingType::Parking) ? lotSize : (commercialLike ? lotSize * 0.36f : lotSize * 0.22f);
-		if (building.type == BuildingType::Parking || commercialLike)
+		if (commercialLike)
 		{
-			appendRotatedBox(groups[surfaceKey], cx, baseY + 0.020f, cz, surfaceSize, 0.035f, surfaceSize * (commercialLike ? 0.42f : 0.30f), angle);
+			const float size = lotSize * .36f;
+			appendRotatedBox(groups[120], cx, baseY + .020f, cz, size, .035f, size * .42f, angle);
 		}
 
 		const float cosA = Math::Cos(angle);
@@ -1615,19 +1612,6 @@ namespace
 		{
 			return Vec2{ cx + lx * cosA - lz * sinA, cz + lx * sinA + lz * cosA };
 		};
-
-		if (building.type == BuildingType::Parking)
-		{
-			appendRotatedBox(groups[109], cx, baseY + 0.09f, cz, lotSize * 0.92f, 0.08f, lotSize * 0.74f, angle);
-			for (int i = -1; i <= 1; ++i)
-			{
-				const Vec2 p = worldOffset(static_cast<float>(i) * lotSize * 0.22f,
-					((hash >> (10 + i + 1)) & 1u) ? lotSize * 0.08f : -lotSize * 0.13f);
-				appendRotatedBox(groups[(i == 0) ? 108 : 107], static_cast<float>(p.x), baseY + 0.30f,
-					static_cast<float>(p.y), 1.65f, 0.42f, 3.35f, angle);
-			}
-			return;
-		}
 
 		if (building.type == BuildingType::ParkBuilding)
 		{
@@ -2206,6 +2190,8 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 				if (accessIndex) { (void)appendResidentialAccess(groups,world,input.accessRoads,chunk,col,row,b,{cx,cz},entries,*accessIndex,result.accessRecords); }
 			}
 
+			// 駐車車両を焼き込んだ固定模型は重ねない。
+			if (b.type == BuildingType::Parking) { continue; }
 			// 住宅系は OBJ で描画する（地表位置に Y 軸回転のみ適用）
 			if (isObjBuildingType(b.type))
 			{

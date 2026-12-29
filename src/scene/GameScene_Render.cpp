@@ -744,7 +744,7 @@ void GameScene::renderSelectionOutline()
 void GameScene::prepareVehicleRenderData()
 {
 	m_renderVehicles.clear();
-	m_pedestrianManager.appendStationCars(m_renderVehicles);
+	m_pedestrianManager.appendParkingCars(m_renderVehicles);
 	m_vehicleCurves.trim(m_network.edges().size());
 	for (const auto& vehicle : m_vehicleManager.vehicles())
 	{

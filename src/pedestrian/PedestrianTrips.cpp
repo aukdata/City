@@ -50,7 +50,12 @@ bool PedestrianManager::beginTrip(int id, int64 destination, PedestrianTripMode 
 			person.toStation = m_walk.stations()[b].stationId;
 		}
 	}
-	if (m_carsEnabled && mode == PedestrianTripMode::Car)
+	if (m_carsEnabled && mode == PedestrianTripMode::Car && !m_nearLots[*to].isEmpty())
+	{
+		person.mode = PedestrianTripMode::DriveAndWalk;
+		person.fromParking = person.origin;
+	}
+	else if (m_carsEnabled && mode == PedestrianTripMode::Car)
 	{
 		const int a = m_nearParking[*from], b = m_nearParking[*to];
 		if (a < 0 || b < 0 || a == b)
@@ -91,7 +96,8 @@ bool PedestrianManager::plan(Pedestrian& person)
 			person.finalWalk = true;
 		}
 	}
-	if (!person.finalWalk && (person.mode == PedestrianTripMode::Car || person.mode==PedestrianTripMode::ParkAndRide))
+	if (!person.finalWalk && (person.mode == PedestrianTripMode::Car || person.mode==PedestrianTripMode::ParkAndRide
+		|| person.mode==PedestrianTripMode::DriveAndWalk))
 	{
 		const auto parking = m_walk.siteIndex(person.fromParking);
 		if (parking)
@@ -144,8 +150,10 @@ void PedestrianManager::finish(Pedestrian& person)
 	person.carrier = -1;
 	person.route = {};
 	person.state = PedestrianState::Inside;
-	person.readyAt =
-		m_now + GenerationSettings::get().pedestrians_destinationRestSeconds * (.5 + (random() % 100) * .01);
+	// 買い物中は車を置いたまま滞在し、帰りに同じ車を取りに戻る。
+	const bool shopping = person.mode == PedestrianTripMode::DriveAndWalk && person.space >= 0;
+	person.readyAt = m_now + (shopping ? 240. + random() % 660
+		: GenerationSettings::get().pedestrians_destinationRestSeconds * (.5 + (random() % 100) * .01));
 }
 void PedestrianManager::arriveOnFoot(Pedestrian& person)
 {
@@ -156,6 +164,8 @@ void PedestrianManager::arriveOnFoot(Pedestrian& person)
 	person.sampledAt = m_now;
 	if (person.returning && person.finalWalk && person.space>=0)
 	{
+		const auto& space=m_walk.spaces().at(person.space);
+		if (space.lot>=0) { person.parkingDistance=space.exitLength; }
 		person.state=PedestrianState::LeavingParking;
 		person.carrier=person.parkedVehicle;
 		return;

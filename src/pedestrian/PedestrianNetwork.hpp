@@ -16,11 +16,16 @@ struct PedestrianStation
 	int stationId = -1, node = -1;
 	Vec3 platform;
 };
-/// @brief 駅の駐車1台分。車線からの進入経路と、降車後の歩道への接続を共有する。
-struct StationSpace
+/// @brief 駅と街なかの駐車1台分。車線からの進入経路と、降車後の歩道への接続を共有する。
+struct ParkingSpace
 {
 	int64 key=-1;
 	int station=-1, node=-1;
+	int64 lot=-1; ///< 街なかの駐車場の識別子。高架下は駅IDで管理する。
+	BuildingAccessPoint exit{};
+	Array<Vec3> exitPath; ///< 出庫先の車線から車室まで。出庫時は逆順にたどる。
+	double exitLength=0;
+	bool direct=false; ///< 間口の小さな車室では進入した経路を後退して道路へ戻る。
 	BuildingAccessPoint road{};
 	Array<Vec3> path;
 	double length=0;
@@ -57,7 +62,7 @@ public:
 	[[nodiscard]] const Array<Link>& links() const { return m_links; }
 	[[nodiscard]] const Array<PedestrianSite>& sites() const { return m_sites; }
 	[[nodiscard]] const Array<PedestrianStation>& stations() const { return m_stations; }
-	[[nodiscard]] const HashTable<int64,StationSpace>& spaces() const { return m_spaces; }
+	[[nodiscard]] const HashTable<int64,ParkingSpace>& spaces() const { return m_spaces; }
 	[[nodiscard]] uint64 revision() const { return m_revision; }
 	[[nodiscard]] int lastExpansions() const { return m_lastExpansions; }
 
@@ -73,7 +78,7 @@ private:
 	Array<Shape> m_shapes;
 	Array<PedestrianSite> m_sites;
 	Array<PedestrianStation> m_stations;
-	HashTable<int64,StationSpace> m_spaces;
+	HashTable<int64,ParkingSpace> m_spaces;
 	HashTable<int64, size_t> m_siteIndices;
 	HashTable<int, size_t> m_stationIndices;
 	HashTable<Point, Array<int>> m_spatial;
@@ -89,5 +94,7 @@ private:
 	int addNode(Vec3 point);
 	void addLink(Link link);
 	Vec3 onShape(int shape, int side, float arc) const;
+	void connectParking(const World& world, const RoadEdge& edge, const CubicBezier& curve,
+		const struct ParkingLayout& layout, int64 lot, float arc, int sidewalk);
 	void components();
 };

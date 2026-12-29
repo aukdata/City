@@ -9,7 +9,8 @@ enum class PedestrianTripMode : uint8
 	Walk,
 	Train,
 	Car,
-	ParkAndRide
+	ParkAndRide,
+	DriveAndWalk ///< 街なかの車室に駐車して目的の建物まで歩き、同じ車で戻る。
 };
 enum class PedestrianState : uint8
 {
@@ -36,8 +37,9 @@ struct Pedestrian
 	Vec3 position;
 	double sampledAt = 0, readyAt = 0, waitingSince = 0;
 	bool finalWalk = false;
-	int64 space=-1, home=-1; ///< 駅の予約車室と帰宅先。復路の降車まで同じ住民が使う。
+	int64 space=-1, home=-1; ///< 予約車室と帰宅先。復路の降車まで同じ住民が使う。
 	int parkedVehicle=-1;
+	VehicleType parkedType=VehicleType::PassengerCar;
 	double parkingDistance=0;
 	bool returning=false;
 };
@@ -52,13 +54,14 @@ public:
 		int planned = 0, nearUpdates = 0, farUpdates = 0, expansions = 0;
 		int completed = 0, boardedTrains = 0, boardedCars = 0, failedRoutes = 0;
 		int parked=0, parkingArrivals=0, transfersToRail=0, retrieved=0;
+		int lotArrivals=0, lotDepartures=0, lotParked=0;
 		double updateMs = 0;
 	};
 	void initialize(const World& world, const RoadNetwork& roads, const BuildingAccessIndex& access,
 		const TrainNetwork& trains, int population = -1);
 	void invalidate() { m_dirty = true; }
 	/// @brief 車道を離れた構内走行中・駐車中の車を道路上の車両と一緒に描画する。
-	void appendStationCars(Array<Vehicle>& visible) const;
+	void appendParkingCars(Array<Vehicle>& visible) const;
 	void update(double dt, Vec3 camera, const World& world, const RoadNetwork& roads, const SimGraph& graph,
 		VehicleManager& vehicles, TrainNetwork& network, TrainManager& trains);
 	/// @brief 明示的な目的地変更。通常生成とテストは同じ乗換計画を使う。
@@ -77,6 +80,12 @@ private:
 	PedestrianNetwork m_walk;
 	HashTable<int64,int> m_spaceOwners;
 	HashTable<int,Array<int64>> m_stationSpaces;
+	HashTable<int64,Array<int64>> m_lotSpaces;
+	Array<Array<int64>> m_nearLots;
+	HashTable<int,Array<size_t>> m_shoppingSites;
+	void indexStreetParking();
+	bool chooseShoppingTrip(Pedestrian& person, int component);
+	bool driveToLot(Pedestrian& person, VehicleManager& vehicles, const SimGraph& graph, const RoadNetwork& roads);
 	HashTable<int,Array<int>> m_railDestinations;
 	Array<int> m_driveStation;
 	void indexStationParking();

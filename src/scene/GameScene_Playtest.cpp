@@ -99,6 +99,9 @@ void GameScene::recordPlaytestFrame()
 		}
 		const auto& residents=m_pedestrianManager.stats();
 		state[U"pedestrians"][U"stationParked"]=residents.parked;
+		state[U"pedestrians"][U"lotParked"]=residents.lotParked;
+		state[U"pedestrians"][U"lotArrivals"]=residents.lotArrivals;
+		state[U"pedestrians"][U"lotDepartures"]=residents.lotDepartures;
 		state[U"pedestrians"][U"parkingArrivals"]=residents.parkingArrivals;
 		state[U"pedestrians"][U"parkedThenBoarded"]=residents.transfersToRail;
 		state[U"pedestrians"][U"retrieved"]=residents.retrieved;

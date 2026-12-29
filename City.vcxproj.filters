@@ -1190,6 +1190,9 @@
     <ClInclude Include="src\world\Chunk.hpp">
       <Filter>Source Files\world</Filter>
     </ClInclude>
+    <ClInclude Include="src\world\ParkingLayout.hpp">
+      <Filter>Source Files\world</Filter>
+    </ClInclude>
     <ClInclude Include="src\world\World.hpp">
       <Filter>Source Files\world</Filter>
     </ClInclude>

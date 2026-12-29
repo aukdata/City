@@ -67,8 +67,12 @@ public:
 	struct PassengerArrival { int passengerId; int64 parkingKey; Vec3 position; bool arrived; };
 	/// @brief 駐車場の出入口から、指定した駐車場へ向かう実車を生成する。満車線では乗車を待つ。
 	Optional<int> boardPassenger(int passengerId, const BuildingAccessPoint& from, const BuildingAccessPoint& to,
-		const SimGraph& graph, const RoadNetwork& roads);
+		const SimGraph& graph, const RoadNetwork& roads, int parkedId=-1, VehicleType type=VehicleType::PassengerCar);
 	Array<PassengerArrival> drainPassengerArrivals();
+
+	/// @brief 共用車路で入出庫中の車がいるときは、後続車を車道側で待たせる。
+	void clearBusyParking() { m_busyParking.clear(); }
+	void blockParking(int64 space) { m_busyParking.insert(space); }
 	/// @brief 見ている街の通常交通を維持する。建物の前で発着する。
 	void setTrafficFocus(Vec3 point)
 	{
@@ -121,6 +125,7 @@ public:
 private:
 	Array<Vehicle> m_vehicles;
 	Array<PassengerArrival> m_passengerArrivals;
+	HashSet<int64> m_busyParking;
 	HashSet<int> m_pedestrianCrossings;
 	int m_waitingPassengerCount=0;
 	Optional<Vehicle> m_drivenVehicle;

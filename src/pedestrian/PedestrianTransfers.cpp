@@ -65,6 +65,21 @@ void PedestrianManager::transfers(
 		{
 			continue;
 		}
+		if (person.mode==PedestrianTripMode::DriveAndWalk)
+		{
+			if (person.space>=0 && arrival.arrived && arrival.parkingKey==person.space)
+			{
+				person.state=PedestrianState::Parking;
+				person.parkingDistance=0;
+				continue;
+			}
+			// 復路の道路到着、または経路の消失。駅の車両在庫には加算しない。
+			if (person.space>=0) { releaseSpace(person); }
+			const auto home=m_walk.siteIndex(person.fromParking);
+			if (home) { startFinalWalk(person,m_walk.sites()[*home].node); }
+			else { person.state=PedestrianState::Inside; person.readyAt=m_now+5; }
+			continue;
+		}
 		if (person.mode==PedestrianTripMode::ParkAndRide)
 		{
 			if (arrival.arrived && person.space>=0 && arrival.parkingKey==person.space)
@@ -179,6 +194,15 @@ void PedestrianManager::transfers(
 			continue;
 		}
 		person.readyAt = m_now + 1 + (person.id % 7) * .1;
+		if (person.mode==PedestrianTripMode::DriveAndWalk)
+		{
+			if (m_now-person.waitingSince>GenerationSettings::get().pedestrians_maximumParkingWait)
+			{
+				startFinalWalk(person,person.node);
+			}
+			else { driveToLot(person,vehicles,graph,roads); }
+			continue;
+		}
 		if (person.mode==PedestrianTripMode::ParkAndRide)
 		{
 			const auto origin=m_walk.siteIndex(person.fromParking);
@@ -206,6 +230,7 @@ void PedestrianManager::transfers(
 				m_spaceOwners[key]=person.id;
 				person.space=key;
 				person.home=person.origin;
+				person.parkedType=VehicleType::PassengerCar;
 				person.carrier=person.parkedVehicle=*car;
 				person.state=PedestrianState::RidingCar;
 				++m_stats.boardedCars;
@@ -244,11 +269,60 @@ void PedestrianManager::transfers(
 	}
 }
 
+/// @brief 出発前に車室を1つ確保する。満車の場合は徒歩圏の次の駐車場を試す。
+bool PedestrianManager::driveToLot(Pedestrian& person, VehicleManager& vehicles, const SimGraph& graph, const RoadNetwork& roads)
+{
+	const auto origin=m_walk.siteIndex(person.origin), destination=m_walk.siteIndex(person.destination);
+	if (!origin || !destination) { return false; }
+	const auto& from=m_walk.sites()[*origin].vehicle;
+	// 同じ徒歩圏なら空きが多い駐車場に分散させる。走行中の予約も満車判定に含める。
+	Array<std::pair<double,int64>> candidates;
+	for (const auto lot : m_nearLots[*destination])
+	{
+		const auto& keys=m_lotSpaces.at(lot);
+		int available=0;
+		for (const int64 key : keys) { if (!m_spaceOwners.contains(key)) { ++available; } }
+		if (!available) { continue; }
+		const auto& gate=m_walk.spaces().at(keys.front()).path.front();
+		const double walk=gate.distanceFrom(m_walk.sites()[*destination].entrance);
+		candidates.emplace_back((walk+40.)/std::sqrt(available),lot);
+	}
+	candidates.sort();
+	for (const auto& [score,lot] : candidates)
+	{
+		const auto& keys=m_lotSpaces.at(lot);
+		const size_t first=random()%keys.size();
+		for (size_t i=0; i<keys.size(); ++i)
+		{
+			const int64 key=keys[(first+i)%keys.size()];
+			if (m_spaceOwners.contains(key)) { continue; }
+			const auto& space=m_walk.spaces().at(key);
+			const auto type=person.id%4==0 ? VehicleType::KeiCar : VehicleType::PassengerCar;
+			const auto car=vehicles.boardPassenger(person.id,from,space.road,graph,roads,-1,type);
+			if (!car) { break; }
+			m_spaceOwners[key]=person.id;
+			person.home=person.origin;
+			person.space=key;
+			person.parkedType=type;
+			person.carrier=person.parkedVehicle=*car;
+			person.state=PedestrianState::RidingCar;
+			++m_stats.boardedCars;
+			if (m_stats.boardedCars<=25)
+			{
+				DBG_LOG(U"[StreetParking] drive person={} car={} edge={} gate={} space={} time={:.1f}"_fmt(
+					person.id,*car,from.edgeId,space.road.edgeId,key,m_now));
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
 /// @brief 構内での走行は道路の経路探索から分離する。車室と運転者の対応は乗車中も保持する。
 void PedestrianManager::releaseSpace(Pedestrian& person)
 {
 	// 出庫成功時は帰路の到着イベントで予約を消費。それ以外は取り消して元の駐車場へ戻す。
-	if (person.space>=0 && person.fromParking!=person.space)
+	if (person.space>=0 && person.fromParking!=person.space && person.mode!=PedestrianTripMode::DriveAndWalk)
 	{
 		auto& source=m_parking[person.fromParking];
 		source.reserved=Max(0,source.reserved-1);
@@ -265,6 +339,20 @@ void PedestrianManager::releaseSpace(Pedestrian& person)
 void PedestrianManager::updateParking(VehicleManager& vehicles,const SimGraph& graph,const RoadNetwork& roads)
 {
 	m_stats.parked=0;
+	m_stats.lotParked=0;
+	// 場内のすれ違いができない車路では、進行中の車が出入りし終わるまで次の出庫を待つ。
+	vehicles.clearBusyParking();
+	HashSet<int64> moving;
+	for (const auto& [key,owner] : m_spaceOwners)
+	{
+		const auto& person=m_people[owner];
+		if (person.state!=PedestrianState::Parking && person.state!=PedestrianState::LeavingParking) { continue; }
+		const auto& space=m_walk.spaces().at(key);
+		if (space.lot>=0 && !space.direct && (person.state==PedestrianState::Parking || person.parkingDistance<space.exitLength))
+		{
+			moving.insert(space.lot);
+		}
+	}
 	for (auto& person : m_people)
 	{
 		if (person.space<0 || person.state==PedestrianState::RidingCar) { continue; }
@@ -273,6 +361,16 @@ void PedestrianManager::updateParking(VehicleManager& vehicles,const SimGraph& g
 		{
 			person.parkingDistance=Min(space.length,person.parkingDistance+m_stepDt*2.6);
 			if (person.parkingDistance<space.length) { continue; }
+			if (space.lot>=0)
+			{
+				startFinalWalk(person,space.node);
+				if (++m_stats.lotArrivals<=20)
+				{
+					DBG_LOG(U"[StreetParking] parked person={} car={} space={} position={} destination={} time={:.1f}"_fmt(
+						person.id,person.parkedVehicle,space.key,space.path.back(),person.destination,m_now));
+				}
+				continue;
+			}
 			++m_stats.parkingArrivals;
 			person.mode=PedestrianTripMode::Train;
 			resumeWalk(person,space.node,false);
@@ -284,6 +382,11 @@ void PedestrianManager::updateParking(VehicleManager& vehicles,const SimGraph& g
 		}
 		else if (person.state==PedestrianState::LeavingParking)
 		{
+			if (space.lot>=0 && !space.direct && person.parkingDistance>=space.exitLength)
+			{
+				if (moving.contains(space.lot)) { person.waitingSince=m_now; ++m_stats.lotParked; continue; }
+				moving.insert(space.lot);
+			}
 			person.parkingDistance=Max(0.,person.parkingDistance-m_stepDt*2.);
 			if (person.parkingDistance>0 || person.readyAt>m_now) { continue; }
 			person.readyAt=m_now+1;
@@ -295,8 +398,22 @@ void PedestrianManager::updateParking(VehicleManager& vehicles,const SimGraph& g
 				startFinalWalk(person,node);
 				continue;
 			}
-			const auto vehicle=vehicles.boardPassenger(person.id,space.road,m_walk.sites()[*target].vehicle,graph,roads);
+			const auto vehicle=vehicles.boardPassenger(person.id,space.lot>=0 ? space.exit : space.road,
+				m_walk.sites()[*target].vehicle,graph,roads,person.parkedVehicle,person.parkedType);
 			if (!vehicle) { continue; }
+			if (space.lot>=0)
+			{
+				person.carrier=*vehicle;
+				person.state=PedestrianState::RidingCar;
+				if (++m_stats.lotDepartures<=20)
+				{
+					DBG_LOG(U"[StreetParking] departed person={} car={} space={} edge={} time={:.1f}"_fmt(
+						person.id,*vehicle,space.key,space.exit.edgeId,m_now));
+				}
+				++m_stats.boardedCars;
+				releaseSpace(person);
+				continue;
+			}
 			person.toParking=person.fromParking;
 			person.fromParking=space.key;
 			person.carrier=*vehicle;
@@ -311,32 +428,40 @@ void PedestrianManager::updateParking(VehicleManager& vehicles,const SimGraph& g
 			releaseSpace(person);
 			continue;
 		}
-		++m_stats.parked;
+		if (space.lot>=0) { ++m_stats.lotParked; }
+		else { ++m_stats.parked; }
+	}
+	for (const int64 lot : moving)
+	{
+		for (const int64 key : m_lotSpaces.at(lot)) { vehicles.blockParking(key); }
 	}
 }
 
-void PedestrianManager::appendStationCars(Array<Vehicle>& visible) const
+void PedestrianManager::appendParkingCars(Array<Vehicle>& visible) const
 {
 	for (const auto& [key,owner] : m_spaceOwners)
 	{
 		const auto& person=m_people[owner];
 		if (person.state==PedestrianState::RidingCar) { continue; }
 		const auto& space=m_walk.spaces().at(key);
+		const bool exiting=person.state==PedestrianState::LeavingParking && space.lot>=0;
+		const auto& path=exiting && !space.direct ? space.exitPath : space.path;
 		double distance=person.parkingDistance;
-		for (size_t i=1;i<space.path.size();++i)
+		for (size_t i=1;i<path.size();++i)
 		{
-			const Vec3 a=space.path[i-1],b=space.path[i];
+			const Vec3 a=path[i-1],b=path[i];
 			const double length=a.distanceFrom(b);
-			if (distance>length && i+1<space.path.size()) { distance-=length; continue; }
+			if (distance>length && i+1<path.size()) { distance-=length; continue; }
 			Vehicle car;
 			car.id=person.parkedVehicle;
+			car.type=person.parkedType;
 			car.position=a.lerp(b,Clamp(distance/Max(.001,length),0.,1.));
 			Vec3 tangent=b-a;
 			// 車室からは後退し、構内通路では前向きに出庫する。
-			if (person.state==PedestrianState::LeavingParking)
+			if (person.state==PedestrianState::LeavingParking && !space.direct)
 			{
-				const Vec3 nose=space.path.back()-space.path[space.path.size()-2];
-				const double turn=Clamp((space.length-person.parkingDistance-2.6)/3.8,0.,1.);
+				const Vec3 nose=path.back()-path[path.size()-2];
+				const double turn=Clamp(((exiting ? space.exitLength : space.length)-person.parkingDistance-2.6)/3.8,0.,1.);
 				tangent=nose.normalized().lerp(-tangent.normalized(),turn);
 			}
 			car.heading=static_cast<float>(Atan2(tangent.x,tangent.z));

@@ -90,7 +90,10 @@ void PedestrianManager::rebuild(
 		}
 	}
 	indexStationParking();
-	DBG_LOG(U"[ParkRideNetwork] spaces={} stations={} origins={} services={}"_fmt(m_walk.spaces().size(),m_stationSpaces.size(),
+	indexStreetParking();
+	size_t stationSpaces=0;
+	for (const auto& [station,keys] : m_stationSpaces) { stationSpaces+=keys.size(); }
+	DBG_LOG(U"[ParkRideNetwork] spaces={} stations={} origins={} services={}"_fmt(stationSpaces,m_stationSpaces.size(),
 		m_driveStation.count_if([](int i) { return i>=0; }),m_railDestinations.size()));
 	m_stationQueues.clear();
 	for (auto& person : m_people)
@@ -222,6 +225,7 @@ void PedestrianManager::indexStationParking()
 	m_railDestinations.clear();
 	for (const auto& [key,space] : m_walk.spaces())
 	{
+		if (space.station < 0) { continue; }
 		const auto station=m_walk.stationIndex(space.station);
 		if (!station || m_walk.nodes()[space.node].component!=m_walk.nodes()[m_walk.stations()[*station].node].component) { continue; }
 		m_stationSpaces[static_cast<int>(*station)] << key;
@@ -256,6 +260,82 @@ void PedestrianManager::indexStationParking()
 	}
 }
 
+/// @brief 同じ歩行圏の駐車場を抽出する。選択時には混んでいる駐車場の次の候補も試す。
+void PedestrianManager::indexStreetParking()
+{
+	m_lotSpaces.clear();
+	m_shoppingSites.clear();
+	m_nearLots.clear();
+	m_nearLots.resize(m_walk.sites().size());
+	HashTable<Point,Array<int64>> cells;
+	const auto bucket = [](Vec3 p) { return Point{static_cast<int>(p.x/200),static_cast<int>(p.z/200)}; };
+	int count = 0;
+	for (const auto& [key,space] : m_walk.spaces())
+	{
+		if (space.lot < 0) { continue; }
+		m_lotSpaces[space.lot] << key;
+		++count;
+	}
+	for (auto& [lot,keys] : m_lotSpaces)
+	{
+		keys.sort();
+		cells[bucket(m_walk.spaces().at(keys.front()).path.front())] << lot;
+	}
+	int served = 0;
+	for (size_t i=0; i<m_walk.sites().size(); ++i)
+	{
+		const auto& site=m_walk.sites()[i];
+		if (site.parking) { continue; }
+		const int component=m_walk.nodes()[site.node].component;
+		Array<std::pair<double,int64>> candidates;
+		const Point cell=bucket(site.entrance);
+		for (const Point offset : step(Point{-1,-1},Size{3,3}))
+		{
+			const auto it=cells.find(cell+offset);
+			if (it==cells.end()) { continue; }
+			for (const auto lot : it->second)
+			{
+				const auto& space=m_walk.spaces().at(m_lotSpaces.at(lot).front());
+				if (m_walk.nodes()[space.node].component!=component) { continue; }
+				const double distance=site.entrance.distanceFromSq(space.path.front());
+				if (distance<Square(190.)) { candidates.emplace_back(distance,lot); }
+			}
+		}
+		candidates.sort();
+		// 数台の小区画で候補が埋まっても、歩ける範囲の大きな駐車場を候補に残す。
+		for (size_t j=0; j<Min(size_t{8},candidates.size()); ++j) { m_nearLots[i] << candidates[j].second; }
+		for (size_t j=8; j<candidates.size() && m_nearLots[i].size()<12; ++j)
+		{
+			if (m_lotSpaces.at(candidates[j].second).size()>=10) { m_nearLots[i] << candidates[j].second; }
+		}
+		if (candidates.isEmpty()) { continue; }
+		const auto type=site.vehicle.type;
+		if (type==BuildingType::Shop || type==BuildingType::NarrowShop || type==BuildingType::Office
+			|| type==BuildingType::OfficeTower || type==BuildingType::UrbanConvenience)
+		{
+			m_shoppingSites[component] << i;
+			++served;
+		}
+	}
+	DBG_LOG(U"[StreetParking] lots={} spaces={} destinations={}"_fmt(m_lotSpaces.size(),count,served));
+}
+
+/// @brief 買い物・通勤の目的地を先に選ぶ。帰りに同じ場所から出発できる距離の範囲に限る。
+bool PedestrianManager::chooseShoppingTrip(Pedestrian& person, int component)
+{
+	const auto it=m_shoppingSites.find(component);
+	if (it==m_shoppingSites.end()) { return false; }
+	const auto& destinations=it->second;
+	for (int attempt=0; attempt<32; ++attempt)
+	{
+		const auto& site=m_walk.sites()[destinations[random()%destinations.size()]];
+		const double distance=person.position.distanceFromSq(site.entrance);
+		if (distance<Square(180.) || distance>Square(1200.)) { continue; }
+		return beginTrip(person.id,site.key,PedestrianTripMode::Car);
+	}
+	return false;
+}
+
 bool PedestrianManager::chooseRailTrip(Pedestrian& person,size_t source)
 {
 	const int parking=m_nearParking[source];
@@ -288,6 +368,13 @@ void PedestrianManager::chooseTrip(Pedestrian& person)
 	// 用事を終えた運転者は、同じ駅まで列車で戻って自分の車を引き取る。
 	if (person.space>=0)
 	{
+		if (person.mode == PedestrianTripMode::DriveAndWalk && m_walk.siteIndex(person.home))
+		{
+			person.returning = true;
+			person.destination = person.home;
+			startFinalWalk(person, person.node);
+			return;
+		}
 		if (m_walk.siteIndex(person.home) && m_walk.stationIndex(person.toStation) && m_walk.stationIndex(person.fromStation))
 		{
 			if (!person.returning) { std::swap(person.fromStation,person.toStation); }
@@ -310,6 +397,7 @@ void PedestrianManager::chooseTrip(Pedestrian& person)
 	size_t destination = local[random() % local.size()];
 	const uint32 preference = random() % 100;
 	if (m_carsEnabled && preference<18 && chooseRailTrip(person,*source)) { return; }
+	if (m_carsEnabled && preference>=28 && preference<55 && chooseShoppingTrip(person,component)) { return; }
 	if (preference < 28 && m_nearStation[*source] >= 0 && m_stationSites.size() > 1)
 	{
 		for (int attempt = 0; attempt < 12; ++attempt)
