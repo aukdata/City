@@ -14,6 +14,7 @@
 #include "UrbanParcel.hpp"
 #include "ParcelRoadIndex.hpp"
 #include "../road/RoadGeometry.hpp"
+#include "../road/RoadPlanDraft.hpp"
 #include "../world/ZoneGrid.hpp"
 #include "../world/ParkingLayout.hpp"
 #include "../sim/ParallelJobs.hpp"
@@ -2564,7 +2565,8 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 		++lots;
 		return true;
 	};
-	const auto available = [&](const ParcelGeometry::Quad& quad, bool split=false, const ParcelGeometry::Quad* stem=nullptr)
+	const auto available = [&](const ParcelGeometry::Quad& quad, bool split=false, const ParcelGeometry::Quad* stem=nullptr,
+		int64 onlyParcel=-1)
 	{
 		if (!split && occupied.overlaps(quad)) { return false; }
 		const Polygon shape{ outlineOf(quad,stem) };
@@ -2580,7 +2582,7 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 				if (patch.polygon.size()<3 || !Geometry2D::BoundingRect(patch.polygon).intersects(bounds)) { continue; }
 				const Polygon neighbor{patch.polygon};
 				if (!neighbor.intersects(shape)) { continue; }
-				if (!split || patch.sourceParcelKey<0) { return false; }
+				if (!split || patch.sourceParcelKey<0 || (onlyParcel>=0 && patch.sourceParcelKey!=onlyParcel)) { return false; }
 				const Point cell{ static_cast<int>(patch.sourceParcelKey&255),static_cast<int>((patch.sourceParcelKey>>8)&255) };
 				const auto type=chunk->buildingGrid[cell].type;
 				if (type!=BuildingType::Shop && type!=BuildingType::NarrowShop && type!=BuildingType::Office
@@ -2594,9 +2596,81 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 				changes.emplace_back(&patch,piece->outer());
 			}
 		}
+		if (onlyParcel>=0 && changes.isEmpty()) { return false; }
 		for (auto& [patch,outline] : changes) { patch->polygon=std::move(outline); }
 		return true;
 	};
+	// 大きな高層棟の敷地は建物同士の離隔のため一括で確保している。
+	// 側道に接する裏庭は実際の模型の背面から測り、出入口を持つ独立した区画に切り分ける。
+	int cornerLots=0;
+	{
+		struct RearSite { Point coord,cell; int64 parcel; };
+		Array<RearSite> sites;
+		for (const Point coord : step(Size{WORLD_CHUNKS,WORLD_CHUNKS}))
+		{
+			const auto* chunk=m_world.getChunk(coord);
+			if (!chunk) { continue; }
+			for (const auto& patch : chunk->landPatches)
+			{
+				if (patch.sourceParcelKey<0) { continue; }
+				const Point cell{static_cast<int>(patch.sourceParcelKey&255),static_cast<int>((patch.sourceParcelKey>>8)&255)};
+				const auto& building=chunk->buildingGrid[cell];
+				if (building.type!=BuildingType::OfficeTower || ParkingLayout::from(*chunk,patch)) { continue; }
+				const auto& model=kOfficeTowerShapes[building.towerVariant(coord.x*ZONE_CELLS+cell.x,coord.y*ZONE_CELLS+cell.y)];
+				if (building.depth()*.5-model.rearEdge>=11.8) { sites << RearSite{coord,cell,patch.sourceParcelKey}; }
+			}
+		}
+		RoadPlanSnapIndex streets;
+		if (!sites.isEmpty())
+		{
+			for (const auto& edge : m_network.edges())
+			{
+				if (StationAccess::isStreet(edge) && !edge.tunnel && !edge.useElevation) { streets.appendEdge(m_network,edge.id); }
+			}
+		}
+		for (const auto& site : sites)
+		{
+			const auto& building=m_world.getChunk(site.coord)->buildingGrid[site.cell];
+			const Vec2 center=cellCenterXZ(site.coord,site.cell.x,site.cell.y)+Vec2{building.offsetX,building.offsetZ};
+			const auto& model=kOfficeTowerShapes[building.towerVariant(site.coord.x*ZONE_CELLS+site.cell.x,site.coord.y*ZONE_CELLS+site.cell.y)];
+			const double half=building.frontage()*.5,back=building.depth()*.5;
+			const Vec2 lateral{Cos(building.angle),Sin(building.angle)},inward{-lateral.y,lateral.x};
+			const auto own=ParcelGeometry::rectangle(center,half,back,building.angle);
+			const Vec2 mid=center+inward*((model.rearEdge+back)*.5);
+			const double span=Min(11.6,back-model.rearEdge-1.2);
+			for (const int side : {-1,1})
+			{
+				const Vec2 along=lateral*(-side),across{-along.y,along.x};
+				const Vec2 target=mid-along*half-across*2.65;
+				const auto hit=streets.find(m_network,{target.x,0,target.y},23.,Math::Inf,false);
+				if (!hit.edgeId || *hit.edgeId==building.edgeId) { continue; }
+				const auto* edge=m_network.getEdge(*hit.edgeId);
+				const auto curve=m_network.getBezier(*hit.edgeId);
+				EdgeProjection projection;
+				if (!edge || !curve || !projectPointToCurveXZ(*curve,target,projection)
+					|| Abs(projection.right.dot(along))<.998) { continue; }
+				const float arc=curve->totalLength*projection.edgeT;
+				if (arc<edge->cutoffA+2. || arc>curve->totalLength-edge->cutoffB-2.) { continue; }
+				const double setback=(target-projection.position).dot(along)-roadOuterAt(*edge,projection,target);
+				if (setback<.45 || setback>6.) { continue; }
+				const Vec2 mouth=mid-along*(half+Max(.01,setback-.85));
+				const Vec2 end=mid+along*(half-.65),v=across*(span*.5);
+				const ParcelGeometry::Quad quad{mouth-v,end-v,end+v,mouth+v};
+				if (!dryLot(quad,1.2)) { continue; }
+				bool blocked=false;
+				occupied.forEachNearby(Geometry2D::BoundingRect(outlineOf(quad,nullptr)),[&](const ParcelGeometry::Quad& other)
+				{
+					if (other!=own && ParcelGeometry::overlaps(quad,other)) { blocked=true; }
+				});
+				if (blocked || !available(quad,true,nullptr,site.parcel) || !storeLot(quad,edge->id,arc,side)) { continue; }
+				const int bays=ParkingLayout{mouth,along,mouth.distanceFrom(end),span}.count;
+				++cornerLots;
+				stalls+=bays;
+				DBG_LOG(U"[TowerParking] tower={} sideStreet={} gate={} stalls={}"_fmt(site.parcel,edge->id,mouth-across*2.65,bays));
+				break;
+			}
+		}
+	}
 	for (const auto& edge : m_network.edges())
 	{
 		if (!StationAccess::isStreet(edge) || edge.tunnel || edge.useElevation) { continue; }
@@ -3011,7 +3085,7 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 			}
 		}
 	}
-	DBG_LOG(U"[OpenParking] lots={} stalls={} one={} two={} three={} rear={} courtyards={} elapsedMs={:.0f}"_fmt(lots,stalls,one,two,three,rear,courts,timer.msF()));
+	DBG_LOG(U"[OpenParking] lots={} stalls={} one={} two={} three={} rear={} courtyards={} towerLots={} elapsedMs={:.0f}"_fmt(lots,stalls,one,two,three,rear,courts,cornerLots,timer.msF()));
 	return lots;
 }
 
