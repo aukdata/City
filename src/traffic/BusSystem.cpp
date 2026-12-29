@@ -199,56 +199,86 @@ namespace
 
 	/// @brief 進行方向を保ったまま、出庫側からの到達範囲と入庫側へ戻れる範囲を別々に求める。
 	using LaneKey=std::pair<int,int>;
-	std::map<LaneKey,double> reach(const SimGraph& graph,const BuildingAccessPoint& start,bool reverse)
+	struct Visit
 	{
-		using Item=std::pair<double,LaneKey>;
+		double cost;
+		LaneKey previous;
+	};
+	using Stops=std::map<LaneKey,Visit>;
+
+	/// @brief 往復とも大通りを優先し、対向車とすれ違いにくい生活道路への近道を避ける。
+	Stops reach(const SimGraph& graph,const RoadNetwork& roads,const BuildingAccessPoint& start,bool reverse)
+	{
+		using Item=std::tuple<double,LaneKey,LaneKey>;
 		std::priority_queue<Item,std::vector<Item>,std::greater<Item>> queue;
-		std::map<LaneKey,double> distances;
-		queue.emplace(0.,LaneKey{start.edgeId,start.lane});
+		Stops visits;
+		queue.emplace(0.,LaneKey{start.edgeId,start.lane},LaneKey{-1,-1});
 		while (!queue.empty())
 		{
-			const auto [distance,key]=queue.top();
+			const auto [cost,key,previous]=queue.top();
 			queue.pop();
-			if (distances.contains(key)) { continue; }
+			if (visits.contains(key)) { continue; }
 			const auto* edge=graph.getEdge(key.first);
-			if (!edge || !TrafficSpawn::laneOpen(*edge,key.second)) { continue; }
-			distances[key]=distance;
+			const auto* street=roads.getEdge(key.first);
+			if (!street || !StationAccess::isStreet(*street) || !edge || !TrafficSpawn::laneOpen(*edge,key.second)) { continue; }
+			visits.emplace(key,Visit{cost,previous});
 			const bool forward=TrafficCommon::isForwardLane(*edge,key.second)!=reverse;
 			const auto* node=graph.getNode(forward ? edge->nodeB : edge->nodeA);
-			const double next=distance+edge->length;
-			if (!node || next>1250.) { continue; }
+			const double width=street->totalWidth();
+			const double next=cost+edge->length+(width<6. ? 510. : width<8. ? 135. : 0.);
+			if (!node || next>1450.) { continue; }
 			for (const auto& link : node->laneConnections)
 			{
 				const LaneKey from{link.fromEdgeId,link.fromLaneIndex},to{link.toEdgeId,link.toLaneIndex};
 				if ((reverse ? to : from)!=key) { continue; }
 				const auto goal=reverse ? from : to;
-				if (!distances.contains(goal)) { queue.emplace(next,goal); }
+				if (!visits.contains(goal)) { queue.emplace(next,goal,key); }
 			}
 		}
-		return distances;
+		return visits;
 	}
 
-	Optional<BuildingAccessPoint> neighborhoodStop(const Gate& gate,const RoadNetwork& roads,const SimGraph& graph,
+	/// @brief 選定時の接続車線をそのまま走行経路にする。出発車線は車両の現在位置なので除く。
+	Array<RouteWaypoint> streetPath(const SimGraph& graph,const Stops& visits,LaneKey key,bool reverse)
+	{
+		Array<RouteWaypoint> path;
+		while (visits.at(key).previous.first>=0)
+		{
+			const auto previous=visits.at(key).previous;
+			const auto [id,lane]=reverse ? previous : key;
+			const auto& edge=*graph.getEdge(id);
+			const float arc=TrafficCommon::isForwardLane(edge,lane) ? 0.f : edge.length;
+			path << RouteWaypoint{id,lane,arc,edge.length,edge.length/Max(1.f,edge.speedLimit/3.6f)};
+			key=previous;
+		}
+		if (!reverse) { path.reverse(); }
+		return path;
+	}
+
+	Optional<VehicleManager::StationTrip> neighborhoodStop(const Gate& gate,const RoadNetwork& roads,const SimGraph& graph,
 		const BuildingAccessIndex& buildings)
 	{
-		const auto outward=reach(graph,gate.out,false),inward=reach(graph,gate.in,true);
+		const auto outward=reach(graph,roads,gate.out,false),inward=reach(graph,roads,gate.in,true);
 		double best=Math::Inf;
 		Optional<BuildingAccessPoint> result;
-		for (const auto& [key,distance] : outward)
+		for (const auto& [key,visit] : outward)
 		{
 			const auto home=inward.find(key);
 			const auto* road=roads.getEdge(key.first);
-			if (home==inward.end() || !road || !StationAccess::isStreet(*road) || road->totalWidth()<6.) { continue; }
+			if (home==inward.end() || !road || road->totalWidth()<6. || road->useElevation || road->tunnel) { continue; }
 			for (const auto& door : buildings.onEdge(key.first))
 			{
 				const double radius=door.position.distanceFrom(gate.out.position);
-				if (door.lane!=key.second || radius<195. || radius>860.) { continue; }
-				const double score=Abs(radius-445.)+.23*(distance+home->second)+(road->totalWidth()<10. ? 135. : 0.)
+				if (door.lane!=key.second || radius<195. || radius>860.
+					|| door.arc<road->cutoffA+10. || door.arc>road->length-road->cutoffB-10.) { continue; }
+				const double score=Abs(radius-445.)+.23*(visit.cost+home->second.cost)+(road->totalWidth()<10. ? 135. : 0.)
 					+(isResidentialBuildingType(door.type) ? 0. : 66.);
 				if (score<best) { result=door; best=score; }
 			}
 		}
-		return result;
+		if (!result) { return none; }
+		const LaneKey target{result->edgeId,result->lane};
+		return VehicleManager::StationTrip{gate.out,*result,gate.in,streetPath(graph,outward,target,false),streetPath(graph,inward,target,true)};
 	}
 }
 
@@ -275,9 +305,7 @@ void BusSystem::prepareStations(const TrainNetwork& rail,const World& world,cons
 		}
 		Shuttle line;
 		line.station=node.id;
-		line.entry=gate->in;
-		line.exit=gate->out;
-		line.stop=*stop;
+		line.trip=*stop;
 		const auto local=[&](Vec2 position)
 		{
 			const Vec2 delta=position-frame.origin.xz();
@@ -298,7 +326,7 @@ void BusSystem::prepareStations(const TrainNetwork& rail,const World& world,cons
 		const double gateZ=Clamp(layout.gateZ,nearZ+2.5,farZ-2.5);
 		const auto approach=[&](bool inbound)
 		{
-			const auto& end=inbound ? line.entry : line.exit;
+			const auto& end=inbound ? line.trip.entry : line.trip.exit;
 			const Vec2 aim=inbound ? gate->approach : -gate->departure;
 			const Vec2 a=local(end.position),d{west,Clamp(gateZ+(inbound ? 6. : -6.),nearZ,farZ)};
 			const Vec2 b=local(end.position+aim*Min(8.,a.distanceFrom(d)*.48));
@@ -329,7 +357,7 @@ void BusSystem::prepareStations(const TrainNetwork& rail,const World& world,cons
 		approach(false);
 		line.id=vehicles.reserveBusId();
 		DBG_LOG(U"[StationBus] station={} bus={} bay={} gate={} edge={} entry={:.1f} exit={:.1f} stop={} pos={} length={:.1f}"_fmt(
-			node.id,line.id,bay+1,site.streetAccess,line.entry.edgeId,line.entry.arc,line.exit.arc,stop->edgeId,stop->position,line.distances.back()));
+			node.id,line.id,bay+1,site.streetAccess,line.trip.entry.edgeId,line.trip.entry.arc,line.trip.exit.arc,line.trip.stop.edgeId,line.trip.stop.position,line.distances.back()));
 		m_shuttles << std::move(line);
 	}
 }
@@ -353,7 +381,7 @@ void BusSystem::updateStations(double dt,GameTime now,double hour,const TrainNet
 	{
 		if (line.suspended || line.onRoad) { continue; }
 		const auto* node=rail.getNode(line.station);
-		if (!node || !node->forecourt || !roads.getEdge(line.entry.edgeId) || !roads.getEdge(line.stop.edgeId))
+		if (!node || !node->forecourt || !roads.getEdge(line.trip.entry.edgeId) || !roads.getEdge(line.trip.stop.edgeId))
 		{
 			vehicles.cancelBusMerge(line.id);
 			line.suspended=true;
@@ -377,19 +405,19 @@ void BusSystem::updateStations(double dt,GameTime now,double hour,const TrainNet
 		const double length=line.distances.back();
 		if (!line.merging && line.arc>=line.hold)
 		{
-			line.merging=vehicles.reserveBusMerge(line.id,line.exit,graph);
+			line.merging=vehicles.reserveBusMerge(line.id,line.trip.exit,graph);
 			if (!line.merging) { continue; }
 		}
 		const double limit=line.merging ? length : line.hold;
 		line.arc=Min(limit,line.arc+dt*Min(3.8,Math::Sqrt(2.4*(line.arc-line.bay)+.45)));
 		if (line.arc>=length)
 		{
-			line.onRoad=vehicles.dispatchStationBus(line.id,line.station,line.exit,line.stop,line.entry,graph,roads);
+			line.onRoad=vehicles.dispatchStationBus(line.id,line.station,line.trip,graph,roads);
 			if (line.onRoad)
 			{
 				line.merging=false;
 				DBG_LOG(U"[StationBus] depart station={} bus={} edge={} stop={} time={:.1f}"_fmt(
-					line.station,line.id,line.exit.edgeId,line.stop.edgeId,now));
+					line.station,line.id,line.trip.exit.edgeId,line.trip.stop.edgeId,now));
 			}
 		}
 	}

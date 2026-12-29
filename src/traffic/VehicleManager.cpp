@@ -145,14 +145,14 @@ bool VehicleManager::reserveBusMerge(int id,const BuildingAccessPoint& exit,cons
 	return true;
 }
 
-bool VehicleManager::dispatchStationBus(int id,int line,const BuildingAccessPoint& exit,const BuildingAccessPoint& stop,
-	const BuildingAccessPoint& entry,const SimGraph& graph,const RoadNetwork& roads)
+bool VehicleManager::dispatchStationBus(int id,int line,const StationTrip& trip,const SimGraph& graph,const RoadNetwork& roads)
 {
-	if (!boardPassenger(-1,exit,stop,graph,roads,id,VehicleType::Bus)) { return false; }
+	if (!boardPassenger(-1,trip.exit,trip.stop,graph,roads,id,VehicleType::Bus)) { return false; }
 	auto& bus=m_vehicles.back();
 	bus.busRouteId=line;
 	m_busMerges.erase(id);
-	m_busReturns[id]=entry;
+	bus.routeWaypoints=trip.outward;
+	m_busReturns[id]=trip;
 	return true;
 }
 
@@ -712,7 +712,8 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 			v.speed = 0;
 			if (v.type==VehicleType::Bus && v.busNextStopIdx==0 && m_busReturns.contains(v.id))
 			{
-				const auto& station=m_busReturns.at(v.id);
+				const auto& route=m_busReturns.at(v.id);
+				const auto& station=route.entry;
 				DBG_LOG(U"[StationBus] curb line={} bus={} edge={} arc={:.1f} time={:.1f}"_fmt(
 					v.busRouteId,v.id,v.currentEdge,v.arcPos,m_lastGameNow));
 				v.goalEdgeId=station.edgeId;
@@ -721,7 +722,7 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 				v.busNextStopIdx=1;
 				v.state=VehicleState::WaitingBusStop;
 				v.busWaitRemaining=8.f;
-				v.routeWaypoints.clear();
+				v.routeWaypoints=route.inward;
 				v.routeIdx=0;
 				v.routeRequested=false;
 				return;

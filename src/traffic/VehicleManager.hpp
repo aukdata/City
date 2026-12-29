@@ -114,8 +114,13 @@ public:
 	void cancelBusMerge(int id) { m_busMerges.erase(id); }
 	int reserveBusId() { return m_nextId++; }
 	/// @brief 空いている車線にだけ合流し、市内の停留所で待ってから駅に戻る。
-	bool dispatchStationBus(int id,int line,const BuildingAccessPoint& exit,const BuildingAccessPoint& stop,
-		const BuildingAccessPoint& entry,const SimGraph& graph,const RoadNetwork& roads);
+	struct StationTrip
+	{
+		BuildingAccessPoint exit{},stop{},entry{};
+		Array<RouteWaypoint> outward,inward;
+	};
+	/// @brief 住宅地までの停車位置と接続車線の確定した路線で運行を開始する。
+	bool dispatchStationBus(int id,int line,const StationTrip& trip,const SimGraph& graph,const RoadNetwork& roads);
 	struct BusArrival { int id; bool arrived; };
 	Array<BusArrival> drainBusArrivals();
 	/// @brief 停留所エッジ列を循環するバスを生成し、生成IDを返す
@@ -136,7 +141,8 @@ private:
 	Array<Vehicle> m_vehicles;
 	Array<PassengerArrival> m_passengerArrivals;
 	HashSet<int64> m_busyParking;
-	HashTable<int,BuildingAccessPoint> m_busReturns,m_busMerges;
+	HashTable<int,StationTrip> m_busReturns;
+	HashTable<int,BuildingAccessPoint> m_busMerges;
 	Array<BusArrival> m_busArrivals;
 	HashSet<int> m_pedestrianCrossings;
 	int m_waitingPassengerCount=0;

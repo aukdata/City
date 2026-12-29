@@ -48,7 +48,7 @@ Optional<int> VehicleManager::boardPassenger(int passengerId, const BuildingAcce
 		car.position = curve->positionAt(from.arc) + tangentToRight(curve->tangentAt(from.arc)) *
 														 origin->lanes[from.lane].centerAt(from.arc / origin->length);
 	}
-	requestRoute(car, graph);
+	if (!reserved) { requestRoute(car, graph); }
 	m_laneTraffic.reserve(car, car.currentLane);
 	m_vehicleIndices[car.id] = m_vehicles.size();
 	const int id = car.id;

@@ -36,7 +36,7 @@ private:
 	struct Shuttle
 	{
 		int station=-1,id=-1;
-		BuildingAccessPoint exit{}, stop{}, entry{};
+		VehicleManager::StationTrip trip;
 		Array<Vec3> path;
 		Array<double> distances;
 		double arc=0,bay=0,wait=0,hold=0;
