@@ -63,10 +63,16 @@ namespace RoadTerrainFit
 						fits &= point.y-terrain <= maximumFill + (shoulder ? 3. : 0.)
 							&& terrain-point.y <= maximumCut + (shoulder ? 5. : 0.)
 							&& terrain > world.waterPlanningHeight(sample.x,sample.z) + config.crossings_earthworkWaterMargin;
-						if (mountain)
+						if (fits)
 						{
-							const auto river = world.rivers().nearest({sample.x,sample.z},10.);
-							if (river.reach >= 0 && river.distance < river.halfWidth + Min(8.,river.halfWidth*.5)) { fits=false; }
+							const auto river = world.rivers().nearest({sample.x,sample.z},RiverNetwork::kLeveeInnerToe);
+							const bool managed=river.reach>=0 && RiverNetwork::leveed(world.rivers().reaches[river.reach]);
+							if (managed || (mountain && river.reach>=0))
+							{
+								const double setback=managed
+									? RiverNetwork::kLeveeInnerToe : Min(8.,river.halfWidth*.5);
+								if (river.distance < river.halfWidth + setback) { fits=false; }
+							}
 						}
 					}
 				}
@@ -146,9 +152,13 @@ namespace RoadTerrainFit
 				// 水際に接する格子の盛土を避け、次の格子で計画高に戻す。切土と堤防道路は計画高を保つ。
 				constexpr double transition = 2 * spacing;
 				const auto river = world.rivers().nearest({x*spacing,z*spacing},transition);
-				if (cell.height > cell.terrain && river.reach >= 0 && !RiverNetwork::leveed(world.rivers().reaches[river.reach]))
+				if (cell.height > cell.terrain && river.reach >= 0)
 				{
-					const double t = Clamp((river.distance - river.halfWidth - spacing) / spacing, 0., 1.);
+					// 堤防では橋の取り付け盛土を川表の法尻で止める。高水敷の奥から徐々にすり付ける。
+					const bool managed=RiverNetwork::leveed(world.rivers().reaches[river.reach]);
+					const double begin=managed ? RiverNetwork::kBenchStart : spacing;
+					const double end=managed ? RiverNetwork::kLeveeInnerToe : transition;
+					const double t = Clamp((river.distance - river.halfWidth - begin) / (end - begin), 0., 1.);
 					cell.height = Math::Lerp(cell.terrain, cell.height, t*t*(3-2*t));
 					if (Abs(cell.height-cell.terrain)<.001) { continue; }
 				}
