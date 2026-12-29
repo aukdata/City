@@ -2777,6 +2777,75 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 	// 交差点・建物・全店舗の出入口は occupied に登録済み。分筆できるのは敷地の余白だけ。
 	int one=0, two=0, three=0, rear=0;
 	// 先に街区の全方向から奥への通路を探し、最後に残った道路際を1台ずつ埋める。
+	// 入口を共用できる各案のうち、車路の両側に駐められる奥の広い部分を優先する。
+	const auto fitRear=[&](const RoadEdge& edge,const CubicBezier& curve,int side,float arc,double first,int minimum)
+	{
+		const auto range = RoadGeometry::structuralRangeAt(edge,arc/curve.totalLength);
+		if (!range.valid) { return 0; }
+		const Vec2 normal = tangentToRight(curve.tangentAt(arc)).xz().normalized()*side;
+		const Vec2 across{-normal.y,normal.x};
+		const Vec2 gate = curve.positionAt(arc).xz()+normal*((side>0 ? range.right : -range.left)+.03);
+		const auto strip = [&](double from, double to, double half, double shift)
+		{
+			const Vec2 a = gate + normal*from + across*shift, b = gate + normal*to + across*shift;
+			const Vec2 v = across*half;
+			return ParcelGeometry::Quad{a-v,b-v,b+v,a+v};
+		};
+		if (occupied.overlaps(strip(kShoulder,3.,1.7,0))) { return 0; }
+		const auto commercial = [&](Vec2 point)
+		{
+			Point coord; int col,row;
+			worldToZoneCell(static_cast<float>(point.x),static_cast<float>(point.y),coord,col,row);
+			const auto* chunk=m_world.getChunk(coord);
+			return chunk && (chunk->zoneMap[{col,row}]==ZoneType::Commercial
+				|| (chunk->zoneMap[{col,row}]==ZoneType::Residential && access.metres(edge,arc)<300.));
+		};
+		if (!commercial(gate+normal*3.)) { return 0; }
+		struct Yard
+		{
+			double neck,shift;
+			int count;
+			int capacity() const { return count*(shift==0. ? 2 : 1); }
+		};
+		Array<Yard> yards;
+		for (double neck=first;neck<=24.;neck+=2.)
+		{
+			if (occupied.overlaps(strip(kShoulder,neck,1.7,0))) { break; }
+			for (const double shift : {0.,2.65,-2.65})
+			{
+				const double half=shift==0. ? 8.8 : 5.8;
+				int count=0;
+				for (int n=1;n<=kMaxStalls;++n)
+				{
+					const auto slice=strip(neck+(n-1)*kPitch,neck+n*kPitch,half,shift);
+					if (occupied.overlaps(slice) || !commercial((slice[0]+slice[2])*.5)) { break; }
+					count=n;
+				}
+				const Yard yard{neck,shift,count};
+				if (count>=2 && yard.capacity()>=minimum) { yards << yard; }
+			}
+		}
+		yards.sort_by([](const Yard& a,const Yard& b)
+		{
+			if (a.capacity()!=b.capacity()) { return a.capacity()>b.capacity(); }
+			if (a.neck!=b.neck) { return a.neck<b.neck; }
+			return a.shift<b.shift;
+		});
+		for (auto yard : yards)
+		{
+			const auto stem=strip(0.,yard.neck,1.7,0);
+			for (;yard.count>=2 && yard.capacity()>=minimum;--yard.count)
+			{
+				const auto quad=strip(yard.neck,yard.neck+yard.count*kPitch,yard.shift==0. ? 8.8 : 5.8,yard.shift);
+				if (!dryLot(quad,1.4,&stem) || !available(quad,true,&stem)) { continue; }
+				if (!storeLot(quad,edge.id,arc,side,&stem)) { return 0; }
+				stalls+=yard.capacity();
+				++rear;
+				return yard.capacity();
+			}
+		}
+		return 0;
+	};
 	for (const bool rearPass : {true,false})
 	for (const auto& edge : m_network.edges())
 	{
@@ -2816,58 +2885,7 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 			// 道路側の隙間が狭くても、奥にまとまった空き地があれば一台ずつ通行する通路を通す。
 			for (double at=start+1.7; rearPass && at+1.7<=end; at+=.55)
 			{
-				const float arc = static_cast<float>(at);
-				const auto range = RoadGeometry::structuralRangeAt(edge,arc/curve->totalLength);
-				if (!range.valid) { continue; }
-				const Vec2 normal = tangentToRight(curve->tangentAt(arc)).xz().normalized()*side;
-				const Vec2 across{-normal.y,normal.x};
-				const Vec2 gate = curve->positionAt(arc).xz()+normal*((side>0 ? range.right : -range.left)+.03);
-				const auto strip = [&](double from, double to, double half, double shift)
-				{
-					const Vec2 a = gate + normal*from + across*shift, b = gate + normal*to + across*shift;
-					const Vec2 v = across*half;
-					return ParcelGeometry::Quad{a-v,b-v,b+v,a+v};
-				};
-				if (occupied.overlaps(strip(kShoulder,3.,1.7,0))) { continue; }
-				const auto commercial = [&](Vec2 point)
-				{
-					Point coord; int col,row;
-					worldToZoneCell(static_cast<float>(point.x),static_cast<float>(point.y),coord,col,row);
-					const auto* chunk=m_world.getChunk(coord);
-					return chunk && (chunk->zoneMap[{col,row}]==ZoneType::Commercial
-						|| (chunk->zoneMap[{col,row}]==ZoneType::Residential && access.metres(edge,arc)<300.));
-				};
-				if (!commercial(gate+normal*3.)) { continue; }
-				bool placed=false;
-				for (double neck : {3.,5.,7.,9.,11.,13.,15.,17.,19.,21.,23.})
-				{
-					if (occupied.overlaps(strip(kShoulder,neck,1.7,0))) { break; }
-					const auto stem=strip(0.,neck,1.7,0);
-					// 入口が端に寄る敷地は、通路の左右どちらに車室列を置けるか両方試す。
-					for (const double shift : {0.,2.65,-2.65})
-					{
-						const double half=shift==0. ? 8.8 : 5.8;
-						int count=0;
-						for (int n=1; n<=kMaxStalls; ++n)
-						{
-							const auto slice=strip(neck+(n-1)*kPitch,neck+n*kPitch,half,shift);
-							if (occupied.overlaps(slice) || !commercial((slice[0]+slice[2])*.5)) { break; }
-							count=n;
-						}
-						for (;count>=2;--count)
-						{
-							const auto quad=strip(neck,neck+count*kPitch,half,shift);
-							if (!dryLot(quad,1.4,&stem) || !available(quad,true,&stem)) { continue; }
-							if (!storeLot(quad,edge.id,arc,side,&stem)) { break; }
-							stalls+=count*(half>6. ? 2 : 1);
-							++rear;
-							placed=true;
-							break;
-						}
-						if (placed) { break; }
-					}
-					if (placed) { at+=3.2; break; }
-				}
+				if (fitRear(edge,*curve,side,static_cast<float>(at),3.,2)) { at+=3.2; }
 			}
 			if (rearPass) { continue; }
 			// 左端を少しずつ動かし、余りを最小にする。車路のない区画は歩道側を全幅開ける。
@@ -2904,6 +2922,95 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 			}
 		}
 	}
+	// 店が連続して道路側が閉じた街区では、奥にまとまった車室が入る場合だけ
+	// 一棟の片側を詰める。正面の歩行者用入口も同時にずらし、失敗時は元へ戻す。
+	int driveways=0,behindShops=0;
+	for (const Point coord : step(Size{WORLD_CHUNKS,WORLD_CHUNKS}))
+	{
+		auto* chunk=m_world.getChunk(coord);
+		if (!chunk) { continue; }
+		// 成功時に同じチャンクへ新しい敷地が追加され、配列の参照は無効になりうる。
+		const size_t originalSize=chunk->landPatches.size();
+		for (size_t i=0;i<originalSize;++i)
+		{
+			const int64 key=chunk->landPatches[i].sourceParcelKey;
+			if (key<0) { continue; }
+			const Point cell{static_cast<int>(key&255),static_cast<int>((key>>8)&255)};
+			auto& shop=chunk->buildingGrid[cell];
+			if (shop.type!=BuildingType::Shop && shop.type!=BuildingType::Office && shop.type!=BuildingType::NarrowShop) { continue; }
+			const auto* edge=m_network.getEdge(shop.edgeId);
+			if (!edge || !StationAccess::isStreet(*edge) || edge->farmAccess || access.metres(*edge,shop.edgeT*edge->length)>500.) { continue; }
+			const double keep=Max(4.2,buildingFootprintXZ(shop.type)*.64);
+			if (shop.frontage()<keep+1.2) { continue; }
+			const auto curve=m_network.getBezier(edge->id);
+			const Vec2 base=cellCenterXZ(coord,cell.x,cell.y);
+			const Vec2 center=base+Vec2{shop.offsetX,shop.offsetZ};
+			const Vec2 lateral{Cos(shop.angle),Sin(shop.angle)},inward{-lateral.y,lateral.x};
+			const auto entranceAt=[&](Vec2 point,EdgeProjection& projection)->Optional<SiteEntrance>
+			{
+				if (!projectPointToCurveXZ(*curve,point,projection)) { return none; }
+				const float limit=maximumFrontageDistance(shop,roadOuterAt(*edge,projection,point),coord,cell.x,cell.y);
+				return siteEntrance(*edge,projection,point,shop,limit);
+			};
+			if (!curve) { continue; }
+			EdgeProjection original;
+			const auto door=entranceAt(center,original);
+			if (!door || Abs(original.right.dot(inward))<.9995) { continue; }
+			const int side=original.right.dot(inward)>0 ? 1 : -1;
+			const double neck=door->curb.distanceFrom(door->facade)+shop.depth()+.24;
+			const auto footprint=ParcelGeometry::rectangle(center,shop.frontage()*.5,shop.depth()*.5,shop.angle);
+			const Building before=shop;
+			occupied.remove(footprint);
+			occupied.remove(door->strip(0,0));
+			bool opened=false;
+			for (const double cut : {1.2,2.5,3.8})
+			{
+				if (before.frontage()-cut+.001<keep) { break; }
+				for (const int sign : {-1,1})
+				{
+					// 固定した側の壁は動かさず、反対側の壁から1.9mに幅3.4mの車路の軸を通す。
+					shop.widthDm=static_cast<uint8>(Floor((before.frontage()-cut)*10+.001));
+					const double taken=before.frontage()-shop.frontage();
+					const Vec2 offset=center-base-lateral*(sign*taken*.5);
+					shop.offsetX=static_cast<float>(offset.x); shop.offsetZ=static_cast<float>(offset.y);
+					const Vec2 point=base+Vec2{shop.offsetX,shop.offsetZ};
+					EdgeProjection entry,drive;
+					const Vec2 target=center+lateral*(sign*(before.frontage()*.5-taken+1.9));
+					if (!projectPointToCurveXZ(*curve,target,drive)) { continue; }
+					const float arc=drive.edgeT*curve->totalLength;
+					if (arc<edge->cutoffA+2.3 || arc>curve->totalLength-edge->cutoffB-2.3) { continue; }
+					const auto next=entranceAt(point,entry);
+					if (!next || !next->clear(occupied) || !next->containedIn(chunk->landPatches[i].polygon)) { continue; }
+					const auto body=ParcelGeometry::rectangle(point,shop.frontage()*.5,shop.depth()*.5,shop.angle);
+					if (occupied.overlaps(body)) { continue; }
+					occupied.add(body);
+					occupied.add(next->strip(0,0));
+					const int bays=fitRear(*edge,*curve,side,arc,neck,8);
+					if (bays>0)
+					{
+						shop.edgeT=entry.edgeT;
+						chunk->markMeshDirty();
+						++driveways;
+						behindShops+=bays;
+						opened=true;
+						DBG_LOG(U"[ShopDriveway] parcel={} edge={} gate={} frontage={:.1f} stalls={}"_fmt(
+							key,edge->id,drive.position+inward*roadOuterAt(*edge,drive,target),shop.frontage(),bays));
+						break;
+					}
+					occupied.remove(body);
+					occupied.remove(next->strip(0,0));
+				}
+				if (opened) { break; }
+			}
+			if (!opened)
+			{
+				shop=before;
+				occupied.add(footprint);
+				occupied.add(door->strip(0,0));
+			}
+		}
+	}
+	DBG_LOG(U"[ShopDriveways] lots={} stalls={}"_fmt(driveways,behindShops));
 	const auto storeCycles=[&](const ParcelGeometry::Quad& quad,int origin)
 	{
 		if (!available(quad) || !dryLot(quad,origin<0 ? 1.35 : .65)) { return false; }
