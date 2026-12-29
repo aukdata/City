@@ -276,7 +276,16 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 		Float2 weights{ 0, 0 };
 		for (const Point cell : { Point{ col - 1, row - 1 }, Point{ col, row - 1 }, Point{ col - 1, row }, Point{ col, row } })
 		{
-			const int key = cellKeys[{ Clamp(cell.x, 0, HEIGHT_CELLS - 1), Clamp(cell.y, 0, HEIGHT_CELLS - 1) }];
+			const Point at{Clamp(cell.x,0,HEIGHT_CELLS-1),Clamp(cell.y,0,HEIGHT_CELLS-1)};
+			const int key=cellKeys[at];
+			const auto house=chunk.buildingGrid[at].type;
+			// 宅地の舗装は敷地ポリゴンが担う。商業指定でも戸建ての裏は隣家の庭と地続きにする。
+			if (key==TerrainMaterials::kUrbanPaving && (house==BuildingType::Detached
+				|| house==BuildingType::VillageHouse || house==BuildingType::RuralHouse))
+			{
+				weights+=Float2{.058f,.142f};
+				continue;
+			}
 			weights += Float2{ key == TerrainMaterials::kUrbanPaving ? .25f : 0.f, key == TerrainMaterials::kTendedGreen ? .25f : 0.f };
 		}
 		return weights;

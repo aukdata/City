@@ -327,7 +327,9 @@ float3 townGround(float2 ground, float2 shares, float steepness, float footprint
 	float3 green = lerp(groundCover(ground, .5, steepness, footprint), groundCover(ground, .25, steepness, footprint), tended);
 	green *= lerp(1, clamp(grain, .55, 1.5), .7);
 	float slab = valueNoise(ground / 1.8 + 3.3) * .5 + valueNoise(ground / 7 + 9.1) * .5;
-	float3 paving = float3(.150, .150, .146) * lerp(.88, 1.10, slab);
+	float rough = lerp(valueNoise(ground * 3.7), .5, smoothstep(.20, 1., footprint));
+	float3 paving = lerp(float3(.080,.079,.074),float3(.143,.138,.132),slab)
+		* (.83+.34*rough) * lerp(1.,clamp(grain,.68,1.32),.34);
 	return lerp(green, paving, paved);
 }
 
@@ -381,7 +383,14 @@ float4 Terrain_PS(s3d::PSInput input) : SV_TARGET
 			smoothstep(.25, .75, grove * .65 + crowns * .35)) * (.52 + crowns * .91);
 		canopy = lerp(canopy, autumnLeaves(canopy, float3(ground.x, 0, ground.y)) , .8);
 		float woodland = smoothstep(.10, .85, forest + (crowns - .5) * .42);
-		albedo.rgb = lerp(albedo.rgb, canopy, woodland);
+		// 林床の落葉と下草は樹冠より細かい粒度。遠くでは林冠の色に収束する。
+		float floorDetail = 1-smoothstep(.25,1.85,footprint);
+		float fern = valueNoise(ground / 2.4 + grove * 6.7);
+		float litter = valueNoise(ground / .53 + .9);
+		float3 understory = lerp(float3(.075,.059,.032),float3(.061,.107,.029),
+			smoothstep(.25,.68,.59*fern+.25*litter+.16*crowns));
+		understory *= (.62+.44*crowns)*lerp(.72,1.24,litter)*clamp(detail,.65,1.4);
+		albedo.rgb = lerp(albedo.rgb,lerp(canopy,understory,.92*floorDetail),woodland);
 		// Exposed rock and scree interrupt steep forested slopes, away from paved ground.
 		float exposure = smoothstep(.19, .39, steepness + (grove - .5) * .08 + (crowns - .5) * .08);
 		float3 stone = lerp(float3(.065,.064,.048), float3(.145,.139,.112), crowns);
@@ -437,6 +446,8 @@ float4 Yard_PS(s3d::PSInput input) : SV_TARGET
 	float3 plants = lerp(lawn, shrub, smoothstep(.62, .82, valueNoise(p / 1.6 + 5.1)));
 	// Unresolved beds blend to the lot's average paving share instead of thresholding into large blotches.
 	float share = lerp(lerp(.62, .28, garden), max(max(drive,path), gravelShare * (1-1.8*garden)), resolved);
+	float dapple=valueNoise(p*2.87+3.9);
+	plants *= lerp(1.,(.78+.42*dapple)*clamp(grain,.71,1.28),resolved);
 	float3 albedo = lerp(plants, paved, share);
 	albedo = lerp(albedo, soil, smoothstep(.72, .9, valueNoise(p / 4.1 + 29.3)) * .4);
 	return shadeCity(input, float4(albedo, 1));
