@@ -116,13 +116,19 @@ namespace UrbanFacilities
 			{
 				continue;
 			}
+			const bool urban = town.plan.structure != UrbanStructure::Type::None;
+			// 既定の校数を基準に、市街地の面積に応じて通学圏を分ける。0 は配置無効。
+			const double builtArea = 4 * town.plan.halfExtent.x * town.plan.halfExtent.y * town.plan.footprint.builtShare();
+			const int schools = urban && settings.landmarks_schoolCount > 0
+				? Max(settings.landmarks_schoolCount, static_cast<int>(std::round(builtArea / 650'000)))
+				: settings.landmarks_schoolCount;
 			const Vec2 civic = town.plan.civic ? town.plan.civic->center() : town.plan.oldCore;
 			constexpr int kMaximumTowers = 200; // 棟数は採算で決まる。これは繰り返しの歯止め
 			const std::array<std::pair<BuildingType, int>, 5> requests{
 				{{BuildingType::CityHall, satelliteTown ? 0 : settings.landmarks_cityHallCount},
 					{BuildingType::ShoppingMall, satelliteTown ? 0 : settings.landmarks_mallCount},
 					{BuildingType::Hospital, satelliteTown ? 0 : settings.landmarks_hospitalCount},
-					{BuildingType::School, satelliteTown ? 1 : settings.landmarks_schoolCount},
+					{BuildingType::School, satelliteTown ? 1 : schools},
 					{BuildingType::OfficeTower, satelliteTown ? 0 : kMaximumTowers}}};
 			for (const auto [type, wanted] : requests)
 			{
@@ -151,8 +157,14 @@ namespace UrbanFacilities
 					{
 						continue;
 					}
-					const double start = edge.cutoffA + half + settings.landmarks_setback;
-					const double end = edge.length - edge.cutoffB - half - settings.landmarks_setback;
+					// 丁字路の向かいや直線の分割点では、接道する1辺より広い敷地を取れる。
+					// 間口が短い場合も道路の中央を候補にし、交差道路・線路との重なりは敷地全体で調べる。
+					double start = edge.cutoffA + half + settings.landmarks_setback;
+					double end = edge.length - edge.cutoffB - half - settings.landmarks_setback;
+					if (urban && start > end && edge.length > edge.cutoffA + edge.cutoffB)
+					{
+						start = end = (edge.length + edge.cutoffA - edge.cutoffB) * .5;
+					}
 					for (double arc = start; arc <= end; arc += settings.landmarks_siteSampleSpacing)
 					{
 						const Vec3 point = curve->positionAt(static_cast<float>(arc));
@@ -166,17 +178,18 @@ namespace UrbanFacilities
 							const Vec2 p = local(town, center);
 							const double radius =
 								Max(Abs(p.x) / town.plan.halfExtent.x, Abs(p.y) / town.plan.halfExtent.y);
+							if (radius > settings.landmarks_mallMaximumRadius && type == BuildingType::ShoppingMall) { continue; }
+							if (type != BuildingType::ShoppingMall && (radius > .94 || (urban && !UrbanMorphology::inCore(town.plan, p)))) { continue; }
 							const auto use = UrbanMorphology::sample(town.plan, p);
 							const double intensity = UrbanMorphology::downtownIntensity(town.plan, p);
 							if (type == BuildingType::ShoppingMall)
 							{
-								if (radius < settings.landmarks_mallMinimumRadius ||
-									radius > settings.landmarks_mallMaximumRadius)
+								if (radius < settings.landmarks_mallMinimumRadius)
 								{
 									continue;
 								}
 							}
-							else if (radius > .94 || use.district == UrbanMorphology::District::Industry)
+							else if (use.district == UrbanMorphology::District::Industry)
 							{
 								continue;
 							}
@@ -197,6 +210,10 @@ namespace UrbanFacilities
 							{
 								score = Abs(radius - 1.18) * 1000;
 							}
+							else if (urban && type == BuildingType::School)
+							{
+								score = Abs(radius - .58) * 500 - Min(220., town.plan.footprint.builtDistance(p));
+							}
 							score += static_cast<double>(UrbanMorphology::mix(seed + static_cast<uint64>(edge.id) * 31 +
 																			  static_cast<uint64>(arc)) %
 														 100) *
@@ -214,7 +231,18 @@ namespace UrbanFacilities
 								ZoneGrid::worldToZoneCell(static_cast<float>(center.x), static_cast<float>(center.y), coord, col, row);
 								shape = kOfficeTowerShapes[buildingModelVariant(type, coord.x * ZONE_CELLS + col, coord.y * ZONE_CELLS + row)];
 							}
-							candidates << Candidate{building, center, score, intensity, shape};
+							// 主要駅の表通りには商業床の需要が集まる。副駅や裏通りは従来の採算のまま。
+							double demand = intensity;
+							if (urban && type == BuildingType::OfficeTower && edge.roadType == RoadType::Arterial)
+							{
+								for (const auto& hub : town.plan.centers)
+								{
+									if (!hub.rail || !UrbanStructure::isPrimary(hub)) { continue; }
+									const double nearStation = Clamp(1 - p.distanceFrom(hub.position) / 350., 0., 1.);
+									demand = Max(demand, intensity * (1 + .52 * nearStation * hub.strength));
+								}
+							}
+							candidates << Candidate{building, center, score, demand, shape};
 						}
 					}
 				}

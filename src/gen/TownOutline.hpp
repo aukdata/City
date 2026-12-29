@@ -11,6 +11,7 @@ namespace TownOutline
 		std::function<double(Vec2)> height;
 		std::function<double(Vec2)> water;
 		std::function<bool(Vec2)> inWorld = [](Vec2) { return true; };
+		Array<Line> approaches; ///< 市街地を通る既存の街道。地区座標での折れ線の各区間。
 	};
 	struct Result
 	{

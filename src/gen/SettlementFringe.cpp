@@ -94,6 +94,15 @@ namespace SettlementFringe
 			}
 		}
 		if (plan.frontageRoads) { return; }
+		const size_t approachCount = plan.fringeStreets.size();
+		const auto nearApproach = [&](Vec2 point)
+		{
+			for (size_t i = 0; i < approachCount; ++i)
+			{
+				if (Geometry2D::Distance(point, plan.fringeStreets[i]) < 220) { return true; }
+			}
+			return false;
+		};
 		int neighborhoods=0;
 		for (int side=0;side<4;++side)
 		{
@@ -132,20 +141,42 @@ namespace SettlementFringe
 				}
 				anchors=std::move(outermost);
 			}
+			const bool city = plan.structure != UrbanStructure::Type::None;
 			for (size_t index=0;index+2<anchors.size();index+=GenerationSettings::get().fringe_anchorStride)
 			{
 				int first=anchors[index].second,last=anchors[index+2].second;
 				const uint64 salt=UrbanMorphology::mix(plan.salt+side*137+index*71);
 				// Fewer streets continue into each outer belt; the spaces between them remain countryside.
-				const int tiers=plan.scale==0 ? (salt%GenerationSettings::get().fringe_cityShallowPeriod==0 ? 1 : (salt%GenerationSettings::get().fringe_cityDeepPeriod==0 ? GenerationSettings::get().fringe_cityMaximumTiers : GenerationSettings::get().fringe_normalTiers)) : (salt%GenerationSettings::get().fringe_townShallowPeriod==0 ? 1 : GenerationSettings::get().fringe_normalTiers);
+				int tiers=plan.scale==0 ? (salt%GenerationSettings::get().fringe_cityShallowPeriod==0 ? 1 : (salt%GenerationSettings::get().fringe_cityDeepPeriod==0 ? GenerationSettings::get().fringe_cityMaximumTiers : GenerationSettings::get().fringe_normalTiers)) : (salt%GenerationSettings::get().fringe_townShallowPeriod==0 ? 1 : GenerationSettings::get().fringe_normalTiers);
+				// 街道の近くは数街区の奥までまとまって宅地化し、間の耕地には道路の列を延ばさない。
+				if (city)
+				{
+					const Vec2 startAnchor = local(horizontal(network.getNode(first)->position));
+					const Vec2 endAnchor = local(horizontal(network.getNode(last)->position));
+					const Vec2 middle = startAnchor.lerp(endAnchor, .5);
+					const bool arterial = nearApproach(middle + outward * 150);
+					const double growth = UrbanMorphology::patchValue(plan, middle, 420, 0x46524E47ULL);
+					if (startAnchor.distanceFrom(endAnchor) > 360 || (!arterial && growth < .32)) { continue; }
+					if (!arterial && growth < .72) { tiers = 1; }
+				}
 				for (int tier=0;tier<tiers;++tier)
 				{
 					const double depth=(GenerationSettings::get().fringe_baseDepth+static_cast<double>((salt>>(tier*4))%4)*GenerationSettings::get().fringe_depthVariation+tier*GenerationSettings::get().fringe_tierDepthIncrement)*(plan.scale==0 ? 1.0 : GenerationSettings::get().fringe_townDepthScale);
-					const double skew=tier==0 ? static_cast<double>((salt>>16)%GenerationSettings::get().fringe_skewSteps)-GenerationSettings::get().fringe_skewOffset : 0;
+					double skew=tier==0 ? static_cast<double>((salt>>16)%GenerationSettings::get().fringe_skewSteps)-GenerationSettings::get().fringe_skewOffset : 0;
 					const Vec2 a=local(horizontal(network.getNode(first)->position));
 					const Vec2 b=local(horizontal(network.getNode(last)->position));
-					const Array<Vec2> points{global(a),global(a+outward*depth+along*skew),
-						global(b+outward*(depth+GenerationSettings::get().fringe_secondLegDepthIncrement)+along*skew),global(b)};
+					const double increment = GenerationSettings::get().fringe_secondLegDepthIncrement;
+					double left = depth, right = depth + increment;
+					if (city)
+					{
+						const uint64 bend = UrbanMorphology::mix(salt + tier);
+						skew = (static_cast<double>(bend % 101) - 50) * .006 * depth;
+						left *= .55 + ((bend >> 8) % 50) * .01;
+						right = left + Clamp((static_cast<double>((bend >> 16) % 121) - 60),
+							-left * .32, left * .32);
+					}
+					const Array<Vec2> points{global(a),global(a+outward*left+along*skew),
+						global(b+outward*right+along*skew),global(b)};
 					bool accepted=true;
 					for (size_t piece=1;piece<points.size();++piece)
 					{

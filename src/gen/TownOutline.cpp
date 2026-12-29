@@ -1,4 +1,5 @@
 ﻿#include "TownOutline.hpp"
+#include <queue>
 
 namespace TownOutline
 {
@@ -36,6 +37,70 @@ namespace TownOutline
 		double sizeRatio(const Plan& plan) { return plan.scale == 0 ? 1.0 : GenerationSettings::get().settlements_townScale; }
 
 		constexpr std::array<Point, 4> kNeighbours{ Point{ 1, 0 }, Point{ -1, 0 }, Point{ 0, 1 }, Point{ 0, -1 } };
+
+		/// @brief 旧市街と駅から、平坦な土地や街道沿いへ先に広がった市街地を求める。
+		/// @details 40m格子上の開発コスト。川の対岸に届く可能性は残し、実際の接続は後段の橋の検査で決める。
+		Grid<double> growthCost(const Plan& plan, const Terrain& terrain, const Footprint& land, const Grid<double>& grade)
+		{
+			const Size size = land.cells.size();
+			const auto& settings = GenerationSettings::get();
+			const double radius = Sqrt(plan.halfExtent.x * plan.halfExtent.y);
+			Grid<double> resistance(size, 1.0), cost(size, Math::Inf);
+			for (const Point cell : step(size))
+			{
+				const Vec2 p = land.center(cell);
+				const double rim = Max(Abs(p.x) / plan.halfExtent.x, Abs(p.y) / plan.halfExtent.y);
+				double distance = Abs(p.y);
+				for (const auto& route : terrain.approaches)
+				{
+					const Vec2 span = route.end - route.begin;
+					const double t = Clamp((p - route.begin).dot(span) / Max(1., span.lengthSq()), 0., 1.);
+					distance = Min(distance, p.distanceFrom(route.begin + span * t));
+				}
+				const double corridor = Clamp(1 - distance / 180, 0., 1.);
+				const double slope = Clamp(grade[cell] / settings.districtRoads_outlineMaximumGrade, 0., 1.);
+				// まとまった田畑を残し、隣の集落に続く街道では外縁まで家並みを通す。
+				const double patch = smoothNoise(plan, p, settings.districtRoads_outlineIndentScale * .82, 0xB17CULL);
+				const double edge = Clamp((rim - .78) / .22, 0., 1.);
+				resistance[cell] = (.55 + patch + 2.5 * slope * slope + edge * edge) * (1 - .63 * corridor);
+			}
+
+			using Entry = std::pair<double, int>;
+			std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> frontier;
+			const auto visit = [&](Point cell, double value)
+			{
+				if (cost[cell] <= value) { return; }
+				cost[cell] = value;
+				frontier.emplace(value, cell.y * size.x + cell.x);
+			};
+			const auto seed = [&](Vec2 p, double delay)
+			{
+				const Vec2 index = (p - land.origin) / Footprint::kCell;
+				const Point cell{ static_cast<int>(Floor(index.x)), static_cast<int>(Floor(index.y)) };
+				if (cost.inBounds(cell)) { visit(cell, delay * radius); }
+			};
+			seed(plan.oldCore, 0);
+			seed({ 0, 0 }, .12);
+			for (const auto& center : plan.centers)
+			{
+				seed(center.position, .10 + (1 - center.strength) * .46);
+			}
+			while (!frontier.empty())
+			{
+				const auto [value, index] = frontier.top();
+				frontier.pop();
+				const Point p{ index % size.x, index / size.x };
+				if (cost[p] < value) { continue; }
+				for (const Point delta : step(Point{ -1, -1 }, Size{ 3, 3 }))
+				{
+					const Point q = p + delta;
+					if (!cost.inBounds(q) || cost[q] <= value) { continue; }
+					const double length = Footprint::kCell * (delta.x && delta.y ? Math::Sqrt2 : 1.);
+					visit(q, value + length * .5 * (resistance[p] + resistance[q]));
+				}
+			}
+			return cost;
+		}
 
 		/// @brief 条件を満たすセルのつながりに番号を付ける。
 		Grid<int> labelComponents(const Footprint& footprint, bool built, Array<Array<Point>>& components)
@@ -155,6 +220,26 @@ namespace TownOutline
 		// 平地の少ない街では、斜面も平地と同じように使う。
 		const bool mountainLocked = gentle < settings.districtRoads_outlineMountainShare * cells.x * cells.y;
 
+		const bool city = plan.structure != UrbanStructure::Type::None;
+		Grid<double> cost;
+		double limit = 0;
+		if (city)
+		{
+			cost = growthCost(plan, terrain, footprint, grades);
+			// 幹線の間に農地が入り込む余地を残し、低地の少ない街では使える土地を優先する。
+			Array<double> candidates;
+			for (const Point cell : step(cells))
+			{
+				if (grades[cell] <= settings.districtRoads_outlineMaximumGrade) { candidates << cost[cell]; }
+			}
+			if (!candidates.isEmpty())
+			{
+				candidates.sort();
+				const double share = Clamp(.82 - settings.districtRoads_outlineIndent * .55, .50, .90);
+				limit = candidates[static_cast<size_t>(Min(share * cells.x * cells.y, candidates.size() * .94))];
+			}
+		}
+
 		result.coreFits = true;
 		for (const Vec2 key : keys)
 		{
@@ -173,7 +258,8 @@ namespace TownOutline
 			const Vec2 center = footprint.center(cell);
 			bool built = keyDistance(center) < settings.districtRoads_outlineCoreRadius * size
 				|| (plan.civic && plan.civic->stretched(Footprint::kCell).contains(center));
-			if (!built)
+			if (!built && city) { built = cost[cell] <= limit; }
+			else if (!built)
 			{
 				// 角を丸めた外形を、場所ごとに違う深さで欠く。
 				const double radius = Math::Pow(Math::Pow(Abs(center.x) / plan.halfExtent.x, 4) + Math::Pow(Abs(center.y) / plan.halfExtent.y, 4), .25);

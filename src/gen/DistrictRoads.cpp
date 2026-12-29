@@ -1256,11 +1256,32 @@ namespace DistrictRoads
 		}
 
 		/// @brief 平地に沿った外形を求め、川と急斜面を避けて街を広げる。中心街を造成できないときだけ、向きを変えるか街を小さくする。
-		bool shapeTownToTerrain(MapGenerator::Settlement& settlement, const World& world, bool mayRotate)
+		bool shapeTownToTerrain(MapGenerator::Settlement& settlement, const World& world, const RoadNetwork& roads, bool mayRotate)
 		{
 			const auto& settings=GenerationSettings::get();
 			auto& plan=settlement.plan;
 			UrbanMorphology::rescale(plan,settings.districtRoads_outlineExpansion);
+			// 格子街路で街道を切り直す前に、実際の進入方向と曲がりを外形に反映する。
+			Array<Line> approaches;
+			if (plan.structure != UrbanStructure::Type::None)
+			{
+				const double reach = plan.halfExtent.length() + 200;
+				for (const auto& edge : roads.edges())
+				{
+					if (edge.id < 0 || edge.roadType != RoadType::Arterial || edge.tunnel || edge.useElevation) { continue; }
+					if (!roads.getControlBounds(edge).stretched(reach).contains(settlement.center)) { continue; }
+					const auto curve = roads.getBezier(edge.id);
+					if (!curve) { continue; }
+					const int pieces = Max(1, static_cast<int>(Ceil(curve->totalLength / 100)));
+					Vec2 a = curve->p0.xz() - settlement.center;
+					for (int i = 1; i <= pieces; ++i)
+					{
+						const Vec2 b = curve->positionAt(curve->totalLength * i / pieces).xz() - settlement.center;
+						if (Min(a.lengthSq(), b.lengthSq()) <= Square(reach)) { approaches << Line{ a, b }; }
+						a = b;
+					}
+				}
+			}
 			const Vec2 baseAxis=settlement.gridAxisX;
 			for (int attempt=0;attempt<12;++attempt)
 			{
@@ -1273,6 +1294,10 @@ namespace DistrictRoads
 					const Vec2 axisX=baseAxis.rotated(Math::ToRadians(degrees)),axisZ{-axisX.y,axisX.x};
 					const auto global=[&](Vec2 local) { return settlement.center+axisX*local.x+axisZ*local.y; };
 					TownOutline::Terrain terrain;
+					for (const auto& road : approaches)
+					{
+						terrain.approaches << Line{ road.begin.dot(axisX), road.begin.dot(axisZ), road.end.dot(axisX), road.end.dot(axisZ) };
+					}
 					terrain.height=[&](Vec2 local) { const Vec2 p=global(local); return static_cast<double>(world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y))); };
 					terrain.water=[&](Vec2 local) { const Vec2 p=global(local); return static_cast<double>(world.waterPlanningHeight(p.x,p.y)); };
 					terrain.inWorld=[&](Vec2 local) { const Vec2 p=global(local); return RectF{0,0,WORLD_SIZE,WORLD_SIZE}.stretched(-60).contains(p); };
@@ -1342,6 +1367,68 @@ namespace DistrictRoads
 				UrbanMorphology::rescale(settlement.plan,GenerationSettings::get().districtRoads_townShrinkRatio);
 			}
 			return false;
+		}
+
+		/// @brief 幹線と集散道路をつないだまま、生活道路の交差点を間引いて学校・公園・工場が入る街区を残す。
+		Grid<bool> reserveLargeBlocks(UrbanMorphology::Plan& plan, const Array<float>& x, const Array<float>& z)
+		{
+			const int cols = static_cast<int>(x.size()), rows = static_cast<int>(z.size());
+			Grid<bool> merged(cols, rows, false);
+			if (plan.structure == UrbanStructure::Type::None || plan.footprint.empty()) { return merged; }
+
+			struct Site { Point cell; Vec2 center; uint64 priority; };
+			Array<Site> candidates;
+			for (int row = 1; row + 1 < rows; ++row) for (int col = 1; col + 1 < cols; ++col)
+			{
+				const Vec2 center{x[col], z[row]};
+				if (!UrbanMorphology::inCore(plan, center, -100) || UrbanStructure::intensity(plan, center) > .58
+					|| UrbanMorphology::isReservedGreen(plan, center) || (plan.civic && plan.civic->stretched(70).contains(center))) { continue; }
+				bool local = true;
+				for (const Point offset : {Point{1,0}, Point{-1,0}, Point{0,1}, Point{0,-1}})
+				{
+					if (UrbanStructure::streetRole(plan, x, z, col, row, col + offset.x, row + offset.y) != GeneratedStreet::Role::Local)
+					{
+						local = false;
+						break;
+					}
+				}
+				if (local) { candidates << Site{{col, row}, center, UrbanMorphology::mix(plan.salt + row * cols + col)}; }
+			}
+			candidates.sort_by([](const Site& a, const Site& b) { return a.priority < b.priority; });
+			Array<Vec2> sites;
+			const size_t existing = plan.neighborhoodParks.size();
+			for (const auto& site : candidates)
+			{
+				const Vec2 center = site.center;
+				if (sites.any([&](Vec2 p) { return center.distanceFrom(p) < 340; })) { continue; }
+				const int col = site.cell.x, row = site.cell.y;
+				// 公園の外周は周囲の街路と一緒に曲げ、歩道の分だけ内側へ寄せる。
+				Array<Vec2> corners;
+				for (const Point offset : {Point{-1,-1}, Point{1,-1}, Point{1,1}, Point{-1,1}})
+				{
+					const Vec2 corner{x[col + offset.x], z[row + offset.y]};
+					corners << corner + UrbanStructure::streetBend(plan, corner) - Vec2{offset} * 11;
+				}
+				const Polygon lot{corners};
+				if (plan.neighborhoodParks.any([&](const Polygon& park) { return park.intersects(lot); })
+					|| corners.any([&](Vec2 p) { return !UrbanMorphology::inCore(plan, p); })) { continue; }
+				merged[site.cell] = true;
+				sites << center;
+				if (sites.size() % 3 == 1 && !UrbanMorphology::inIndustry(plan, center)
+					&& !corners.any([&](Vec2 p) { return UrbanMorphology::inIndustry(plan, p); }))
+				{
+					// 広場を含む公園と、一辺を住宅や学校に譲った細長い公園を混ぜる。
+					const size_t side = site.priority % 4;
+					if ((site.priority >> 8) % 3 != 0 && lot.area() > 6000)
+					{
+						corners[side] = corners[side].lerp(corners[(side + 3) % 4], .42);
+						corners[(side + 1) % 4] = corners[(side + 1) % 4].lerp(corners[(side + 2) % 4], .36);
+					}
+					plan.neighborhoodParks << Polygon{corners};
+				}
+			}
+			DBG_LOG(U"[LargeBlocks] salt={} sites={} parks={}"_fmt(plan.salt, sites.size(), plan.neighborhoodParks.size() - existing));
+			return merged;
 		}
 
 		/// @brief 集村は裏道の輪、散村は農地への取付道、谷筋は短い枝道。街道自体は保存する。
@@ -1528,7 +1615,7 @@ namespace DistrictRoads
 				generateRuralFrontage(settlement,world,network); return;
 			}
 			const bool fixedAxis=plan.origin==UrbanMorphology::Origin::Port || plan.structure==UrbanStructure::Type::CoastalHubs || plan.structure==UrbanStructure::Type::ConstrainedLinear;
-			const bool fits=plan.origin==UrbanMorphology::Origin::Planned ? fitPlannedTownToTerrain(settlement,world) : shapeTownToTerrain(settlement,world,!fixedAxis);
+			const bool fits=plan.origin==UrbanMorphology::Origin::Planned ? fitPlannedTownToTerrain(settlement,world) : shapeTownToTerrain(settlement,world,network,!fixedAxis);
 			axisX=settlement.gridAxisX; axisZ=settlement.gridAxisZ;
 			if (!fits)
 			{
@@ -1596,6 +1683,7 @@ namespace DistrictRoads
 			return Vec3{ xz.x, y, xz.y };
 		};
 
+		const Grid<bool> merged = reserveLargeBlocks(settlement.plan, coordsX, coordsZ);
 		const bool shaped = !plan.footprint.empty();
 		// 3本おきの集散道路は田畑の中も通り、離れた街区をつなぐ。
 		const auto insideOutline = [&](Vec2 local)
@@ -1610,6 +1698,7 @@ namespace DistrictRoads
 		{
 			for (int col = 0; col < n; ++col)
 			{
+				if (merged[{col, row}]) { continue; }
 				const float lx = coordsX[col];
 				const float lz = coordsZ[row];
 
@@ -1639,7 +1728,8 @@ namespace DistrictRoads
 			for (int row = 1; row + 1 < rows; ++row) for (int col = 1; col + 1 < n; ++col)
 			{
 				const int nid = nodeIds[{ col, row }];
-				if (nid >= 0 && (nodeIds[{ col - 1, row }] < 0 || nodeIds[{ col + 1, row }] < 0 || nodeIds[{ col, row - 1 }] < 0 || nodeIds[{ col, row + 1 }] < 0))
+				const auto outside = [&](Point p) { return nodeIds[p] < 0 && !merged[p]; };
+				if (nid >= 0 && (outside({col - 1, row}) || outside({col + 1, row}) || outside({col, row - 1}) || outside({col, row + 1})))
 				{
 					outerGridPointSet.insert(nid);
 				}
@@ -1660,7 +1750,12 @@ namespace DistrictRoads
 		auto tryAddGridEdge = [&](int colA, int rowA, int colB, int rowB)
 		{
 			if (!UrbanMorphology::allowStreet(plan,{coordsX[colA],coordsZ[rowA]},{coordsX[colB],coordsZ[rowB]})) { return; }
-			if (plan.structure!=UrbanStructure::Type::None && !UrbanStructure::allowStreet(plan,coordsX,coordsZ,colA,rowA,colB,rowB)) { return; }
+			if (plan.structure != UrbanStructure::Type::None && !UrbanStructure::allowStreet(plan,coordsX,coordsZ,colA,rowA,colB,rowB))
+			{
+				const auto site = [&](Point p) { return merged.inBounds(p) && merged[p]; };
+				const Point a{colA, rowA}, b{colB, rowB}, normal{rowA - rowB, colB - colA};
+				if (!site(a + normal) && !site(a - normal) && !site(b + normal) && !site(b - normal)) { return; }
+			}
 
 			const bool outerFrame = (colA == colB && (colA == 0 || colA == n - 1))
 				|| (rowA == rowB && (rowA == 0 || rowA == rows - 1));
@@ -2371,6 +2466,14 @@ namespace DistrictRoads
 				const bool alongX = uMax - uMin >= vMax - vMin;
 				const double length = alongX ? uMax - uMin : vMax - vMin, depth = alongX ? vMax - vMin : uMax - uMin;
 				if (depth < kMinimumDepth || length < kMinimumLength) { continue; }
+				// 大規模施設が収まる一街区を後から路地で分断しない。極端に広い空白には引き続き道を通す。
+				if (town->plan.structure != UrbanStructure::Type::None)
+				{
+					const Vec2 delta = block.center - town->center;
+					const Vec2 local{delta.dot(town->gridAxisX), delta.dot(town->gridAxisZ)};
+					if (UrbanMorphology::isReservedGreen(town->plan, local) || UrbanMorphology::inIndustry(town->plan, local)
+						|| (depth >= 98 && length <= 195 && UrbanStructure::intensity(town->plan, local) < .58)) { continue; }
+				}
 				// 長辺と平行に短辺方向の中央を通す。鉄道や川が街区を横切る場合は、ずらした位置や直交方向も試す。
 				const Vec2 longAxis = alongX ? town->gridAxisX : town->gridAxisZ, shortAxis = alongX ? town->gridAxisZ : town->gridAxisX;
 				const double shortMin = alongX ? vMin : uMin, shortMax = alongX ? vMax : uMax, longMin = alongX ? uMin : vMin, longMax = alongX ? uMax : vMax;

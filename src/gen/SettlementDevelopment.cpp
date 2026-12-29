@@ -758,7 +758,8 @@ namespace
 		if (street == StreetUse::Shopping)
 		{
 			// 高層住宅は中心性が強く、十分な幅の道に面した敷地へ集める。
-			const double high = profile.coreHighShare * density * Clamp((width - 8) / 6, 0.0, 1.0);
+			const double focus = Clamp((density - .54) / .4, 0., 1.);
+			const double high = profile.coreHighShare * density * (1 + 1.7 * focus) * Clamp((width - 8) / 6, 0.0, 1.0);
 			const double office = high + profile.coreOfficeShare * density * (width >= 14 ? 1.35 : .75);
 			building.type = choice < high ? BuildingType::HighApartment : choice < office ? BuildingType::Office
 				: choice < office + profile.coreMidShare * density ? BuildingType::MidApartment : BuildingType::Shop;
@@ -1767,8 +1768,12 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 				const Vec2 frontCell = front.position + inward * static_cast<double>(buildingFootprintXZ(front.building.type));
 				const uint32 hash = settlementCellHash(m_seed ^ 0x5EA4F1A7ULL, si,
 					static_cast<int>(Floor(frontCell.x / 16.0)), static_cast<int>(Floor(frontCell.y / 16.0)));
-				const double intensity = Max({ UrbanMorphology::downtownIntensity(settlement.plan, planLocal(settlement, front.position)),
-					static_cast<double>(use.occupancy), kRearMinimumIntensity[depth] });
+				// 郊外の庭先まで最低密度で埋め直さない。宅地化の浅い住区は道路に面した1列を優先する。
+				const bool suburb = settlement.plan.structure != UrbanStructure::Type::None
+					&& use.district == UrbanMorphology::District::Housing && use.occupancy < .78;
+				const double intensity = suburb ? Square(static_cast<double>(use.occupancy)) * (1. - .2 * depth)
+					: Max({ UrbanMorphology::downtownIntensity(settlement.plan, planLocal(settlement, front.position)),
+						static_cast<double>(use.occupancy), kRearMinimumIntensity[depth] });
 				if ((hash % 1000u) >= static_cast<uint32>(Clamp(intensity, 0.0, 0.95) * 1000.0)) continue;
 				Building rear;
 				rear.type = planned ? BuildingType::Detached : (hash / 1000u) % 3u == 0u ? BuildingType::LowApartment

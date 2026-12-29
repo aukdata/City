@@ -43,6 +43,42 @@ namespace
 		}
 	}
 
+	/// @brief 平地の総面積が同じでも、旧街道に沿って市街地の向きが変わる。崖や水面は造成しない。
+	void testCityFollowsApproaches(TestContext& context)
+	{
+		int before = 0, after = 0;
+		for (uint64 salt = 0; salt < 6; ++salt)
+		{
+			Plan plan = cityPlan(salt);
+			UrbanStructure::apply(plan, UrbanStructure::Type::Metropolitan);
+			auto terrain = plain();
+			const auto base = TownOutline::build(plan, terrain);
+			const Vec2 toward = plan.halfExtent * Vec2{-.92, .96};
+			terrain.approaches << Line{Vec2{0, 0}, toward};
+			const auto grown = TownOutline::build(plan, terrain);
+			context.expect(grown.coreFits && grown.footprint.at(plan.oldCore) == Use::Built, U"新しい街道があっても旧市街を保つ");
+			context.expect(grown.footprint.cells == TownOutline::build(plan, terrain).footprint.cells, U"同じ地形と街道からは同じ街が育つ");
+			for (const Point cell : step(grown.footprint.cells.size()))
+			{
+				const Vec2 point = grown.footprint.center(cell);
+				if (point.distanceFrom(toward) > 330) { continue; }
+				before += base.footprint.at(cell) == Use::Built;
+				after += grown.footprint.at(cell) == Use::Built;
+			}
+			const double ridge = toward.y * .68;
+			terrain.height = [=](Vec2 p) { return 10. + Max(0., 90. - Abs(p.y - ridge)) * .65; };
+			terrain.water = [=](Vec2 p) { return p.x < toward.x * .9 ? 50. : 0.; };
+			const auto shaped = TownOutline::build(plan, terrain);
+			for (const Point cell : step(shaped.footprint.cells.size()))
+			{
+				if (shaped.footprint.at(cell) != Use::Built) { continue; }
+				const Vec2 p = shaped.footprint.center(cell);
+				context.expect(p.x >= toward.x * .9 && Abs(p.y - ridge) > 70, U"街道があっても水面と急斜面を避ける");
+			}
+		}
+		context.expect(after > before + 60, U"旧街道が向かう郊外には家並みが続く: {} → {}"_fmt(before, after));
+	}
+
 	void testRiverSplitsTown(TestContext& context)
 	{
 		for (uint64 salt = 0; salt < 8; ++salt)
@@ -140,6 +176,7 @@ namespace
 void registerTownOutlineTests(TestRunner& runner)
 {
 	runner.add(U"TownOutline.PlainKeepsIrregularTown", testPlainKeepsIrregularTown);
+	runner.add(U"TownOutline.CityFollowsApproaches", testCityFollowsApproaches);
 	runner.add(U"TownOutline.RiverSplitsTown", testRiverSplitsTown);
 	runner.add(U"TownOutline.SteepSlopeStaysOpen", testSteepSlopeStaysOpen);
 	runner.add(U"TownOutline.FarmlandPockets", testFarmlandPockets);

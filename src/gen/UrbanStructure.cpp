@@ -335,8 +335,17 @@ namespace UrbanStructure
 			return {District::Industry, Generation::Modern, GenerationSettings::get().settlements_industryOccupancy,
 				GenerationSettings::get().settlements_industryFrontage};
 		}
-		return {District::Housing, Generation::Modern, Math::Lerp(settings.outerOccupancy, 1.0, dense),
-			Math::Lerp(settings.outerFrontage, settings.coreFrontage, dense)};
+		double occupancy = Math::Lerp(settings.outerOccupancy, 1.0, dense);
+		if (!plan.footprint.empty())
+		{
+			// 数街区単位で宅地化の時期を変える。中心核と旧市街を残し、外縁や農地の裏では庭が続く。
+			const double age = patchValue(plan, point, 230, 0x4A49444149ULL);
+			const double inland = Clamp(-outsideDepth(plan, point) / 210, 0., 1.);
+			const double settled = Max(Clamp(dense * 1.65, 0., 1.), Clamp(1 - point.distanceFrom(plan.oldCore) / 450, 0., 1.));
+			const double infill = age < .22 ? .70 : (age < .55 ? .96 : 1.10);
+			occupancy = Min(1., occupancy * Math::Lerp(infill * (.72 + .28 * inland), 1., settled));
+		}
+		return {District::Housing, Generation::Modern, occupancy, Math::Lerp(settings.outerFrontage, settings.coreFrontage, dense)};
 	}
 	Array<float> streetCoordinates(const UrbanMorphology::Plan& plan, bool crossAxis)
 	{
@@ -442,7 +451,9 @@ namespace UrbanStructure
 		const double old = 1.0 - fade(local.distanceFrom(plan.oldCore), 260, 520);
 		const Vec2 narrow{Sin(local.y / 47.0 + phase(0)) * .6 + Sin(local.y / 24.0 + phase(1)) * .4,
 			Sin(local.x / 53.0 + phase(2)) * .6 + Sin(local.x / 27.0 + phase(3)) * .4};
-		const Vec2 wide{Sin(local.y / 128.0 + phase(4)), Sin(local.x / 141.0 + phase(5))};
+		// 外側は開発時期の異なる一団ごとに街路の向きを変える。道路を1本ずつ蛇行させない。
+		const auto tilt = [](double angle) { return Clamp(Sin(angle) * 1.5, -1., 1.); };
+		const Vec2 wide{tilt((local.y + .3 * local.x) / 172.0 + phase(4)), tilt((local.x - .3 * local.y) / 184.0 + phase(5))};
 		return (narrow * (settings.oldTownBend * old) + wide * (settings.suburbBend * (1 - old))) * calm;
 	}
 	void adaptBuilding(Building& building, const UrbanMorphology::Plan& plan, Vec2 local, uint32 roll)
@@ -490,8 +501,13 @@ namespace UrbanStructure
 		else if (use.district == UrbanMorphology::District::Housing ||
 				 use.district == UrbanMorphology::District::PlannedHousing)
 		{
-			const double detached =
-				Math::Lerp(settings.outerDetachedShare, settings.innerDetachedShare, intensity(plan, local));
+			const double peak = intensity(plan, local);
+			double detached = Math::Lerp(settings.outerDetachedShare, settings.innerDetachedShare, peak);
+			if (!plan.footprint.empty() && peak < .55)
+			{
+				// 駅から遠い庭付きの住宅地と、共同住宅が並ぶ既成市街地を混ぜない。
+				detached = Clamp(detached + (.85 - use.occupancy) * .58, 0., 1.);
+			}
 			building.type = choice < detached ? BuildingType::Detached
 											  : (choice < detached + (1 - detached) * settings.housingMidShare
 														? BuildingType::MidApartment

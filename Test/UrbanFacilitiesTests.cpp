@@ -123,11 +123,22 @@ void registerUrbanFacilitiesTests(TestRunner& runner)
 		town.name = U"施設試験市";
 		town.plan = UrbanMorphology::makePlan(UrbanMorphology::Origin::Castle, 0, {}, 42, true);
 		UrbanStructure::apply(town.plan, UrbanStructure::Type::Metropolitan);
+		const size_t initialParks = town.plan.neighborhoodParks.size();
 		RoadNetwork roads;
 		const Vec3 from{30900, 20, 32768}, to{34600, 20, 32768};
 		roads.addEdge(roads.addNode(from), roads.addNode(to), from.lerp(to, 1.0 / 3), from.lerp(to, 2.0 / 3),
 			RoadType::Arterial, 2);
 		DistrictRoads::generateSettlement(42, 0, town, DistrictRoads::extractKaido(town, roads, 2000), world, roads);
+		context.expect(town.plan.neighborhoodParks.size() > initialParks, U"住宅地に街区規模の公園ができる");
+		auto restoredPlan = town.plan;
+		restoredPlan.neighborhoodParks.clear();
+		UrbanStructure::restoreLayout(restoredPlan, UrbanStructure::saveLayout(town.plan));
+		context.expect(restoredPlan.neighborhoodParks.size() == town.plan.neighborhoodParks.size(), U"追加した公園も読み戻せる");
+		for (size_t index = initialParks; index < town.plan.neighborhoodParks.size(); ++index)
+		{
+			const auto& park = town.plan.neighborhoodParks[index];
+			context.expect(park.area() > 2000 && UrbanMorphology::isReservedGreen(restoredPlan, park.centroid()), U"公園の中心は読み込み後も緑地");
+		}
 		for (const auto& road : roads.edges())
 		{
 			if (road.id >= 0)
@@ -185,6 +196,8 @@ void registerUrbanFacilitiesTests(TestRunner& runner)
 				U"Every requested facility is produced on suitable streets: " + Format(static_cast<int>(type)));
 			report[U"buildings"][Format(static_cast<int>(type))] = counts[static_cast<int>(type)];
 		}
+		context.expect(counts[static_cast<int>(BuildingType::School)] > GenerationSettings::get().landmarks_schoolCount,
+			U"広い住宅地には市街化した面積に応じて学校を分散する");
 		PedestrianNetwork walking;
 		walking.rebuild(world, roads, access, trains);
 		int underground = 0, terminal = 0;
