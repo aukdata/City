@@ -76,6 +76,24 @@ public:
 		const double extent=reach.bankExtent;
 		if (sample.distance>sample.halfWidth+extent) { return original; }
 		const double bank=Max(0.0,sample.distance-sample.halfWidth);
+		// 谷底でも平野でも、緩流の大河川は同じ低水護岸・高水敷・堤防の断面で整地する。
+		// 川底の掘り下げは護岸で解消し、川裏は元の地盤高へなじませる。
+		const auto bankHeight = [&](double natural)
+		{
+			if (bank <= 0 || bank >= kLeveeOuterToe || !leveed(reach)) { return natural; }
+			// 格子の補間で護岸の肩が水面へ食い込まないよう、低水路の底を護岸の下まで延ばす。
+			if (bank < kBenchStart)
+			{
+				return Math::Lerp(Min(natural,sample.surface-.75),sample.surface+.2,
+					Clamp((bank-8.)/(kBenchStart-8.),0.,1.));
+			}
+			const double mix = Clamp((kLeveeOuterToe-bank)/(kLeveeOuterToe-kLeveeCrestOuter),0.,1.);
+			if (bank < kLeveeInnerToe)
+			{
+				return sample.surface+Math::Lerp(.2,1.35,Clamp((bank-kBenchStart)/5.,0.,1.));
+			}
+			return Math::Lerp(natural, sample.surface+leveeHeightAt(Min(bank,kLeveeCrestOuter)),mix);
+		};
 		const double target=sample.surface-GenerationSettings::get().rivers_bedDepth-reach.incision+bank*GenerationSettings::get().rivers_bankSlope;
 		if (extent>GenerationSettings::get().rivers_carveExtent)
 		{
@@ -92,7 +110,7 @@ public:
 			// 支谷同士の中間で遠い沢が尾根を切り落とさないよう、谷壁の外側で元の斜面へ戻す。
 			const double reachOut = Min(extent, 105. + sample.halfWidth * 9.);
 			const double t = Clamp((bank / reachOut - .35) / .65, 0., 1.);
-			return Math::Lerp(Min(original,envelope), original, t*t*(3-2*t));
+			return bankHeight(Math::Lerp(Min(original,envelope), original, t*t*(3-2*t)));
 		}
 		const double blendStart=Min(GenerationSettings::get().rivers_bankBlendStart,extent*.3);
 		const double blend=Clamp((bank-blendStart)/Max(1.0,extent-blendStart),0.0,1.0);
@@ -100,23 +118,14 @@ public:
 		const double lowland=Clamp((sample.surface+5-original)/5.0,0.0,1.0);
 		const double fan=Sin(Math::Pi*Clamp(bank/extent,0.0,1.0));
 		const double carved=cut+reach.alluvium*fan*lowland;
-		if (leveed(reach) && sample.distance>=sample.halfWidth && bank<=kLeveeOuterToe)
-		{
-			const double crest=bank<kLeveeCrestInner ? Clamp((bank-kLeveeInnerToe)/(kLeveeCrestInner-kLeveeInnerToe),0.0,1.0)
-				: bank<=kLeveeCrestOuter ? 1 : Clamp((kLeveeOuterToe-bank)/(kLeveeOuterToe-kLeveeCrestOuter),0.0,1.0);
-			// 堤防の川側は法尻まで河床から連続して上げる。水際の一列だけを一律に
-			// 水面より上へ持ち上げると、斜めの岸に地形格子と同じ周期の段差が残る。
-			const double apron = Max(0., kLeveeInnerToe - bank) * GenerationSettings::get().rivers_bankSlope;
-			return Max(carved,sample.surface+.25-apron+crest*GenerationSettings::get().rivers_leveeHeight);
-		}
-		return carved;
+		return bankHeight(carved);
 	}
 	/// @brief 平野の広い緩流は両岸に堤防を持つ。
 	static bool leveed(const Reach& reach)
 	{
 		const Vec3 delta=reach.end-reach.start;
 		// 潮位に達した末端で堤防が河口を弧状に塞がないようにする。
-		return reach.end.y > .1 && Min(reach.halfWidth,reach.endHalfWidth)>=42 && Abs(delta.y)/Max(.01,Vec2{delta.x,delta.z}.length())<.025 && Max(reach.start.y,reach.end.y)<180;
+		return reach.end.y > .1 && Min(reach.halfWidth,reach.endHalfWidth)>=32 && Abs(delta.y)/Max(.01,Vec2{delta.x,delta.z}.length())<.025 && Max(reach.start.y,reach.end.y)<180;
 	}
 	/// @brief 堤防の法尻から法尻までの範囲で、道路が下回ってはならない高さ（天端＋余裕）。範囲外は -∞。
 	/// @details 川を渡る道路は堤防を切り通さず、前後の堤防の天端に載って橋へ入る。
@@ -128,7 +137,15 @@ public:
 		return sample.surface+.25+GenerationSettings::get().rivers_leveeHeight+GenerationSettings::get().rivers_leveeBridgeMargin;
 	}
 	/// 水際から測った堤防の位置（m）。川表の法尻・天端の川側・天端の川裏側・川裏の法尻。
-	static constexpr double kLeveeInnerToe=18,kLeveeCrestInner=27,kLeveeCrestOuter=33,kLeveeOuterToe=43;
+	static constexpr double kBenchStart=13,kLeveeInnerToe=25,kLeveeCrestInner=35,kLeveeCrestOuter=41,kLeveeOuterToe=52;
+	static constexpr double kLeveeCenter=(kLeveeCrestInner+kLeveeCrestOuter)*.5;
+	/// @brief 高水敷から天端までの、水面を基準とした高さ [m]。
+	static double leveeHeightAt(double bank)
+	{
+		if (bank<kBenchStart) { return Math::Lerp(-.35,1.35,Clamp((bank-6.)/(kBenchStart-6.),0.,1.)); }
+		const double ramp=Clamp((bank-kLeveeInnerToe)/(kLeveeCrestInner-kLeveeInnerToe),0.,1.);
+		return Math::Lerp(1.35,.25+GenerationSettings::get().rivers_leveeHeight,ramp);
+	}
 private:
 	static int64 key(int x,int z) { return static_cast<int64>(x)*0x100000000LL+static_cast<uint32>(z); }
 	/// @brief 川1本と点の関係を求め、水際までの距離が最も近ければ結果を差し替える。

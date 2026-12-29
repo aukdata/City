@@ -12,6 +12,8 @@ namespace TerrainSurfaceGeometry
 		Float2 tex;
 	};
 
+	/// @brief 境界で位置とテクスチャ座標を同じ比率で補間する。
+	TerrainClipVertex lerpClipVertex(const TerrainClipVertex& a, const TerrainClipVertex& b, double t);
 	Float2 terrainUvAt(const Vec3& pos, int materialKey = 0);
 	TerrainClipVertex withMaterialUv(const TerrainClipVertex& src, int materialKey);
 	float signedAreaXZ(const Array<Vec2>& polygon);

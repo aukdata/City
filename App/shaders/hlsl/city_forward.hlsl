@@ -475,12 +475,15 @@ float4 Foliage_PS(s3d::PSInput input) : SV_TARGET
 float4 RiverBank_PS(s3d::PSInput input) : SV_TARGET
 {
 	float2 ground = input.worldPosition.xz;
-	float bankDistance = input.uv.x, width = max(1, input.uv.y);
+	float bankDistance = input.uv.x, width = clamp(input.uv.y,1,22);
+	// RiverNetwork の断面に合わせる。未整備の河原は幅22m以下。平野の堤防は川裏の法尻まで52m。
+	float managed = smoothstep(22,52,input.uv.y)*(1-smoothstep(50,52,bankDistance));
+	float aa = clamp(fwidth(bankDistance)*.55,.07,1.4);
 	float variation = sin(ground.x * .071 + sin(ground.y * .037)) * sin(ground.y * .061 + ground.x * .013);
 	// 乾いた河原には草が入り、湿った水際に砂利が残る。
 	float patch = valueNoise(ground / 27 + 9.6) * .65 + valueNoise(ground / 6.8) * .35;
 	float edge = bankDistance + variation * 2.3 + (patch - .5) * width * .75;
-	float coverage = 1 - smoothstep(width - 5, width + 2, edge);
+	float coverage = max(managed,1 - smoothstep(width - 5, width + 2, edge));
 	if (coverage < .008) discard;
 	float2 uv = float2(ground.x * .97237 - ground.y * .23345, ground.x * .23345 + ground.y * .97237) / 10;
 	float2 rotated = float2(-uv.y,uv.x) * .173 + float2(.31,.67);
@@ -490,7 +493,20 @@ float4 RiverBank_PS(s3d::PSInput input) : SV_TARGET
 	float3 stones = gravel * soil * (.88 + patch * .24 + variation * .065);
 	float grass = dry * smoothstep(.30,.71,patch + .13*variation);
 	float3 reed = lerp(float3(.052,.084,.029),float3(.117,.139,.052),valueNoise(ground/4.5));
-	return shadeCity(input,float4(lerp(stones,reed,grass),coverage));
+	float3 shore = lerp(stones,reed,grass);
+	// 低水護岸、草地と散策路、芝張りの堤防、舗装した管理用通路。
+	float joint = smoothstep(.41,.48,abs(frac(bankDistance*.75)-.5)) * (1-smoothstep(.1,.6,aa));
+	float3 blocks = float3(.24,.234,.207)*(.81+.21*patch-.32*joint) + gravel*.09;
+	float3 meadow = lerp(float3(.093,.137,.045),float3(.224,.253,.104),patch) * (.88+.20*valueNoise(ground/2.8));
+	float3 grassSlope = meadow * lerp(.85,1.15,smoothstep(35,41,bankDistance));
+	float trail = 1-smoothstep(1.1-aa,1.1+aa,abs(bankDistance-18.8));
+	float3 bench = lerp(meadow,float3(.297,.267,.202)+gravel*.09,trail);
+	float3 works = lerp(blocks,bench,smoothstep(12.8-aa,12.8+aa,bankDistance));
+	works = lerp(works,grassSlope,smoothstep(25-aa,25+aa,bankDistance));
+	float crest = abs(bankDistance-38);
+	float3 pavement = lerp(float3(.095,.095,.088)+gravel*.045,float3(.32,.31,.284),smoothstep(2.1-aa,2.1+aa,crest));
+	works = lerp(works,pavement,1-smoothstep(2.55-aa,2.55+aa,crest));
+	return shadeCity(input,float4(lerp(shore,works,managed*smoothstep(5,7,bankDistance)),coverage));
 }
 
 float4 River_PS(s3d::PSInput input) : SV_TARGET

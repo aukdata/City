@@ -186,6 +186,54 @@ namespace
 		bool facility=false;
 	};
 
+	/// @brief 道路を除いた岸を水際からの距離で分割し、粗い地形格子の間にも天端の両肩を通す。
+	void appendBankSection(MeshData& mesh, const RiverNetwork& rivers, Array<TerrainClipVertex>& piece)
+	{
+		if (piece.isEmpty()) { return; }
+		const auto emit = [&](Array<TerrainClipVertex>& part)
+		{
+			if (part.size()<3) { return; }
+			for (auto& v : part)
+			{
+				const double bank = v.tex.x;
+				if (v.tex.y<=22 || bank<6. || bank>=RiverNetwork::kLeveeOuterToe) { continue; }
+				const auto river = rivers.nearest(v.pos.xz());
+				if (river.reach<0) { continue; }
+				const double fade = Clamp((v.tex.y-22.)/(RiverNetwork::kLeveeOuterToe-22.),0.,1.)
+					* Clamp((RiverNetwork::kLeveeOuterToe-bank)/(RiverNetwork::kLeveeOuterToe-RiverNetwork::kLeveeCrestOuter),0.,1.);
+				const double surface = river.surface + RiverNetwork::leveeHeightAt(bank) + .04;
+				v.pos.y += Max(0.,surface-v.pos.y)*fade;
+			}
+			appendPolygonAsTriangles(part,mesh.vertices,mesh.indices);
+		};
+		if (piece.any([](const TerrainClipVertex& v) { return v.tex.y>22; }))
+		{
+			for (const double boundary : {6.,RiverNetwork::kBenchStart,RiverNetwork::kLeveeInnerToe,
+				RiverNetwork::kLeveeCrestInner,RiverNetwork::kLeveeCrestOuter,RiverNetwork::kLeveeOuterToe})
+			{
+				if (piece.none([&](const TerrainClipVertex& v) { return v.tex.x>boundary; })) { break; }
+				if (piece.none([&](const TerrainClipVertex& v) { return v.tex.x<boundary; })) { continue; }
+				Array<TerrainClipVertex> inner, outer;
+				auto prev=piece.back();
+				for (const auto& v : piece)
+				{
+					if ((prev.tex.x-boundary)*(v.tex.x-boundary)<0)
+					{
+						const auto cross=lerpClipVertex(prev,v,(boundary-prev.tex.x)/(v.tex.x-prev.tex.x));
+						inner << cross;
+						outer << cross;
+					}
+					if (v.tex.x<=boundary) { inner << v; }
+					if (v.tex.x>=boundary) { outer << v; }
+					prev=v;
+				}
+				emit(inner);
+				piece=std::move(outer);
+			}
+		}
+		emit(piece);
+	}
+
 	/// @brief Cache terrain-aligned gravel beds and banks with a smooth fade into grass.
 	void appendRiverBanks(LandscapeGeometry& groups, const Chunk& chunk, const RiverNetwork& rivers,
 		const Array<LandRoadMask>& masks, size_t roadMaskCount)
@@ -195,7 +243,8 @@ namespace
 		Grid<bool> candidates(HEIGHT_CELLS, HEIGHT_CELLS, false);
 		for (const auto& reach : rivers.reaches)
 		{
-			const double margin = Max(reach.halfWidth, reach.endHalfWidth) + 30;
+			const double margin = Max(reach.halfWidth, reach.endHalfWidth)
+				+ (RiverNetwork::leveed(reach) ? RiverNetwork::kLeveeOuterToe+8 : 30.);
 			const double left = Min(reach.start.x, reach.end.x) - margin, right = Max(reach.start.x, reach.end.x) + margin;
 			const double top = Min(reach.start.z, reach.end.z) - margin, bottom = Max(reach.start.z, reach.end.z) + margin;
 			if (right < origin.x || left > origin.x + CHUNK_SIZE || bottom < origin.z || top > origin.z + CHUNK_SIZE) { continue; }
@@ -219,7 +268,8 @@ namespace
 				if (river.reach >= 0)
 				{
 					banks[{col,row}] = Float2{static_cast<float>(river.distance - river.halfWidth),
-						static_cast<float>(Clamp(river.halfWidth * .24 + 7, 9.0, 22.0))};
+						static_cast<float>(RiverNetwork::leveed(rivers.reaches[river.reach]) ? RiverNetwork::kLeveeOuterToe
+						: Clamp(river.halfWidth * .24 + 7, 9.0, 22.0))};
 				}
 				sampled[{col,row}] = true;
 			}
@@ -251,7 +301,7 @@ namespace
 					pieces = std::move(remainder);
 				}
 				MeshData& bank = groups[138];
-				for (const auto& piece : pieces) { appendPolygonAsTriangles(piece,bank.vertices,bank.indices); }
+				for (auto& piece : pieces) { appendBankSection(bank,rivers,piece); }
 			}
 		}
 	}
@@ -989,7 +1039,7 @@ namespace
 	}
 	/// @brief 町なかの空き区画を、家庭菜園・砂利の月極駐車場・雑草地に使い分ける。向きは隣の家に揃える。
 	template<class HeightSource>
-	void appendVacantLotUse(LandscapeGeometry& groups, const Chunk& chunk, const HeightSource& world,
+	void appendVacantLotUse(LandscapeGeometry& groups, const Chunk& chunk, const HeightSource& world, const RiverNetwork& rivers,
 		const Array<LandRoadMask>& roadMasks)
 	{
 		if (!groups.surfaces || chunk.zoneMap.isEmpty()) { return; }
@@ -1066,6 +1116,7 @@ namespace
 				center=chunkOrigin+Vec2{(col+.5)*16,(row+.5)*16}+(along*kShifts[attempt].x+across*kShifts[attempt].y)*kShift;
 				Array<Vec2> candidate{center-along*length-across*width,center+along*length-across*width,center+along*length+across*width,center-along*length+across*width};
 				if (!clearOfPatches({candidate[0],candidate[1],candidate[2],candidate[3],center})) { continue; }
+				if (candidate.any([&](Vec2 p) { return std::isfinite(rivers.leveeRoadFloor(p)); })) { continue; }
 				const double roadClearance=kLotHalf*(attempt==0 ? .6 : 1.0);
 				if (roadMasks.any([&](const auto& road) { return Circle{center,roadClearance}.intersects(road.shape); })) { continue; }
 				outline=std::move(candidate);
@@ -2039,7 +2090,7 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildLandscapeMeshData(cons
 	LandscapeGeometry groups;
 	groups.surfaces = !treesOnly; groups.planting = treesOnly;
 	for (const auto& patch : chunk.landPatches) { appendLandPatchMesh(groups,heights,chunk,patch,masks); }
-	appendVacantLotUse(groups,chunk,heights,masks);
+	appendVacantLotUse(groups,chunk,heights,rivers,masks);
 	if (sourceWater) { appendRiverBanks(groups,chunk,rivers,masks,roadMaskCount); }
 	stats.patchesMilliseconds = timer.msF() - stats.masksMilliseconds;
 	if (woodland && treesOnly)
@@ -2104,7 +2155,7 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 	if (includeLandscape)
 	{
 		for (const LandPatch& patch : chunk.landPatches) { appendLandPatchMesh(groups, world, chunk, patch, roadMasks); }
-		appendVacantLotUse(groups, chunk, world, roadMasks);
+		appendVacantLotUse(groups, chunk, world, input.rivers, roadMasks);
 		if (input.sourceWater) { appendRiverBanks(groups,chunk,input.rivers,roadMasks,roadMasks.size()); }
 		if (input.woodland)
 		{

@@ -288,7 +288,7 @@ namespace UrbanFacilities
 							}
 							const double height =
 								world.sampleHeight(static_cast<float>(point.x), static_cast<float>(point.y));
-							dry &= height >
+							dry &= !std::isfinite(world.rivers().leveeRoadFloor(point)) && height >
 								   world.waterPlanningHeight(point.x, point.y) + settings.development_buildingFreeboard;
 							low = Min(low, height);
 							high = Max(high, height);

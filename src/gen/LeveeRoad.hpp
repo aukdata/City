@@ -68,16 +68,16 @@ namespace LeveeRoad
 					const Vec3 delta=reach.end-reach.start;
 					const Vec2 flow{delta.x,delta.z};
 					const double run=flow.length();
-					if (run<.5 || Max(reach.start.y,reach.end.y)>185) { break; }
+					if (run<.5 || !RiverNetwork::leveed(reach)) { break; }
 					const Vec2 normal{flow.y/run,-flow.x/run};
-					const Vec3 end=reach.end+Vec3{normal.x*side*(reach.endHalfWidth+30),0,
-						normal.y*side*(reach.endHalfWidth+30)};
+					const Vec3 end=reach.end+Vec3{normal.x*side*(reach.endHalfWidth+RiverNetwork::kLeveeCenter),0,
+						normal.y*side*(reach.endHalfWidth+RiverNetwork::kLeveeCenter)};
 					if (points.isEmpty())
 					{
-						const Vec3 begin=reach.start+Vec3{normal.x*side*(reach.halfWidth+30),0,
-							normal.y*side*(reach.halfWidth+30)};
+						const Vec3 begin=reach.start+Vec3{normal.x*side*(reach.halfWidth+RiverNetwork::kLeveeCenter),0,
+							normal.y*side*(reach.halfWidth+RiverNetwork::kLeveeCenter)};
 						const double ground=world.sampleHeight(static_cast<float>(begin.x),static_cast<float>(begin.z));
-						points << Vec3{begin.x,ground+.15,begin.z};
+						points << Vec3{begin.x,Max(ground,reach.start.y+RiverNetwork::leveeHeightAt(RiverNetwork::kLeveeCenter))+.15,begin.z};
 					}
 					length+=run;
 					if (length-lastPoint>=88 || length>=560)
@@ -86,7 +86,7 @@ namespace LeveeRoad
 						const double water=world.waterPlanningHeight(end.x,end.z);
 						if (end.x<300 || end.z<300 || end.x>WORLD_SIZE-300 || end.z>WORLD_SIZE-300
 							|| ground<water-.2 || ground>reach.end.y+20) { break; }
-						const Vec3 roadPoint{end.x,ground+.15,end.z};
+						const Vec3 roadPoint{end.x,Max(ground,reach.end.y+RiverNetwork::leveeHeightAt(RiverNetwork::kLeveeCenter))+.15,end.z};
 						if (roadPoint.xz().distanceFrom(points.back().xz())<35
 							|| roadPoint.xz().distanceFrom(points.back().xz())>175) { break; }
 						points << roadPoint;

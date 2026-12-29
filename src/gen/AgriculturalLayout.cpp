@@ -21,7 +21,7 @@ namespace AgriculturalLayout
 		{
 			if (point.x<0 || point.y<0 || point.x>=WORLD_SIZE || point.y>=WORLD_SIZE) { return false; }
 			const auto river=world.rivers().nearest(point);
-			if (river.reach>=0 && river.distance<=river.halfWidth+(river.halfWidth>=42 ? 45 : 18)) { return false; }
+			if (river.reach>=0 && river.distance<=river.halfWidth+(RiverNetwork::leveed(world.rivers().reaches[river.reach]) ? RiverNetwork::kLeveeOuterToe+2. : 18.)) { return false; }
 			const Point cell{static_cast<int>(point.x/kCellSize),static_cast<int>(point.y/kCellSize)};
 			const auto* chunk=world.getChunk({cell.x/ZONE_CELLS,cell.y/ZONE_CELLS});
 			if (!chunk) { return false; }

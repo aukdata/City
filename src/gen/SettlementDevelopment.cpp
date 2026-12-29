@@ -1203,7 +1203,8 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 		for (const Vec2& corner : footprint)
 		{
 			const float height = m_world.sampleHeight(static_cast<float>(corner.x), static_cast<float>(corner.y));
-			if (height<m_world.waterPlanningHeight(corner.x,corner.y)+GenerationSettings::get().development_buildingFreeboard) { ++rejectedSlope; return false; }
+			if (std::isfinite(m_world.rivers().leveeRoadFloor(corner))
+				|| height<m_world.waterPlanningHeight(corner.x,corner.y)+GenerationSettings::get().development_buildingFreeboard) { ++rejectedSlope; return false; }
 			minHeight = Min(minHeight, height);
 			maxHeight = Max(maxHeight, height);
 		}
@@ -2335,7 +2336,7 @@ int SettlementDevelopment::placeOpenParking(const Array<StreetBlocks::Block>& bl
 			double lowest = Math::Inf, highest = -Math::Inf;
 			for (const Vec2 corner : quad)
 			{
-				if (!block.contains(corner)) { return false; }
+				if (!block.contains(corner) || std::isfinite(m_world.rivers().leveeRoadFloor(corner))) { return false; }
 				const double height = m_world.sampleHeight(static_cast<float>(corner.x), static_cast<float>(corner.y));
 				lowest = Min(lowest, height); highest = Max(highest, height);
 			}
