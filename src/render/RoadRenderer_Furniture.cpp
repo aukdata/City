@@ -10,6 +10,14 @@ using MeshGeometry::appendOrientedBox;
 /// @file
 /// @brief 電柱・沿道設備・排水設備の構築。
 
+void RoadRenderer::appendLamps(Array<Float4>& lamps) const
+{
+	for (const auto& [edge,batches] : m_streetFurnitureCache)
+	{
+		for (const auto& batch : batches) { if (!batch.lamps.isEmpty()) { lamps.append(batch.lamps); } }
+	}
+}
+
 namespace
 {
 	/// @brief At acute merges, an approach sidewalk must not continue inside its
@@ -46,6 +54,12 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 	MeshData barrierMd;
 	MeshData barrierGlassMd;
 	MeshData lampMd;
+	Array<Float4> lights;
+	const auto lamp=[&](Vec3 center, Float3 size, float yaw, float kind)
+	{
+		appendOrientedBox(lampMd,center,size,yaw);
+		lights << Float4{Float3{center},kind};
+	};
 	const auto mountain=MountainRoadGeometry::build(edge,bezier,world,guardRail,range.sStart,range.sEnd);
 
 	for (size_t partIndex = 0; partIndex < edge.parts.size(); ++partIndex)
@@ -108,6 +122,10 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 					vertex.pos.z = static_cast<float>(anchorZ + (vertex.pos.z-anchorZ)*taper);
 				}
 				appendMeshData(poleMd,shaft);
+				// 車道に向けた電柱共架の防犯灯。変圧器より下に短い支持腕を出す。
+				const Vec3 arm=Vec3{right.x,0,right.y}*(offset>0 ? -1. : 1.);
+				appendOrientedBox(roadsideMd,poleCenter+arm*.42+Vec3{0,.21,0},Float3{.09f,.095f,.90f},yaw);
+				lamp(poleCenter+arm*.84+Vec3{0,.12,0},{.20f,.095f,.55f},yaw,2.f);
 				for (const double level : { 3.6, 2.8 })
 				{
 					appendOrientedBox(roadsideMd,poleCenter+Vec3{0,level,0},Float3{1.9f,0.10f,0.13f},armYaw);
@@ -201,7 +219,7 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 				const Vec3 base{ anchorX, groundY, anchorZ };
 				appendCylinder(markerMd, base + Vec3{ 0, 5.0, 0 }, 0.09, 10.0, 10);
 				appendOrientedBox(markerMd, base + Vec3{ right.x * 0.9, 9.9, right.y * 0.9 }, Float3{ 0.08f, 0.08f, 1.8f }, yaw);
-				appendOrientedBox(lampMd, base + Vec3{ right.x * 1.8, 9.82, right.y * 1.8 }, Float3{ 0.32f, 0.12f, 0.62f }, yaw);
+				lamp(base + Vec3{ right.x * 1.8, 9.82, right.y * 1.8 }, Float3{ 0.32f, 0.12f, 0.62f }, yaw,3.f);
 			}
 			else if (part.defId == U"expressway_sos")
 			{
@@ -281,7 +299,7 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 	if (!whiteReflectorMd.vertices.isEmpty()) { batches << LaneLineMeshData{ ColorF{ 0.96, 0.96, 0.94 }.removeSRGBCurve(), std::move(whiteReflectorMd) }; }
 	if (!barrierMd.vertices.isEmpty()) { batches << LaneLineMeshData{ ColorF{ 0.62, 0.66, 0.66 }.removeSRGBCurve(), std::move(barrierMd) }; }
 	if (!barrierGlassMd.vertices.isEmpty()) { batches << LaneLineMeshData{ ColorF{ 0.72, 0.84, 0.86 }.removeSRGBCurve(), std::move(barrierGlassMd) }; }
-	if (!lampMd.vertices.isEmpty()) { batches << LaneLineMeshData{ ColorF{ 0.95, 0.92, 0.78 }.removeSRGBCurve(), std::move(lampMd) }; }
+	if (!lampMd.vertices.isEmpty()) { batches << LaneLineMeshData{ ColorF{ 0.95, 0.92, 0.78 }.removeSRGBCurve(), std::move(lampMd),false,std::move(lights) }; }
 	if (!guideGreenMd.vertices.isEmpty()) { batches << LaneLineMeshData{ ColorF{ 0.0, 0.43, 0.29 }.removeSRGBCurve(), std::move(guideGreenMd) }; }
 	return batches;
 }
@@ -299,6 +317,6 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildStreetFurnitureBatches(con
 	for(const auto p:{curve.p0,curve.p1,curve.p2,curve.p3}) { lower.x=Min(lower.x,p.x);lower.y=Min(lower.y,p.z);upper.x=Max(upper.x,p.x);upper.y=Max(upper.y,p.z); }
 	HeightSnapshot heights{world,RectF{lower,upper-lower}.stretched(equipmentPadding(edge))};
 	Array<LaneLineBatch> batches;
-	for(auto& data:buildFurnitureMeshData(resolved,curve,heights,MountainRoadGeometry::planGuardRail(network,world,edge),marginA,marginB)) { batches << LaneLineBatch{data.color,data.mesh,data.cable}; }
+	for(auto& data:buildFurnitureMeshData(resolved,curve,heights,MountainRoadGeometry::planGuardRail(network,world,edge),marginA,marginB)) { batches << LaneLineBatch{data.color,data.mesh,data.cable,std::move(data.lamps)}; }
 	return batches;
 }

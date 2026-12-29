@@ -11,6 +11,9 @@ public:
 	void update(const BasicCamera3D& camera, Vec3 focus, Vec3 sunDirection,
 		double daylight, uint64 geometryRevision, const std::function<void(Vec3, double)>& drawCasters,
 		const std::function<void(Vec3, double)>& drawDynamicCasters = {});
+	/// @brief 夜間、表示中心付近の照明を街路・駅の実際の灯具から収集する。
+	void updateLamps(Vec3 focus, double hour, double daylight, uint64 revision,
+		const std::function<void(Array<Float4>&)>& collect);
 	void bind() const;
 	/// @brief 紅葉の進み（0: 緑〜1: 盛り）。広葉樹の樹冠と遠景の森の色に使う。
 	void setAutumn(double amount) { m_parameters->terrainVariation.y = static_cast<float>(Clamp(amount, 0.0, 1.0)); }
@@ -36,7 +39,10 @@ private:
 		Float4 dynamicShadow{ 0, 0, 0, 0 };
 		Float4 altitudeBands{ 850, 1700, 1900, 2200 };
 		Float4 terrainVariation{ 35, 0, 0, 0 };
+		Float4 night{0,0,0,0}; ///< 照明地図の原点 x,z、点灯率、夜間の営業・在宅率
 	};
+	DynamicTexture m_lampGrid;
+	uint64 m_lampRevision=0;
 	PixelShader m_buildingShader;
 	PixelShader m_depthShader, m_forwardShader, m_terrainShader,m_fieldShader,m_paddyShader,m_foliageShader;
 	RenderTexture m_shadowMap, m_dynamicShadowMap;

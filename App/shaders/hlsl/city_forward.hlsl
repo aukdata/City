@@ -133,6 +133,7 @@ cbuffer CityParameters : register(b4)
 	float4 g_dynamicShadow;
 	float4 g_altitudeBands;
 	float4 g_terrainVariation;
+	float4 g_night; // local grid origin (XZ), lamp brightness, evening occupancy
 }
 
 float Depth_PS(s3d::PSInput input) : SV_TARGET
@@ -164,6 +165,38 @@ float shadowVisibility(float3 position, float3 normal)
 	return lerp(1, lit / 9, g_shadowParameters.w * border);
 }
 
+// One row of six lights per 8 m tile. The two height bytes distinguish lamps
+// mounted on the viaduct, platform and street even at the same XZ coordinate.
+Texture2D g_lamps : register(t6);
+float3 nearbyLamps(float3 p, float3 normal)
+{
+	float2 local=p.xz-g_night.xy;
+	float2 tile=floor(local/8);
+	if (any(tile<0) || any(tile>=128)) return 0;
+	float2 center=(tile+.5)*8-local;
+	float3 light=0;
+	[loop] for (int i=0; i<6; ++i)
+	{
+		float4 record=round(g_lamps.Load(int3(tile.x*6+i,tile.y,0))*255);
+		float kind=floor(record.w/64);
+		if (kind<.5) break;
+		float height=((record.w-64*kind)*256+record.z-256)*.25;
+		float2 horizontal=center+(record.xy-128)/6;
+		float3 ray=float3(horizontal.x,height-p.y,horizontal.y);
+		float d2=dot(ray,ray);
+		float radius=kind==3 ? 15 : (kind==2 ? 12 : 8);
+		float down=smoothstep(-.1,.65,ray.y)*(1-smoothstep(radius*.64,radius,ray.y));
+		float facing=saturate(dot(normal,ray)*rsqrt(max(.01,d2)));
+		float edge=saturate(1-d2/(radius*radius));
+		float3 tint=kind==1 ? float3(1,.9,.72) : (kind==2 ? float3(.88,.94,1) : float3(1,.72,.41));
+		float power=kind==3 ? 136 : (kind==2 ? 24 : 16);
+		light+=tint*(down*(.12+.88*facing)*edge*edge*power/(4+d2));
+		// The lenses on utility poles are batched with ordinary street furniture.
+		if (kind>1) light+=tint*(1-smoothstep(.05,.135,d2))*2.2;
+	}
+	return light*(1-smoothstep(450,508,max(abs(local.x-512),abs(local.y-512))));
+}
+
 float4 shadeCity(s3d::PSInput input, float4 albedo)
 {
 	float3 normal = normalize(input.normal);
@@ -175,6 +208,7 @@ float4 shadeCity(s3d::PSInput input, float4 albedo)
 	float3 halfVector = normalize(view + g_sunDirection);
 	float3 specular = CalculateSpecularReflection(normal, halfVector, max(8, g_shininess), dot(normal, g_sunDirection), sunlight, g_specularColor * 0.35);
 	float3 color = diffuse + specular + g_emissionColor;
+	[branch] if (g_night.z>0) color+=albedo.rgb*g_night.z*nearbyLamps(input.worldPosition,normal);
 	float transmittance = exp(-g_fogColorDensity.w * distance(g_eyePosition, input.worldPosition));
 	return float4(lerp(g_fogColorDensity.rgb, color, transmittance), albedo.a);
 }
@@ -182,6 +216,17 @@ float4 shadeCity(s3d::PSInput input, float4 albedo)
 float4 Shading_PS(s3d::PSInput input) : SV_TARGET
 {
 	return shadeCity(input, GetDiffuseColor(input.uv));
+}
+
+// Backlit station names and shop signs retain the texture's actual lettering.
+float4 Illuminated_PS(s3d::PSInput input) : SV_TARGET
+{
+	float4 albedo=GetDiffuseColor(input.uv);
+	float4 color=shadeCity(input,albedo);
+	float3 glow=g_hasTexture ? albedo.rgb*(.11+.62*g_night.w)
+		: (albedo.r>.55 ? float3(1.5,1.4,1.11) : float3(.30,.22,.135)*(.42+.58*g_night.w));
+	color.rgb+=glow*g_night.z*exp(-g_fogColorDensity.w*distance(g_eyePosition,input.worldPosition));
+	return color;
 }
 
 float hash21(float2 p)
@@ -669,6 +714,7 @@ float4 Building_PS(s3d::PSInput input) : SV_TARGET
 	input.uv.x -= baked;
 	float variant = baked > .5 ? baked : g_buildingTint.x;
 	float4 albedo = GetDiffuseColor(input.uv);
+	float3 source=albedo.rgb;
 	albedo.rgb = buildingVariant(albedo.rgb, normalize(input.normal), variant);
 	float glass = g_hasTexture * smoothstep(.008,.035,albedo.b-albedo.r) * (1-smoothstep(.10,.25,albedo.r)) * (1-smoothstep(.1,.4,abs(input.normal.y)));
 	float3 view = normalize(g_eyePosition-input.worldPosition);
@@ -677,7 +723,30 @@ float4 Building_PS(s3d::PSInput input) : SV_TARGET
 	float3 sky = lerp(float3(.13,.16,.18),float3(.34,.47,.59),smoothstep(-.18,.6,reflected.y));
 	float shade = .88+.12*sin(reflected.x*23+reflected.z*11);
 	albedo.rgb = lerp(albedo.rgb,sky*shade,glass*fresnel);
-	return shadeCity(input,albedo);
+	float4 color=shadeCity(input,albedo);
+	[branch] if (g_night.z>0 && g_hasTexture && abs(input.normal.y)<.25)
+	{
+		// Use the original blue-grey glazing, before wall paint and sky reflection.
+		float blue=source.b-source.r, green=source.g-source.r;
+		float glassBlue=smoothstep(.021,.051,blue)*smoothstep(.009,.024,green);
+		// Shop and office tiles are grey-blue too. Glazed office panes in the atlas
+		// have a much brighter sky reflection than the tiles, homes are green-grey.
+		float office=glassBlue*smoothstep(.38,.60,source.b);
+		float apartment=smoothstep(.016,.037,green)*smoothstep(.004,.024,blue)
+			*(1-smoothstep(.006,.019,source.b-source.g))*smoothstep(.12,.31,source.g);
+		float mask=variant>40 ? glassBlue*(1-smoothstep(.16,.24,source.r)) : max(office,apartment);
+		float3 p=input.worldPosition;
+		float along=dot(p.xz,normalize(float2(-input.normal.z,input.normal.x)));
+		float2 room=float2(along/(variant>40 ? 4.85 : 4.3),p.y/3.4)+variant*7;
+		float occupied=valueNoise(room);
+		float threshold=variant>40 ? .52*g_night.w : .57*(.49+.51*g_night.w);
+		float on=1-smoothstep(threshold-.14,threshold+.14,occupied);
+		float r=valueNoise(room+float2(76,341));
+		float3 tint=lerp(float3(1,.52,.21),float3(.8,.91,1),saturate(r*1.18+(variant>40 ? .38 : -.28)));
+		float intensity=lerp(.045,.31,valueNoise(room+float2(28,1)))*lerp(.44,1,saturate(source.b*7))*(variant>40 ? 1.45 : 1.12);
+		color.rgb+=tint*(g_night.z*mask*on*intensity*exp(-g_fogColorDensity.w*distance(g_eyePosition,p)));
+	}
+	return color;
 }
 
 // Color is instance data, so thousands of differently painted cars share a draw.

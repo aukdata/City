@@ -19,7 +19,9 @@ public:
 	void preloadModels();
 	void renderTracks(const TrainNetwork& network,const World& world,Vec3 eye,const RoadNetwork& roads);
 
-	/// @brief 駅前の樹木と舗装を街路の材質に合わせる。
+	/// @brief 駅前広場・改札・ホームの灯具を照明用に集める。
+	void appendLamps(Array<Float4>& lamps) const;
+	/// @brief 駅の舗装と樹木の材質。
 	void setStationShaders(const PixelShader& foliage,const PixelShader& pavement)
 	{
 		m_foliageShader=foliage;
@@ -63,12 +65,13 @@ private:
 		std::array<Mesh,RailFacilities::Count> parts, distant;
 		Array<std::pair<Mesh,String>> signs;
 		Array<TreeInstance> trees;
+		Array<Float4> lamps;
 	};
 	FacilityDraw buildFacility(const RailFacilities::Geometry& geometry);
 	void drawFacility(const FacilityDraw& draw,Vec3 eye,double distanceSq,bool shadow);
 	void drawInfrastructure(const TrainNetwork& network,const World& world,Vec3 eye,double shadowRadius);
 	uint64 m_geometryRevision = 0;
-	PixelShader m_foliageShader,m_pavementShader,m_stationAsphalt;
+	PixelShader m_foliageShader,m_pavementShader,m_stationAsphalt,m_illuminated;
 	TreeInstanceRenderer m_stationTrees;
 	size_t m_facilityEdgeCount = 0;
 	HashTable<int,FacilityDraw> m_stations;

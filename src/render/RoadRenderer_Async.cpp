@@ -68,7 +68,7 @@ RoadRenderer::DetailResult RoadRenderer::buildDetails(const DetailInput& input)
 	{
 		for (auto& slice : MeshUploadSlices::split(std::move(data.mesh)))
 		{
-			result.furniture << LaneLineMeshData{data.color, std::move(slice), data.cable};
+			result.furniture << LaneLineMeshData{data.color, std::move(slice), data.cable, std::move(data.lamps)};
 		}
 	}
 	result.signs = buildSnapshotSigns(input);
@@ -110,7 +110,7 @@ void RoadRenderer::uploadCompletedDetails()
 		while (job.furnitureIndex < result.furniture.size() && timer.msF() < kUploadBudgetMs)
 		{
 			auto& data = result.furniture[job.furnitureIndex++];
-			job.uploaded << LaneLineBatch{data.color, data.mesh, data.cable};
+			job.uploaded << LaneLineBatch{data.color, data.mesh, data.cable,std::move(data.lamps)};
 			data.mesh = {};
 		}
 		while (job.furnitureIndex == result.furniture.size() && job.guideIndex < result.guides.size()
@@ -167,7 +167,7 @@ void RoadRenderer::preloadDetails(const RoadNetwork& network, const World& world
 		{
 			if (!inputs[i]) { continue; }
 			Array<LaneLineBatch> furniture; Array<GuideSignDraw> guides;
-			for (const auto& data : results[i].furniture) { furniture << LaneLineBatch{data.color, data.mesh, data.cable}; }
+			for (const auto& data : results[i].furniture) { furniture << LaneLineBatch{data.color, data.mesh, data.cable,data.lamps}; }
 			for (const auto& data : results[i].guides) { guides << uploadGuideSign(data); }
 			const int id = edges[start + i];
 			m_streetFurnitureCache[id] = std::move(furniture);

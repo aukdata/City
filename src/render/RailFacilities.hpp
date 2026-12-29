@@ -8,7 +8,7 @@ namespace RailFacilities
 {
 	enum Material : size_t { Concrete, Roof, Steel, Glass, Tactile, Timber, Light, Ballast, Paving, Asphalt, Greenery, WhiteLine, FenceMesh, ShopSign, Recess, Sash, Count };
 	struct Sign { Vec3 center, along; String text; double width = 3.2; };
-	struct Geometry { std::array<MeshData,Count> parts; Array<Sign> signs; Array<TreeInstance> trees; };
+	struct Geometry { std::array<MeshData,Count> parts; Array<Sign> signs; Array<TreeInstance> trees; Array<Float4> lamps; };
 	Geometry station(const TrainNetwork& network, const World& world, int stationId);
 	Geometry depot(const TrainNetwork& network, const World& world, const RailDepot& depot);
 	Array<Train> parkedTrains(const TrainNetwork& network);

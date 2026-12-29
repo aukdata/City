@@ -92,6 +92,8 @@ public:
 	void synchronizeTerrainChanges(const World& world, const RoadNetwork& network);
 	/// @brief 駅と街路で同じ舗石の寸法、質感を使う。
 	[[nodiscard]] const PixelShader& pavementShader() const { return m_pavementPS; }
+	/// @brief 電柱の防犯灯と道路照明の位置を近景キャッシュから取り出す。
+	void appendLamps(Array<Float4>& lamps) const;
 	[[nodiscard]] uint64 geometryRevision() const { return m_geometryRevision; }
 
 	/// @brief 信号機を描画する
@@ -163,13 +165,14 @@ public:
 	struct LaneLineBatch
 	{
 		LaneLineBatch() = default;
-		LaneLineBatch(const ColorF& batchColor, const MeshData& data, bool isCable = false)
-			: color{ batchColor }, mesh{ data }, cable{ isCable }, source{ isCable ? nullptr : std::make_shared<const MeshData>(data) } {}
+		LaneLineBatch(const ColorF& batchColor, const MeshData& data, bool isCable = false, Array<Float4> lights = {})
+			: color{ batchColor }, mesh{ data }, cable{ isCable }, lamps{ std::move(lights) }, source{ isCable ? nullptr : std::make_shared<const MeshData>(data) } {}
 		ColorF color; Mesh mesh; bool cable = false;
+		Array<Float4> lamps;
 		std::shared_ptr<const MeshData> source; ///< 区画ごとにまとめて描く時の材料。電線は別のシェーダなので持たない
 	};
 	/// @brief CPU-only equipment geometry, safe to construct on workers.
-	struct LaneLineMeshData { ColorF color; MeshData mesh; bool cable=false; };
+	struct LaneLineMeshData { ColorF color; MeshData mesh; bool cable=false; Array<Float4> lamps; };
 	void setAsyncDetails(bool enabled) { m_asyncDetails=enabled; }
 	[[nodiscard]] size_t pendingDetailJobs() const { return m_detailJobs.size(); }
 	/// @brief Whether a complete, current equipment snapshot has been published.

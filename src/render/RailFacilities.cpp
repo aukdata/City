@@ -12,6 +12,16 @@ namespace RailFacilities
 			RailStructure::prism(mesh,frame.point(0,0,center.z-size.z*.5),frame.point(0,0,center.z+size.z*.5),
 				frame.right,frame.right,center.x,size.x*.5,center.y+size.y*.5,center.y-size.y*.5);
 		}
+		/// @brief 灯具は同じ基準点を照明地図と立体形状の両方に使う。
+		void fixture(Geometry& geometry,Material material,const RailwaySite::Frame& frame,Vec3 center,Vec3 size)
+		{
+			box(geometry.parts[material],frame,center,size);
+			if (material==Light)
+			{
+				const Vec3 p=frame.point(center.x,center.y,center.z);
+				geometry.lamps << Float4{Float3{p},1.f};
+			}
+		}
 		void gable(MeshData& mesh, const RailwaySite::Frame& frame, double left, double right, double start, double end, double eave, double ridge)
 		{
 			const double middle = (left+right)*.5;
@@ -142,7 +152,7 @@ namespace RailFacilities
 			const auto ground = [&](double x,double z) { return groundAt(world,surface.point(x,0,z)) - surface.origin.y; };
 			const auto furniture = [&](Material material,Vec3 position,Vec3 size)
 			{
-				position.y += ground(position.x,position.z); box(geometry.parts[material],surface,position,size);
+				position.y += ground(position.x,position.z); fixture(geometry,material,surface,position,size);
 			};
 			const auto plant = [&](double x,double z,double height,double soil,bool shrub=false)
 			{
@@ -341,7 +351,7 @@ namespace RailFacilities
 			const auto furniture = [&](Material material,Vec3 position,Vec3 size)
 			{
 				position.y += groundAt(world,surface.point(position.x,0,position.z)) - surface.origin.y;
-				box(geometry.parts[material],surface,position,size);
+				fixture(geometry,material,surface,position,size);
 			};
 			const double waitingX = left + kVehicleBand + 2;
 			const double waitingZ = site.size.y * .65;
@@ -529,7 +539,7 @@ namespace RailFacilities
 						const bool gate = side < 0 && span == site.spans.front() && index == 0;
 						const auto detail = [&](Material material,double dx,double y,double dz,double d,double h,double w)
 						{
-							box(geometry.parts[material],base,{wall+side*dx,high+y,z+dz},{d,h,w});
+							fixture(geometry,material,base,{wall+side*dx,high+y,z+dz},{d,h,w});
 						};
 						auto& shop=shops[side<0 ? 0 : 1];
 						const uint32 tenant=kShops[shop%kShops.size()];
@@ -652,6 +662,13 @@ namespace RailFacilities
 				}
 				if (yard.edgeId<0) { continue; }
 				parkingFence(geometry,world,base,site,yard,piers);
+				// 高架下の車路を照らす直付け照明。高架橋の床版幅からはみ出さない。
+				for (double z=yard.start+4.;z<yard.end-1.;z+=10.)
+				{
+					const double x=Clamp((yard.left+yard.right)*.5,-3.,3.);
+					if (x<yard.left || x>yard.right || groundAt(world,base.point(x,0,z))>base.origin.y-3.8) { continue; }
+					fixture(geometry,Light,base,{x,-.52,z},{.32,.12,1.68});
+				}
 				const Vec3 gate=base.point(yard.gate.x,0,yard.gate.y),curb=base.point(yard.curb.x,0,yard.curb.y);
 				const Vec3 axis=(curb-gate).normalized();
 				const RailwaySite::Frame path{gate,axis,{axis.z,0,-axis.x}};
@@ -708,7 +725,7 @@ namespace RailFacilities
 				// 地下ホームでは覆工自体が屋根。地上駅の庇を重ねるとアーチ外側へ食い込む。
 				if (underground && distance >= nextColumn)
 				{
-					box(geometry.parts[Light], local, {-3.4, 3.6, 1}, {.22, .10, 1.45});
+					fixture(geometry,Light, local, {-3.4, 3.6, 1}, {.22, .10, 1.45});
 					nextColumn = distance + 12;
 				}
 				const bool covered = !underground && distance >= 4 && distance < (urban ? 78 : 48);
@@ -731,7 +748,7 @@ namespace RailFacilities
 						box(geometry.parts[Sash],local,{-6.09,2.94,0},{.09,3.8,.10});
 						box(geometry.parts[Steel],local,{-6.35,4.72,0},{.6,.11,.1});
 						box(geometry.parts[Steel],local,{-4.1,4.58,0},{4.6,.16,.18});
-						box(geometry.parts[Light],local,{-3.4,4.58,1},{.22,.10,1.45}); nextColumn = distance+12;
+						fixture(geometry,Light,local,{-3.4,4.58,1},{.22,.10,1.45}); nextColumn = distance+12;
 					}
 				}
 				if (distance>=nextBench && distance<70)
@@ -787,7 +804,7 @@ namespace RailFacilities
 			{
 				box(geometry.parts[Concrete], surface, {-.6, -step * .18, -3.5 + step * .42}, {3.5, .18, .43});
 			}
-			box(geometry.parts[Light], surface, {-.6, 2.9, 0}, {.25, .1, 5.8});
+			fixture(geometry,Light, surface, {-.6, 2.9, 0}, {.25, .1, 5.8});
 			return geometry;
 		}
 		if (node->concourse)

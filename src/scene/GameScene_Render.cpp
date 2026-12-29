@@ -238,6 +238,12 @@ void GameScene::renderWorld()
 		const double autumn = m_clock.month == 10 ? .25 + .65 * m_clock.day / 30.0 : m_clock.month == 11 ? .9 - .7 * m_clock.day / 30.0 : 0.0;
 		m_cityLighting.setAutumn(m_autumnOverride.value_or(autumn));
 		m_cityLighting.setOvercast(m_overcast);
+		m_cityLighting.updateLamps(m_camera.focusPoint(),m_clock.hour,sky.dayFactor,
+			m_roadRenderer.geometryRevision()+m_trainRenderer.geometryRevision(),[&](Array<Float4>& lamps)
+		{
+			m_trainRenderer.appendLamps(lamps);
+			m_roadRenderer.appendLamps(lamps);
+		});
 		m_cityLighting.update(m_camera.camera3D(), m_camera.focusPoint(), sunDir, sky.dayFactor,
 			m_worldRenderer.shadowRevision() + m_roadRenderer.geometryRevision() + m_trainRenderer.geometryRevision(), [this](Vec3 focus, double radius)
 		{

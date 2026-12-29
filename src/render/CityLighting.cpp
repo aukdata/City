@@ -136,9 +136,59 @@ void CityLighting::update(const BasicCamera3D& camera, Vec3 focus, Vec3 sunDirec
 	}
 }
 
+/// @brief 8m 四方ごとに最寄りの照明を最大6灯格納。位置は水平方向 1/6m、標高は 1/4m 単位。
+void CityLighting::updateLamps(Vec3 focus, double hour, double daylight, uint64 revision,
+	const std::function<void(Array<Float4>&)>& collect)
+{
+	auto& night=m_parameters->night;
+	night.z=static_cast<float>(Clamp(1. - daylight*2.,0.,1.));
+	const double evening=hour<12 ? hour+24 : hour;
+	night.w=static_cast<float>(Clamp((25.-evening)/3.5,.14,1.));
+	if (night.z<=0) { return; }
+	constexpr int cells=128, slots=6, step=8;
+	const Vec2 origin{Floor(focus.x/step)*step-cells*step*.5,Floor(focus.z/step)*step-cells*step*.5};
+	if (m_lampGrid && m_lampRevision==revision && Abs(night.x-origin.x)<48 && Abs(night.y-origin.y)<48) { return; }
+	Image grid{Size{cells*slots,cells},Color{0,0,0,0}};
+	Array<float> scores(cells*cells*slots,1e9f);
+	Array<Float4> lamps;
+	collect(lamps);
+	for (const auto& light : lamps)
+	{
+		const double x=Round((light.x-origin.x)*6)/6.,z=Round((light.z-origin.y)*6)/6.;
+		const int cx=static_cast<int>(Floor(x/step)), cz=static_cast<int>(Floor(z/step));
+		const int y=Clamp(static_cast<int>(Round(light.y*4))+256,0,16383);
+		const int kind=static_cast<int>(light.w);
+		const double reach=kind==3 ? 15. : kind==2 ? 12. : 8.;
+		for (int j=Max(cz-2,0);j<=Min(cz+2,cells-1);++j)
+		for (int i=Max(cx-2,0);i<=Min(cx+2,cells-1);++i)
+		{
+			const double dx=x-(i+.5)*step,dz=z-(j+.5)*step;
+			if (Square(Max(0.,Abs(dx)-4.))+Square(Max(0.,Abs(dz)-4.))>Square(reach)) { continue; }
+			const float score=static_cast<float>(dx*dx+dz*dz);
+			const int start=(j*cells+i)*slots;
+			int slot=slots;
+			while (slot>0 && scores[start+slot-1]>score) { --slot; }
+			if (slot==slots) { continue; }
+			for (int k=slots-1;k>slot;--k)
+			{
+				scores[start+k]=scores[start+k-1];
+				grid[j][i*slots+k]=grid[j][i*slots+k-1];
+			}
+			scores[start+slot]=score;
+			grid[j][i*slots+slot]=Color{static_cast<uint8>(128+Round(dx*6)),static_cast<uint8>(128+Round(dz*6)),
+				static_cast<uint8>(y&255),static_cast<uint8>((kind<<6)|(y>>8))};
+		}
+	}
+	if (!m_lampGrid || !m_lampGrid.fill(grid)) { m_lampGrid=DynamicTexture{grid}; }
+	m_lampRevision=revision;
+	night.x=static_cast<float>(origin.x);
+	night.y=static_cast<float>(origin.y);
+}
+
 void CityLighting::bind() const
 {
 	Graphics3D::SetPSConstantBuffer(4, m_parameters);
+	if (m_lampGrid && m_parameters->night.z>0) { Graphics3D::SetPSTexture(6,m_lampGrid); }
 	Graphics3D::SetPSTexture(1, m_shadowMap);
 	Graphics3D::SetPSTexture(3, m_dynamicShadowMap);
 }

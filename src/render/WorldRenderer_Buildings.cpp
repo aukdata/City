@@ -2760,6 +2760,9 @@ void WorldRenderer::drawCachedBuildings(Key key)
 			if (material == BuildingSignage::kMaterial || material == BuildingSignage::kStreetMaterial)
 			{
 				static const Texture signs{ U"assets/buildings/commercial/sign_atlas.png", TextureDesc::MippedSRGB };
+				static const PixelShader illuminated=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"Illuminated_PS");
+				Optional<ScopedCustomShader3D> lit;
+				if (illuminated) { lit.emplace(illuminated); }
 				batch.mesh.draw(signs, ColorF{ 1 });
 			}
 			else if (material == 100)

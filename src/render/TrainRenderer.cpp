@@ -367,10 +367,16 @@ Model& TrainRenderer::ensureModel(const String& stem, int level)
 	return it->second.at(level);
 }
 
+void TrainRenderer::appendLamps(Array<Float4>& lamps) const
+{
+	for (const auto& [id,station] : m_stations) { lamps.append(station.lamps); }
+}
+
 TrainRenderer::FacilityDraw TrainRenderer::buildFacility(const RailFacilities::Geometry& geometry)
 {
 	FacilityDraw result;
 	result.trees=geometry.trees;
+	result.lamps=geometry.lamps;
 	for (size_t material = 0; material < RailFacilities::Count; ++material)
 	{
 		if (!geometry.parts[material].indices.isEmpty())
@@ -412,6 +418,8 @@ void TrainRenderer::drawFacility(const FacilityDraw& draw,Vec3 eye,double distan
 			{
 				static const Texture signs{U"assets/buildings/commercial/sign_atlas.png",TextureDesc::MippedSRGB};
 				const ScopedRenderStates3D twoSided{RasterizerState::SolidCullNone};
+				Optional<ScopedCustomShader3D> lit;
+				if (m_illuminated) { lit.emplace(m_illuminated); }
 				mesh.draw(signs,ColorF{1});
 			}
 			continue;
@@ -420,10 +428,13 @@ void TrainRenderer::drawFacility(const FacilityDraw& draw,Vec3 eye,double distan
 		if (!shadow && (material==RailFacilities::Paving || material==RailFacilities::Concrete) && m_pavementShader) { shader.emplace(m_pavementShader); }
 		if (!shadow && material==RailFacilities::Asphalt && m_stationAsphalt) { shader.emplace(m_stationAsphalt); }
 		if (!shadow && material==RailFacilities::Greenery && m_foliageShader) { shader.emplace(m_foliageShader); }
+		if (!shadow && (material==RailFacilities::Light || material==RailFacilities::Glass) && m_illuminated) { shader.emplace(m_illuminated); }
 		mesh.draw(RailFacilities::color(material));
 	}
 	if (distant || shadow) { return; }
 	const ScopedRenderStates3D twoSided{RasterizerState::SolidCullNone};
+	Optional<ScopedCustomShader3D> lit;
+	if (m_illuminated) { lit.emplace(m_illuminated); }
 	for (const auto& [board,name] : draw.signs)
 	{
 		if (const auto texture=m_facilityTextures.find(name); texture!=m_facilityTextures.end()) { board.draw(Mat4x4::Identity(),texture->second); }
@@ -472,6 +483,7 @@ void TrainRenderer::drawTrainSilhouette(const Train& train, const TrainNetwork& 
 
 void TrainRenderer::preloadModels()
 {
+	m_illuminated=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"Illuminated_PS");
 	m_stationAsphalt=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"StationAsphalt_PS");
 	for(const auto stem:{U"regional_cab",U"regional_trailer",U"urban_cab",U"urban_trailer"}) for(int level=0;level<3;++level)
 	{
