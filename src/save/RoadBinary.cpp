@@ -177,7 +177,12 @@ namespace
 				|| !expectedNodes.contains(nodeId) || !seenNodes.insert(nodeId).second || connectionCount > kMaxConnectionsPerNode) { return false; }
 			const auto* node = network.getNode(nodeId);
 			if (!node || connectionCount != node->laneConnections.size()
-				|| reader.size() - reader.getPos() < static_cast<int64>(connectionCount) * 20) { return false; }
+				|| reader.size() - reader.getPos() < static_cast<int64>(connectionCount) * 20)
+			{
+				DBG_LOG(U"[RoadBinary] Invalid connection table node={} saved={} rebuilt={} remaining={}"_fmt(
+					nodeId, connectionCount, node ? static_cast<int>(node->laneConnections.size()) : -1, reader.size() - reader.getPos()));
+				return false;
+			}
 			std::map<MovementKey, LaneConnection> current;
 			for (const auto& connection : node->laneConnections)
 			{
@@ -190,7 +195,12 @@ namespace
 				if (!reader.read(id)) { return false; }
 				for (int& component : key) { if (!reader.read(component)) { return false; } }
 				const auto it = current.find(key);
-				if (it == current.end()) { return false; }
+				if (it == current.end())
+				{
+					DBG_LOG(U"[RoadBinary] Unmatched connection node={} id={} from={}:{} to={}:{}"_fmt(
+						nodeId, id, key[0], key[1], key[2], key[3]));
+					return false;
+				}
 				auto connection = it->second; connection.id = id;
 				entry.connections << std::move(connection);
 				current.erase(it);
@@ -1021,7 +1031,11 @@ bool RoadBinary::readGlobal(const FilePath& path, RoadNetwork& destination, bool
 			node->attachments = saved.attachments;
 			node->signalPlacement = saved.signalPlacement;
 		}
-		if (!readConnectionIdentities(r, network, savedNodeIds)) { return false; }
+		if (!readConnectionIdentities(r, network, savedNodeIds))
+		{
+			DBG_LOG(U"[RoadBinary] Invalid connection identities path={} version={} offset={}"_fmt(path, version, r.getPos()));
+			return false;
+		}
 	}
 	network.rebuildEdgeRouteIndex();
 	network.rebuildPlanEdgeLinks();

@@ -138,6 +138,13 @@ void GameScene::initNewGame()
 			placeInitialBuildings();
 		}
 		stage(U"buildings");
+		// 高速道路の取り付けや農道の追加で交差点の進入方向が変わる。
+		// 完成した線形で車線接続と信号を確定し、保存後も同じ進路を復元できるようにする。
+		for (const auto& node : m_network.nodes())
+		{
+			if (node.id >= 0) { m_network.rebuildLaneConnections(node.id); }
+		}
+		stage(U"final lane connections");
 		// 送電線は建物の配置後に、道路・建物・水面を避けて鉄塔を立てる。
 		setLoadingStatus(U"送電線を配置中...");
 		// どれも完成した街を読むだけなので同時に進める。
