@@ -82,7 +82,8 @@ public:
 	/// @brief The same terrain-following, road-clipped geometry is used for parcel selection.
 	MeshData landPatchSurface(const World& world,const RoadNetwork& network,Point coord,const LandPatch& patch);
 	void setBuildingShader(const PixelShader& shader) { m_buildingShader = shader; }
-	void setTerrainShader(const PixelShader& shader) { m_terrainShader = shader; }
+	/// @brief 地形の遠景だけで使う土地利用のテクスチャと、通常の高さ地図は同じスロットを使う。
+	void setTerrainShader(const PixelShader& shader,const Texture& cover={}) { m_terrainShader=shader; m_coverMap=cover; }
 	void setLandscapeShaders(const PixelShader& field,const PixelShader& paddy,const PixelShader& foliage)
 	{ m_fieldShader=field;m_paddyShader=paddy;m_foliageShader=foliage; }
 
@@ -441,6 +442,7 @@ private:
 	/// @brief Building_PS の個体ごとの塗り分け番号。遠景の統合メッシュでは UV の整数部に同じ番号を焼き込む。
 	struct BuildingTint { Float4 variant; };
 	ConstantBuffer<BuildingTint> m_buildingTint;
+	Texture m_coverMap;
 	PixelShader m_terrainShader,m_fieldShader,m_paddyShader,m_foliageShader;
 	/// @brief Water meshes are cached per active chunk; only two uploads are allowed per frame.
 	void renderSourceWater(const World& world, bool regional);

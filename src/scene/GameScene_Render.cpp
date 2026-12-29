@@ -259,7 +259,13 @@ void GameScene::renderWorld()
 		}, dynamicCasters);
 		m_trainRenderer.setStationShaders(m_cityLighting.foliageShader(),m_roadRenderer.pavementShader());
 		m_worldRenderer.setBuildingShader(m_cityLighting.buildingShader());
-		m_worldRenderer.setTerrainShader(m_cityLighting.terrainShader());
+		m_cityLighting.updateCover(m_camera.focusPoint(),m_underground ? Math::Inf : m_camera.eyePosition().distanceFrom(m_camera.focusPoint()),
+			m_worldRenderer.shadowRevision()+m_trainRenderer.geometryRevision(),[this](Vec3 center,double radius)
+		{
+			m_worldRenderer.renderShadowCasters(center,radius);
+			m_trainRenderer.renderShadowCasters(m_trainNetwork,m_world,center,radius);
+		});
+		m_worldRenderer.setTerrainShader(m_cityLighting.terrainShader(),m_cityLighting.coverMap());
 		m_worldRenderer.setLandscapeShaders(m_cityLighting.fieldShader(),m_cityLighting.paddyShader(),m_cityLighting.foliageShader());
 	}
 	// Keep the camera and UI in native coordinates; only the 3D raster target changes.

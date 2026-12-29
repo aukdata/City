@@ -185,9 +185,52 @@ void CityLighting::updateLamps(Vec3 focus, double hour, double daylight, uint64 
 	night.y=static_cast<float>(origin.y);
 }
 
+void CityLighting::updateCover(Vec3 focus,double distance,uint64 revision,const std::function<void(Vec3,double)>& draw)
+{
+	auto& map=m_parameters->cover;
+	if (!ready() || !m_shadowsEnabled || distance>550.)
+	{
+		map.w=0;
+		return;
+	}
+	// 真上からの逆Z。太陽と独立して16cm～50cm間隔に固定し、視点が移っても画素の位相は保つ。
+	const float span=distance<110. ? 256.f : distance<235. ? 512.f : 768.f;
+	const double stepSize=span*.125;
+	const Float4 bounds{static_cast<float>(Round(focus.x/stepSize)*stepSize),static_cast<float>(Round(focus.z/stepSize)*stepSize),
+		static_cast<float>(Round(focus.y/64.)*64.),span};
+	if (map==bounds && (m_coverRevision==revision || m_sinceCover.sF()<.5)) { return; }
+	if (!m_coverMap)
+	{
+		m_coverMap=RenderTexture{Size{1536,1536},TextureFormat::R32_Float,HasDepth::Yes};
+		if (!m_coverMap) { map.w=0; return; }
+	}
+	const Stopwatch timer{StartImmediately::Yes};
+	const Mat4x4 oldCamera=Graphics3D::GetCameraTransform();
+	const Float3 oldEye=Graphics3D::GetEyePosition();
+	const float scale=2.f/span;
+	const Mat4x4 above{DirectX::XMMatrixSet(scale,0,0,0, 0,0,1.f/1024.f,0, 0,scale,0,0,
+		-bounds.x*scale,-bounds.y*scale,.5f-bounds.z/1024.f,1)};
+	const Vec3 center{bounds.x,bounds.z,bounds.y};
+	Graphics3D::SetPSTexture(5,none);
+	{
+		const ScopedRenderTarget3D target{m_coverMap.clear(ColorF{0.})};
+		const ScopedRenderStates3D states{BlendState::Opaque,RasterizerState::SolidCullNone,DepthStencilState::DepthTestWrite};
+		const ScopedCustomShader3D shader{m_depthShader};
+		Graphics3D::SetCameraTransform(above,Float3{center+Vec3{0,512,0}});
+		draw(center,span*.76+30.);
+	}
+	Graphics3D::Flush();
+	Graphics3D::SetCameraTransform(oldCamera,oldEye);
+	map=bounds;
+	m_coverRevision=revision;
+	m_sinceCover.restart();
+	m_shadowMilliseconds+=timer.msF();
+}
+
 void CityLighting::bind() const
 {
 	Graphics3D::SetPSConstantBuffer(4, m_parameters);
+	if (m_parameters->cover.w>0) { Graphics3D::SetPSTexture(5,m_coverMap); }
 	if (m_lampGrid && m_parameters->night.z>0) { Graphics3D::SetPSTexture(6,m_lampGrid); }
 	Graphics3D::SetPSTexture(1, m_shadowMap);
 	Graphics3D::SetPSTexture(3, m_dynamicShadowMap);

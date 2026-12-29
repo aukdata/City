@@ -292,6 +292,7 @@ void WorldRenderer::drawChunk(Chunk& chunk, const World& world, const RoadNetwor
 				color.a = .8125; // Terrain_PS の遠景用草地。
 			}
 			batch.mesh.draw(TextureAsset(TerrainMaterials::texture(batch.materialKey)), color);
+			if (batch.landUse && m_coverMap) { Graphics3D::SetPSTexture(5, m_coverMap); }
 		}
 	}
 	stage(U"terrainDraw");

@@ -122,7 +122,7 @@ float3 CalculateSpecularReflection(float3 n, float3 h, float shininess, float nl
 // City lighting extensions: manual PCF with Reverse Z and continuous terrain variation.
 Texture2D g_shadowMap : register(t1);
 Texture2D g_coastalSand : register(t2);
-Texture2D g_landUse : register(t5);
+Texture2D g_landUseOrCover : register(t5);
 Texture2D g_dynamicShadowMap : register(t3);
 SamplerState g_shadowSampler : register(s1);
 cbuffer CityParameters : register(b4)
@@ -133,6 +133,7 @@ cbuffer CityParameters : register(b4)
 	float4 g_dynamicShadow;
 	float4 g_altitudeBands;
 	float4 g_terrainVariation;
+	float4 g_cover; // height reference in XZY order and map extent in metres
 	float4 g_night; // local grid origin (XZ), lamp brightness, evening occupancy
 }
 
@@ -228,12 +229,47 @@ float3 headlightSpill(float3 p,float3 normal)
 	return float3(.93,.93,.85)*power*(1-smoothstep(216,252,max(abs(local.x-256),abs(local.y-256))));
 }
 
-float4 shadeCity(s3d::PSInput input, float4 albedo)
+// 上空から見た高さの差を、近接する壁の陰と、通りの向かいの建物による減光に分ける。
+// 地面では全周、壁では法線が向く側を見る。標高差の小さな坂や舗装の段差は遮蔽物としない。
+float skyObstruction(float3 world, float3 normal)
+{
+	float2 delta=world.xz-g_cover.xy;
+	float fade=1-smoothstep(g_cover.w*.36,g_cover.w*.485,max(abs(delta.x),abs(delta.y)));
+	fade*=1-smoothstep(380.,550.,distance(world,g_eyePosition));
+	if (fade<=0) return 0;
+	float2 scale=float2(1,-1)/g_cover.w;
+	float2 uv=.5+(delta+normal.xz*.35)*scale;
+	float depth=.5+(world.y-g_cover.z)/1024.;
+	float blocked=0;
+	static const float2 directions[8]={
+		float2(.966,.259),float2(.5,.866),float2(-.259,.966),float2(-.866,.5),
+		float2(-.966,-.259),float2(-.5,-.866),float2(.259,-.966),float2(.866,-.5)};
+	[unroll] for (int i=0; i<8; ++i)
+	{
+		float2 dir=directions[i];
+		float weight=lerp(1.,2.6*max(0,dot(dir,normal.xz)),saturate(1-normal.y));
+		float r=(i%2==0 ? .54 : 1.55);
+		float h=(g_landUseOrCover.SampleLevel(g_sampler0,uv+dir*scale*r,0).r-depth)*1024.;
+		float nearWall=saturate((h-.14-.24*r)/r);
+		float farHeight=(g_landUseOrCover.SampleLevel(g_sampler0,uv+dir*scale*5.2,0).r-depth)*1024.;
+		float opposite=saturate((farHeight-1.5)/7.);
+		blocked+=weight*(nearWall*.64+opposite*.36);
+	}
+	return saturate(blocked*.125)*fade;
+}
+
+float4 shadeSurface(s3d::PSInput input, float4 albedo, bool useCover)
 {
 	float3 normal = normalize(input.normal);
 	float visibility = shadowVisibility(input.worldPosition, normal);
 	float3 sunlight = g_sunColor * visibility;
 	float3 ambient = g_globalAmbientColor * lerp(float3(0.58, 0.54, 0.48), float3(0.88, 0.95, 1.06), saturate(normal.y * 0.5 + 0.5));
+	[branch] if (useCover && g_cover.w>0)
+	{
+		float shelter=skyObstruction(input.worldPosition,normal);
+		ambient*=1.-float3(.62,.65,.69)*shelter;
+		sunlight*=1.-.11*shelter;
+	}
 	float3 diffuse = CalculateDiffuseReflection(normal, g_sunDirection, sunlight, albedo.rgb, ambient);
 	float3 view = normalize(g_eyePosition - input.worldPosition);
 	float3 halfVector = normalize(view + g_sunDirection);
@@ -242,6 +278,11 @@ float4 shadeCity(s3d::PSInput input, float4 albedo)
 	[branch] if (g_night.z>0) color+=albedo.rgb*g_night.z*(nearbyLamps(input.worldPosition,normal)+headlightSpill(input.worldPosition,normal));
 	float transmittance = exp(-g_fogColorDensity.w * distance(g_eyePosition, input.worldPosition));
 	return float4(lerp(g_fogColorDensity.rgb, color, transmittance), albedo.a);
+}
+
+float4 shadeCity(s3d::PSInput input, float4 albedo)
+{
+	return shadeSurface(input,albedo,true);
 }
 
 float4 Shading_PS(s3d::PSInput input) : SV_TARGET
@@ -400,7 +441,7 @@ float4 Terrain_PS(s3d::PSInput input) : SV_TARGET
 	if (cover > .79 && cover < .875)
 	{
 		float2 uv = clamp(frac(ground / 1024.), .5/512., 1-.5/512.);
-		float4 land = g_landUse.SampleGrad(g_sampler0, uv, ddx(ground)/1024., ddy(ground)/1024.);
+		float4 land = g_landUseOrCover.SampleGrad(g_sampler0, uv, ddx(ground)/1024., ddy(ground)/1024.);
 		float cropWeight = smoothstep(.012,.05,land.g-land.b);
 		land.rgb *= lerp(1., cropVariation(ground), cropWeight);
 		land.rgb = lerp(land.rgb, dot(land.rgb,float3(.2126,.7152,.0722)).xxx,.15*cropWeight);
@@ -418,7 +459,7 @@ float4 Terrain_PS(s3d::PSInput input) : SV_TARGET
 	float snow = smoothstep(g_altitudeBands.z, g_altitudeBands.w, altitude);
 	float3 snowColor = float3(.86,.9,.95) * (1 + variation * .035);
 	albedo.rgb = lerp(albedo.rgb,snowColor,snow * (1 - smoothstep(.55,.85,steepness)));
-	return shadeCity(input, albedo);
+	return shadeSurface(input,albedo,!(cover>.79 && cover<.875));
 }
 
 // Japanese house lots seen from above: concrete and gravel parking, clipped shrubs and a little lawn.
