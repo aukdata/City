@@ -365,7 +365,7 @@ void PedestrianNetwork::rebuild(
 				if (stop.yard) { yardWalks[stop.yard][side]=node; }
 				if (const auto* lot = stop.driveway)
 				{
-					connectParking(world, edge, *curve, lot->layout, lot->key, lot->arc, node);
+					connectParking(world, edge, *curve, lot->layout, lot->key, lot->arc, node, roads, streets);
 				}
 				if (stop.access)
 				{
@@ -693,11 +693,20 @@ void PedestrianNetwork::rebuild(
 }
 /// @brief 実車線から入口・場内車路・車室までの往復経路と、車室から歩道への徒歩経路。
 void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge, const CubicBezier& curve,
-	const ParkingLayout& layout, int64 lot, float arc, int sidewalk)
+	const ParkingLayout& layout, int64 lot, float arc, int sidewalk,
+	const RoadNetwork& roads,const RoadPlanSnapIndex& streets)
 {
 	const auto ground = [&](Vec2 p)
 	{
 		return Vec3{p.x, world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y))+.12, p.y};
+	};
+	// 角地では道路が曲がり込んで車室の奥だけが歩道に掛かることがある。
+	// 道路に一番近い列は車両の前後端で接道側を確かめ、使えない車室だけを予約対象から外す。
+	const auto streetClear=[&](Vec2 point)
+	{
+		const auto nearest=streets.find(roads,{point.x,0,point.y},18.,Math::Inf,false);
+		const auto* street=nearest.edgeId ? roads.getEdge(*nearest.edgeId) : nullptr;
+		return !street || point.distanceFromSq(nearest.position.xz())>=Square(street->totalWidth()*.5+.06);
 	};
 	const Vec2 gate = layout.gate();
 	const double lateral = (gate - curve.positionAt(arc).xz()).dot(tangentToRight(curve.tangentAt(arc)).xz());
@@ -730,6 +739,8 @@ void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge,
 			const float center = arc + static_cast<float>(orient * (front-layout.mouth).dot(layout.across));
 			const float start = Clamp(center-direction*3.2f,edge.cutoffA,curve.totalLength-edge.cutoffB);
 			const Vec2 spot = front + layout.along * (layout.length * .5);
+			const Vec2 nose=spot-layout.along*2.32;
+			if (!streetClear(nose+layout.across*.91) || !streetClear(nose-layout.across*.91)) { continue; }
 			ParkingSpace space;
 			space.key = lot + i + 1;
 			space.lot = lot;
@@ -770,6 +781,11 @@ void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge,
 			space.exit = {space.key,edge.id,lane,exitArc,lanePoint(exitArc),BuildingType::Parking};
 			const double depth = layout.approach + (i+.5)*layout.pitch;
 			const Vec2 spot = layout.stall(i,side);
+			if (i==0 && layout.approach==0. && !layout.sideGate)
+			{
+				const Vec2 front=spot-layout.along*.91;
+				if (!streetClear(front+layout.across*2.32) || !streetClear(front-layout.across*2.32)) { continue; }
+			}
 			const Vec3 bend = ground(aisleStart + layout.along * ((i+.5)*layout.pitch));
 			const auto route = [&](Vec2 lanePosition)
 			{

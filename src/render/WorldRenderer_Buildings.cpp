@@ -433,13 +433,27 @@ namespace
 		const int stalls = layout.count;
 		const double fenceOffset = width * .5 - .15;
 		const float angle = static_cast<float>(std::atan2(along.y, along.x));
-		// 新設道路が車路を分断した駐車場には車を残さない。
-		Array<Vec2> inside = layout.outline();
-		inside[0] += along * .8; inside[3] += along * .8;
-		const Polygon shape{ inside };
-		if (roadMasks.any([&](const auto& road) { return shape.intersects(road.shape); })) { return; }
+		// 曲がり角の歩道や高架施設の保護範囲が隅に触れただけなら、干渉した部材だけを除く。
+		// 車路中央が新たな道路で分断されたときは駐車場全体を閉じる。
+		const auto outline=layout.outline();
+		const RectF bounds=boundsOfPolygon(outline);
+		const Polygon shape{outline};
+		Array<const LandRoadMask*> overlaps;
+		for (const auto& road : roadMasks)
+		{
+			if (!rectIntersects(bounds,road.bounds) || !shape.intersects(road.shape)) { continue; }
+			const Vec2 aisle=mouth+across*layout.aisle;
+			if (!layout.direct() && Line{aisle+along*.95,aisle+along*(length-.45)}.intersects(road.shape)) { return; }
+			overlaps << &road;
+		}
 		const auto place = [&](int material, Vec2 position, float lift, float sizeX, float sizeY, float sizeZ)
 		{
+			if (!overlaps.isEmpty())
+			{
+				const Vec2 extent=(sizeX>sizeZ ? along : across)*(Max(sizeX,sizeZ)*.5);
+				const Line axis{position-extent,position+extent};
+				if (overlaps.any([&](const auto* mask){ return axis.intersects(mask->shape); })) { return; }
+			}
 			appendRotatedBox(groups[material], static_cast<float>(position.x),
 				world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y)) + lift, static_cast<float>(position.y), sizeX, sizeY, sizeZ, angle);
 		};

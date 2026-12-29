@@ -101,6 +101,7 @@ private:
 	void addLink(Link link);
 	Vec3 onShape(int shape, int side, float arc) const;
 	void connectParking(const World& world, const RoadEdge& edge, const CubicBezier& curve,
-		const struct ParkingLayout& layout, int64 lot, float arc, int sidewalk);
+		const struct ParkingLayout& layout, int64 lot, float arc, int sidewalk,
+		const RoadNetwork& roads,const class RoadPlanSnapIndex& streets);
 	void components();
 };
