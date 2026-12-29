@@ -16,7 +16,9 @@ PSInput transformTree(VSInput input, TreeTransform tree)
 	output.position = mul(float4(world, 1), g_worldToProjected);
 	output.worldPosition = world;
 	output.normal = normalize(float3(normal.x * cosine + normal.z * sine, normal.y, -normal.x * sine + normal.z * cosine));
-	output.uv = float2(0, 0); // Foliage and wood shading use world-space coordinates.
+	// Encode the individual tree and its crown height independently of the batch slot.
+	float tint = frac(dot(tree.positionWidth.xz, float2(.2731, .5023)));
+	output.uv = float2(2 + tint, input.uv.y < 0 ? -1 : input.position.y);
 	return output;
 }
 

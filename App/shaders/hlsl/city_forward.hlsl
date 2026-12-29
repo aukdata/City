@@ -328,7 +328,7 @@ float4 Terrain_PS(s3d::PSInput input) : SV_TARGET
 }
 
 // Japanese house lots seen from above: concrete and gravel parking, clipped shrubs and a little lawn.
-// UV is metres along the lot axes from its centre, so paving slabs and planting beds line up with the house.
+// UV is metres along and behind the front facade. The positive side faces the driveway.
 // Alpha selects a paved lot (1) or a garden lot (.5).
 float4 Yard_PS(s3d::PSInput input) : SV_TARGET
 {
@@ -337,21 +337,21 @@ float4 Yard_PS(s3d::PSInput input) : SV_TARGET
 	float footprint = length(fwidth(uv));
 	float garden = 1 - g_diffuseColor.a;
 	float resolved = 1 - smoothstep(.5, 2.0, footprint);
-	float2 bed = uv / float2(3.1, 2.3);
-	float2 within = frac(bed);
-	float cell = hash21(floor(bed) + floor(p / 40) * 7.3);
-	// Bed edges blur slightly so the grid reads as gardens, not tiles.
-	float edge = smoothstep(0, .12, min(min(within.x, 1 - within.x), min(within.y, 1 - within.y)));
-	float n = cell * lerp(.6, 1, edge) * .8 + valueNoise(p / 6.5 + 13.7) * .2 - garden * .4;
+	// 家の脇を通る土間と、つながった庭。敷地ごとに舗装側を変え、縁だけ土と芝を混ぜる。
+	float grainEdge = valueNoise(p / 1.3 + 18.1) - .5;
+	float front = 1 - smoothstep(.0, .4, uv.y);
+	float drive = (1 - smoothstep(1.35, 1.52, abs(uv.x - 3.5) + grainEdge * .16)) * front;
+	float path = (1 - smoothstep(.58, .73, abs(uv.x) + grainEdge * .12)) * front;
+	float gravelShare = smoothstep(.32, .68, valueNoise(p / 7.4) + grainEdge * .15);
 	float3 gravel = g_texture0.Sample(g_sampler0, p / 3).rgb;
 	float grain = dot(gravel, float3(.3, .6, .1)) / .22;
 	float3 paved = float3(.120, .118, .112) * lerp(1, clamp(grain, .7, 1.3), .6);
-	float3 lawn = float3(.064, .098, .030), shrub = float3(.026, .046, .018), soil = float3(.110, .092, .066);
+	float3 lawn = float3(.066, .099, .033), shrub = float3(.045, .075, .025), soil = float3(.110, .092, .066);
 	// Mostly lawn with a few clipped shrubs; the lawn itself varies only slightly.
 	lawn *= .92 + valueNoise(p / 4.3 + 2.9) * .16;
 	float3 plants = lerp(lawn, shrub, smoothstep(.62, .82, valueNoise(p / 1.6 + 5.1)));
 	// Unresolved beds blend to the lot's average paving share instead of thresholding into large blotches.
-	float share = lerp(lerp(.62, .28, garden), smoothstep(.36, .5, n), resolved);
+	float share = lerp(lerp(.62, .28, garden), max(max(drive,path), gravelShare * (1-1.8*garden)), resolved);
 	float3 albedo = lerp(plants, paved, share);
 	albedo = lerp(albedo, soil, smoothstep(.72, .9, valueNoise(p / 4.1 + 29.3)) * .4);
 	return shadeCity(input, float4(albedo, 1));
@@ -456,7 +456,14 @@ float4 Foliage_PS(s3d::PSInput input) : SV_TARGET
 	float leaf=fieldNoise(floor(position.xz+position.y*.43));
 	float broad=sin(input.worldPosition.x*.73+sin(input.worldPosition.z*.91))*cos(input.worldPosition.y*1.37);
 	float3 color=g_diffuseColor.rgb*lerp(.80,1.10,saturate(.45+broad*.3))*lerp(1,.58+leaf*.84,detail);
+	if (input.uv.x >= 2)
+	{
+		// 木ごとの葉色と、枝下から梢にかけての日当たりを遠近で揃える。
+		color *= lerp(float3(.65,.81,.90), float3(1.22,1.13,.87), saturate(input.uv.x-2));
+		color *= lerp(.70,1.14,smoothstep(.38,1,input.uv.y));
+	}
 	color=autumnLeaves(color,input.worldPosition);
+	if (input.uv.y < -.5) { color = float3(.066,.043,.029); }
 	float3 normal=normalize(input.normal+float3(sin(position.x),0,cos(position.z))*.18*detail);
 	input.normal=normal;
 	return shadeCity(input,float4(color,1));
@@ -470,14 +477,20 @@ float4 RiverBank_PS(s3d::PSInput input) : SV_TARGET
 	float2 ground = input.worldPosition.xz;
 	float bankDistance = input.uv.x, width = max(1, input.uv.y);
 	float variation = sin(ground.x * .071 + sin(ground.y * .037)) * sin(ground.y * .061 + ground.x * .013);
-	float coverage = 1 - smoothstep(width - 5, width + 2, bankDistance + variation * 2.3);
+	// 乾いた河原には草が入り、湿った水際に砂利が残る。
+	float patch = valueNoise(ground / 27 + 9.6) * .65 + valueNoise(ground / 6.8) * .35;
+	float edge = bankDistance + variation * 2.3 + (patch - .5) * width * .75;
+	float coverage = 1 - smoothstep(width - 5, width + 2, edge);
 	if (coverage < .008) discard;
 	float2 uv = float2(ground.x * .97237 - ground.y * .23345, ground.x * .23345 + ground.y * .97237) / 10;
 	float2 rotated = float2(-uv.y,uv.x) * .173 + float2(.31,.67);
 	float3 gravel = lerp(g_texture0.Sample(g_sampler0,uv).rgb,g_texture0.Sample(g_sampler0,rotated).rgb,.38);
-	float dry = smoothstep(2,14,bankDistance);
-	float3 soil = lerp(float3(.40,.37,.31),float3(.72,.69,.60),dry);
-	return shadeCity(input,float4(gravel * soil * (1 + variation * .065),coverage));
+	float dry = smoothstep(1, max(5,width*.78), bankDistance);
+	float3 soil = lerp(float3(.37,.38,.36),float3(.78,.78,.72),dry);
+	float3 stones = gravel * soil * (.88 + patch * .24 + variation * .065);
+	float grass = dry * smoothstep(.30,.71,patch + .13*variation);
+	float3 reed = lerp(float3(.052,.084,.029),float3(.117,.139,.052),valueNoise(ground/4.5));
+	return shadeCity(input,float4(lerp(stones,reed,grass),coverage));
 }
 
 float4 River_PS(s3d::PSInput input) : SV_TARGET

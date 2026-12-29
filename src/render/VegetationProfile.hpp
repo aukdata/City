@@ -94,7 +94,17 @@ namespace VegetationProfile
 		const double slope=Max(Abs(world.sampleHeight(x+8,z)-world.sampleHeight(x-8,z)),Abs(world.sampleHeight(x,z+8)-world.sampleHeight(x,z-8)))/16;
 		// 農業地域の平地は耕作地・草地として残し、森は斜面にだけ広げる。
 		if(zone==ZoneType::Agriculture && slope<GenerationSettings::get().vegetation_flatClearingSlope) { return false; }
-		return habitat(world.sampleHeight(x,z),slope);
+		const double height = world.sampleHeight(x,z);
+		if (zone!=ZoneType::Unzoned || slope>=GenerationSettings::get().vegetation_flatClearingSlope)
+		{
+			return habitat(height,slope);
+		}
+		// 尾根や谷底の小さな平場を広い平野と取り違えると、周囲500mまで森が薄くなる。
+		// 局所的に平らな無指定地だけ、森林境界の格子一つ先までの起伏を調べる。
+		const float step = static_cast<float>(GenerationSettings::get().vegetation_boundarySampleSpacing);
+		const double relief = Max({Abs(world.sampleHeight(x+step,z)-height), Abs(world.sampleHeight(x-step,z)-height),
+			Abs(world.sampleHeight(x,z+step)-height), Abs(world.sampleHeight(x,z-step)-height)}) / step;
+		return habitat(height, Min(relief, GenerationSettings::get().vegetation_maximumForestSlope));
 	}
 	/// @brief ワールド全体の森林境界。全LODの地表が同じ値から林床の濃さを決め、遠景で森が消えないようにする。
 	/// 生成・ロード完了時に作り直して公開し、描画スレッドとストリーミングの作業スレッドが読み取りだけで共有する。

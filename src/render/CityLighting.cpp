@@ -52,7 +52,7 @@ void CityLighting::update(const BasicCamera3D& camera, Vec3 focus, Vec3 sunDirec
 		return;
 	}
 	constexpr double kMinExtent = 180.0;
-	constexpr double kMaxExtent = 2400.0;
+	constexpr double kMaxExtent = 4200.0;
 	// 影の地図は毎フレーム作り直すと重い。範囲・中心・太陽の向きを段階的に選び、少しの移動では作り直さない。
 	// どれも今の視点だけから決まるので、同じ視点へ戻れば同じ影になる。
 	constexpr double kExtentStep = 1.15;
@@ -75,9 +75,9 @@ void CityLighting::update(const BasicCamera3D& camera, Vec3 focus, Vec3 sunDirec
 	const float day = static_cast<float>(Clamp(daylight, 0.0, 1.0));
 	m_parameters->shadowParameters.w = day * static_cast<float>(1.0 - .75 * m_overcast);
 	const ColorF fog = ColorF{ 0.56, 0.65, 0.70 }.lerp(ColorF{ 0.70, 0.72, 0.74 }, m_overcast).lerp(ColorF{ 0.025, 0.035, 0.065 }, 1.0 - day).removeSRGBCurve();
-	const float fogDensity = 0.00004f * static_cast<float>(1.0 + 1.2 * m_overcast);
+	const float fogDensity = 0.000022f * static_cast<float>(1.0 + 2.8 * m_overcast);
 	m_parameters->fogColorDensity = Float4{ static_cast<float>(fog.r), static_cast<float>(fog.g), static_cast<float>(fog.b), fogDensity };
-	if (!m_shadowsEnabled || eyeDistance > 1800)
+	if (!m_shadowsEnabled || eyeDistance > 4400)
 	{
 		// Preserve the daylight-dependent fog and direct lighting; skip only cast shadows.
 		// shadowVisibility already returns fully lit before reading either depth texture.
@@ -95,8 +95,8 @@ void CityLighting::update(const BasicCamera3D& camera, Vec3 focus, Vec3 sunDirec
 			static_cast<float>(extent), static_cast<float>(extent * 4.0), 1.0f) };
 		m_parameters->worldToShadow = lightCamera.getView() * projection;
 		const float texel = 1.0f / m_shadowMap.width();
-		const float bias = static_cast<float>((texelWorld * 2.0 + 0.03) / (extent * 4.0));
-		m_parameters->shadowParameters = Float4{ texel, texel, bias, day };
+		const float bias = static_cast<float>((texelWorld * 1.15 + 0.03) / (extent * 4.0));
+		m_parameters->shadowParameters = Float4{ texel, texel, bias, m_parameters->shadowParameters.w };
 		const Mat4x4 oldCamera = Graphics3D::GetCameraTransform();
 		const Float3 oldEye = Graphics3D::GetEyePosition();
 		Graphics3D::SetPSTexture(1, none);

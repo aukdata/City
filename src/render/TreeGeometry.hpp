@@ -35,21 +35,50 @@ namespace TreeGeometry
 			mesh.indices << TriangleIndex32{offset+i,offset+next,offset+6+i} << TriangleIndex32{offset+next,offset+6+next,offset+6+i};
 		}
 	}
+	/// @brief 遠景の樹冠。杉は枝の張り出す段、広葉樹は上下にずれた枝先で輪郭を作る。
+	inline MeshData distantCrown(uint32 seed, bool cedar, bool woodland)
+	{
+		constexpr uint32 sides = 8;
+		// 下から順に、樹冠内の高さと半径。幹下の空間は近景と揃える。
+		constexpr std::array<Vec2, 5> conifer = {{{.08,.31},{.30,.21},{.34,.28},{.55,.13},{.60,.19}}};
+		constexpr std::array<Vec2, 5> broadleaf = {{{.13,.22},{.33,.33},{.57,.36},{.75,.32},{.90,.22}}};
+		const auto& rings = cedar ? conifer : broadleaf;
+		const double base = cedar ? (woodland ? .47 : .20) : (woodland ? .39 : .30);
+		MeshData mesh;
+		mesh.vertices << Vertex3D{Float3{0,static_cast<float>(base),0},Float3{0,-1,0},Float2{0,0}};
+		const uint32 top = 1 + sides * static_cast<uint32>(rings.size());
+		for (uint32 ring = 0; ring < rings.size(); ++ring)
+		{
+			for (uint32 i = 0; i < sides; ++i)
+			{
+				const double angle = i * Math::TwoPi / sides + ring * .24;
+				const double lobe = Sin(i * 3.83 + seed * .7);
+				const double radius = rings[ring].y * (1 + .15 * lobe + .12 * Cos(i * 13.8 + ring * 4.3 + seed));
+				const double y = base + (1 - base) * (rings[ring].x + .06 * lobe + .03 * Sin(i * 1.3 + ring * 3.1));
+				const Vec3 tip{radius * Cos(angle),y,radius * Sin(angle)};
+				mesh.vertices << Vertex3D{Float3{tip},Float3{0,1,0},Float2{0,0}};
+				const uint32 a = 1 + ring * sides + i;
+				const uint32 b = 1 + ring * sides + (i + 1) % sides;
+				if (ring == 0) { mesh.indices << TriangleIndex32{0,a,b}; }
+				if (ring + 1 == rings.size()) { mesh.indices << TriangleIndex32{a,top,b}; }
+				else { mesh.indices << TriangleIndex32{a,a+sides,b} << TriangleIndex32{b,a+sides,b+sides}; }
+			}
+		}
+		mesh.vertices << Vertex3D{Float3{.018f,1,.012f},Float3{0,1,0},Float2{0,0}};
+		mesh.computeNormals();
+		// 林縁の一本木を遠くから見ても樹冠が浮かないよう、同じ描画バッチに幹を含める。
+		const size_t trunk = mesh.vertices.size();
+		branch(mesh,{0,-.012,0},{.012,base+.15,.008}, woodland ? (cedar ? .018 : .025) : .045);
+		for (size_t i = trunk; i < mesh.vertices.size(); ++i) { mesh.vertices[i].tex.y = -1; }
+		return mesh;
+	}
 	inline Geometry build(uint32 seed,bool cedar,bool woodland=false)
 	{
 		Geometry result;
 		const double trunkRadius=woodland ? (cedar ? .018 : .025) : .045;
 		const Vec3 trunkTop=woodland ? Vec3{.018,cedar ? .98 : .75,.012} : Vec3{.035,cedar ? .94 : .69,.025};
 		branch(result.wood,{0,woodland ? -.012 : 0,0},trunkTop,trunkRadius);
-		result.distant=cedar ? MeshData::Cone(Float3{0,woodland ? .50f : .15f,0},.31,woodland ? .50 : .85,woodland ? 12 : 9) : MeshData::Sphere(.34,5);
-		if (!cedar) { result.distant.scale(1,.94,1).translate(0,.64,0); }
-		for (auto& vertex : result.distant.vertices)
-		{
-			const float variation = static_cast<float>(1.0 + .09 * Sin(vertex.pos.y * 29 + vertex.pos.x * 17 + seed));
-			vertex.pos.x *= variation;
-			vertex.pos.z *= variation;
-		}
-		result.distant.computeNormals();
+		result.distant = distantCrown(seed, cedar, woodland);
 		const int clusters=cedar ? 60 : 84;
 		for (int i=0;i<clusters;++i)
 		{
@@ -57,16 +86,35 @@ namespace TreeGeometry
 			const double level=cedar ? static_cast<double>(i)/clusters : Fmod(i*.754877+seed*.136,1.0);
 			const double spread=cedar ? .28*(1-level)+.035 : (.12+.18*Sqrt(1-Pow(level*2-1,2)))*Sqrt(.20+.80*Fmod(i*.5698+seed*.042,1.0));
 			const double y=woodland ? (cedar ? .52+level*.45 : .49+level*.40) : (cedar ? .25+level*.69 : .40+level*.49);
-			const Vec3 end{Cos(angle)*spread,y,Sin(angle)*spread};
-			if (i%6==0) { branch(result.wood,{0,y*(woodland ? .94 : .7),0},end,(woodland ? .008 : .015)*(1-level*.65)); }
+			const Vec3 radial{Cos(angle),0,Sin(angle)};
+			const Vec3 end = Vec3{0,y,0} + radial * spread;
+			if (!cedar && i%6==0) { branch(result.wood,{0,y*(woodland ? .94 : .7),0},end,(woodland ? .008 : .015)*(1-level*.65)); }
 			MeshData cluster=MeshData::Sphere(1,3);
 			for (auto& vertex : cluster.vertices)
 			{
 				const double irregular=.88+.17*Sin(vertex.pos.x*9+vertex.pos.y*13+i+seed%13);
 				vertex.pos*=static_cast<float>(irregular);
 			}
-			cluster.scale(cedar ? .10 : .095,cedar ? .04 : .095,cedar ? .07 : .085);
-			cluster.translate(Float3{end});cluster.computeNormals();
+			if (cedar)
+			{
+				// 杉は幹から枝先までを一続きの葉群にし、外側ほど細く下へ垂らす。
+				const Vec3 tangent{-radial.z,0,radial.x};
+				const double length = (spread + .042) * (1 + .13 * Sin(angle*3.1));
+				const double width = .037 + .071 * (1 - level);
+				for (auto& vertex : cluster.vertices)
+				{
+					const double t = .5 + vertex.pos.x * .52;
+					const double side = vertex.pos.z * width * (1.2 - .62*t);
+					const double tip = y + (.5-t)*length*.22 + vertex.pos.y*(.023+.018*(1-level));
+					vertex.pos = Float3{Vec3{0,tip,0} + radial * (length*t) + tangent*side};
+				}
+			}
+			else
+			{
+				cluster.scale(.106,.096,.097);
+				cluster.translate(Float3{end});
+			}
+			cluster.computeNormals();
 			append(result.leaves,cluster);
 		}
 		return result;
@@ -79,6 +127,8 @@ namespace TreeGeometry
 		return material+1000*(1+x+z*4);
 	}
 	static constexpr double kDetailDistance = 600;
+	/// @brief 遠景は林床の色へ徐々に引き継ぐ。建物や地形の読み込み距離には依存させない。
+	inline constexpr double kForestDistance = 3600;
 	/// @brief 標高ではなく、地表の範囲までの距離で詳細度を決める。
 	inline double distanceSquared(Point coord, Vec3 eye, Vec2 heights, int tile = -1)
 	{

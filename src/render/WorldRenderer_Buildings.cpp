@@ -262,9 +262,11 @@ namespace
 	template<class HeightSource>
 	void appendParcelLandscape(LandscapeGeometry& groups, const HeightSource& world,
 		const Chunk& chunk, const LandPatch& patch, const Array<LandRoadMask>& roadMasks);
+	/// @brief 玄関を原点とした敷地の座標系。横軸は駐車する側、奥行きは家の裏側が正。
+	struct YardFrame { Vec2 facade, along, inward; };
 	template<class HeightSource>
 	void appendLandPatchSurface(MeshData& dst, const HeightSource& world, const LandPatch& patch,
-		const Array<LandRoadMask>& roadMasks)
+		const Array<LandRoadMask>& roadMasks, const Optional<YardFrame>& yard = none)
 	{
 		if (patch.polygon.size() < 3)
 		{
@@ -289,9 +291,6 @@ namespace
 		}
 		const Vec2 rowNormal{-rowDirection.y,rowDirection.x};
 		const uint32 fieldVariant=(patch.materialVariant>>3)%kFieldVariants;
-		Vec2 lotCenter{0,0};
-		for (const Vec2 vertex:patch.polygon) { lotCenter+=vertex; }
-		lotCenter/=static_cast<double>(patch.polygon.size());
 		Array<Vec2> outline = patch.polygon;
 		UrbanParcel::normalize(outline);
 		const Polygon shape{ outline };
@@ -328,11 +327,10 @@ namespace
 						{
 							vertex.pos.y = world.sampleHeight(static_cast<float>(vertex.pos.x), static_cast<float>(vertex.pos.z)) + patch.elevationOffset;
 							vertex.tex = terrainUvAt(vertex.pos, materialKey);
-							if (materialKey==kGardenYardMaterial || materialKey==kPavedYardMaterial)
+							if (yard)
 							{
-								// 庭の舗装と植え込みは敷地の向きに揃えた区画で描く。
-								const Vec2 local=Vec2{vertex.pos.x,vertex.pos.z}-lotCenter;
-								vertex.tex=Float2{static_cast<float>(local.dot(rowDirection)),static_cast<float>(local.dot(rowNormal))};
+								const Vec2 local = vertex.pos.xz() - yard->facade;
+								vertex.tex = Float2{static_cast<float>(local.dot(yard->along)),static_cast<float>(local.dot(yard->inward))};
 							}
 							if (materialKey==130 || materialKey==131)
 							{
@@ -436,6 +434,7 @@ namespace
 		if (groups.surfaces && drawSurface)
 		{
 			int materialKey = landPatchMaterialKey(patch.type, patch.materialVariant);
+			Optional<YardFrame> yard;
 			if (patch.sourceParcelKey >= 0 && (patch.type == LandPatchType::ParcelGravel || patch.type == LandPatchType::GardenSoil))
 			{
 				// 住宅の敷地は茶色い裸地ではなく、駐車場の舗装・砂利と庭木・芝がまだらに混じる。
@@ -443,9 +442,14 @@ namespace
 				if (col < ZONE_CELLS && row < ZONE_CELLS && isResidentialBuildingType(chunk.buildingGrid[{ col, row }].type))
 				{
 					materialKey = patch.type == LandPatchType::GardenSoil ? kGardenYardMaterial : kPavedYardMaterial;
+					const auto& house = chunk.buildingGrid[{col,row}];
+					const Vec2 center = chunk.worldOrigin().xz() + Vec2{(col+.5)*16 + house.offsetX, (row+.5)*16 + house.offsetZ};
+					const Vec2 inward{-Sin(house.angle), Cos(house.angle)};
+					const double side = (patch.materialVariant & 1u) ? 1. : -1.;
+					yard = YardFrame{center - inward * (buildingFootprintXZ(house.type)*.5), Vec2{inward.y,-inward.x}*side, inward};
 				}
 			}
-			appendLandPatchSurface(groups[materialKey], world, patch, roadMasks);
+			appendLandPatchSurface(groups[materialKey], world, patch, roadMasks, yard);
 			if (patch.type == LandPatchType::OpenParking) { appendParkingStalls(groups, world, patch, roadMasks); }
 		}
 		const RectF bounds = boundsOfPolygon(patch.polygon);
@@ -762,7 +766,7 @@ namespace
 	{
 		const uint32 hash = static_cast<uint32>(static_cast<int32>(Floor(position.x * 4))) * 73856093u
 			^ static_cast<uint32>(static_cast<int32>(Floor(position.z * 4))) * 19349663u;
-		const bool strong = type == BuildingType::Shop || type == BuildingType::Office
+		const bool strong = type == BuildingType::Shop || type == BuildingType::Office || type == BuildingType::OfficeTower
 			|| type == BuildingType::MidApartment || type == BuildingType::HighApartment;
 		return strong ? 9 + buildingLayoutHash(static_cast<int>(hash), 0) % 32u : 1 + (hash >> 7) % 8u;
 	}
@@ -924,8 +928,12 @@ namespace
 				const bool alpine=forestCandidate && draw>=probability && draw<probability+altitude.alpine
 					&& slope<=GenerationSettings::get().vegetation_maximumForestSlope;
 				if(draw>=probability && !alpine) { continue; }
-				const float scale=(GenerationSettings::get().vegetation_treeScaleMinimum+static_cast<float>((hash>>3)%29u)*.01f)*static_cast<float>(alpine ? 1 : altitude.treeScale);
-				const bool cedar=Sin(x*GenerationSettings::get().vegetation_speciesFrequencyX)+Cos(z*GenerationSettings::get().vegetation_speciesFrequencyZ)+Sin((x-z)*GenerationSettings::get().vegetation_speciesFrequencyDiagonal) > GenerationSettings::get().vegetation_speciesThreshold;
+				const double maturity = ((hash >> 13) % 101u) / 100.;
+				const float scale = static_cast<float>((GenerationSettings::get().vegetation_treeScaleMinimum + .28 * maturity)
+					* (alpine ? 1 : altitude.treeScale * (.78 + .27 * Sqrt(maturity))));
+				// 樹種の境目に混交林を作り、同じ斜面でも若い木と成木が混じるようにする。
+				const double mixture = ((hash >> 7) % 1024u) / 1023.0 - .5;
+				const bool cedar=mixture * 1.65 + Sin(x*GenerationSettings::get().vegetation_speciesFrequencyX)+Cos(z*GenerationSettings::get().vegetation_speciesFrequencyZ)+Sin((x-z)*GenerationSettings::get().vegetation_speciesFrequencyDiagonal) > GenerationSettings::get().vegetation_speciesThreshold;
 				const double treeWidth=(alpine ? GenerationSettings::get().vegetation_alpineWidth : cedar ? GenerationSettings::get().vegetation_cedarWidth : GenerationSettings::get().vegetation_broadleafWidth)*scale;
 				bool clear=true;
 				for (const size_t roadIndex : nearbyRoads[{col,row}])
@@ -1215,7 +1223,41 @@ namespace
 				}
 			}
 		};
-		if (patch.type == LandPatchType::GardenSoil)
+		// 戸建ての余白に合わせて主木から小さな庭木へ順に試す。玄関正面は空ける。
+		if (building.type == BuildingType::Detached || building.type == BuildingType::UrbanHousePair)
+		{
+			const uint32 seed = cellVisualHash(chunk.coord, col, row, patch.materialVariant);
+			const bool hedge = patch.type == LandPatchType::GardenSoil || seed % 4u == 0;
+			if (hedge) { appendBoundary(106, .92f, .42f); }
+			else { appendBoundary(123, .60f, .12f); }
+			if (!groups.planting || seed % 7u == 0) { return; }
+			const int limit = 1 + static_cast<int>((seed >> 6) % (hedge ? 3u : 2u));
+			std::array<Vec2,3> planted;
+			int count = 0;
+			for (const double width : {5.4, 3.6, 2.1})
+			{
+				const double margin = TreeGeometry::horizontalClearance(width);
+				for (int n = 0; n < 6; ++n)
+				{
+					const int i = (n + static_cast<int>(seed % 6u)) % 6;
+					const uint32 variation = cellVisualHash(chunk.coord, col, row, seed + i);
+					const double side = (i % 2 == 0) ? -1. : 1.;
+					const double offset = half * (.58 + .30 * (variation % 101u) / 100.);
+					const Vec2 position = i < 2 ? center + inward * (half + margin) + along * (side * offset)
+						: center + along * (side * (half + margin)) + inward * (i < 4 ? offset : -offset);
+					if (!fits(position, margin)) { continue; }
+					bool crowded = false;
+					for (int j = 0; j < count; ++j) { crowded |= position.distanceFrom(planted[j]) < 4.0; }
+					if (crowded) { continue; }
+					const double height = width * (1.04 + .065 * ((variation >> 8) % 10u));
+					appendLandscapeTree(groups, position, world.sampleHeight(static_cast<float>(position.x),static_cast<float>(position.y)),
+						variation, width, height, variation % 9u == 0);
+					planted[count++] = position;
+					if (count == limit) { return; }
+				}
+			}
+		}
+		else if (patch.type == LandPatchType::GardenSoil)
 		{
 			appendBoundary(123, 0.60f, 0.12f);
 			for (int index = 0; groups.planting && index < 4; ++index)
@@ -1225,34 +1267,6 @@ namespace
 				if (fits(position, TreeGeometry::horizontalClearance(4.8*1.06)) && ((patch.materialVariant >> index) & 3u) != 0)
 				{
 					appendParkTree(groups, position, world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y)), patch.materialVariant + index, chunk.isUrbanizationArea ? 1.0 : 2.0);
-				}
-			}
-		}
-		else if (patch.type == LandPatchType::ParcelGravel && isResidentialBuildingType(building.type))
-		{
-			// 戸建ての敷地境界はブロック塀か生垣で区切られる。
-			if ((patch.materialVariant % 3u) != 0u) { appendBoundary(123, 0.60f, 0.12f); }
-			else { appendBoundary(106, 0.95f, 0.45f); }
-			// 砂利敷きの住宅地にも隣地境界沿いと裏庭に庭木を残す。
-			for (int index = 0; groups.planting && index < 4; ++index)
-			{
-				const double side = (index % 2 == 0 ? -1.0 : 1.0) * (half + 1.6);
-				const Vec2 position = center + along * side + inward * (index < 2 ? half * 0.4 : half + 2.4);
-				if (((patch.materialVariant >> (index * 3 + 2)) & 1u) == 0u
-					&& fits(position, TreeGeometry::horizontalClearance(3.2)))
-				{
-					appendParkTree(groups, position, world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y)), patch.materialVariant + index, 0.7);
-				}
-			}
-			// 裏庭には背の高い庭木が並び、上空からは家ごとに緑のかたまりが見える。
-			for (int index = 0; groups.planting && index < 2; ++index)
-			{
-				const Vec2 position = center + along * ((index == 0 ? -1.0 : 1.0) * half * 0.45) + inward * (half + 3.2);
-				if (((patch.materialVariant >> (index * 5 + 17)) % 3u) != 0u
-					&& fits(position, TreeGeometry::horizontalClearance(3.6)))
-				{
-					appendParkTree(groups, position, world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y)),
-						patch.materialVariant + 7 + index, 0.9 + ((patch.materialVariant >> (index + 23)) & 3u) * 0.12);
 				}
 			}
 		}
@@ -1282,18 +1296,43 @@ namespace
 				appendRotatedBox(groups[106], static_cast<float>(position.x), ground + .50f, static_cast<float>(position.y), length - .2f, .45f, .60f, building.angle);
 			}
 		}
-		else if (groups.surfaces && (building.type == BuildingType::Parking || building.type == BuildingType::Factory
-			|| (building.type == BuildingType::Shop && (patch.materialVariant % 5) == 0)))
+		if (building.type == BuildingType::Shop || building.type == BuildingType::Office
+			|| building.type == BuildingType::Factory || building.type == BuildingType::Parking)
 		{
-			// Real-size rear parking stalls occupy the commercial service yard.
-			for (int index = -2; index <= 2; ++index)
+			// 店舗裏は通路が取れる敷地だけに駐車区画を設ける。
+			const bool through = building.type == BuildingType::Parking
+				|| fits(center + along * (half + 1.8), 1.75) || fits(center - along * (half + 1.8), 1.75);
+			const uint32 seed = cellVisualHash(chunk.coord, col, row, patch.materialVariant);
+			if (groups.surfaces && through)
 			{
-				const Vec2 position = center + inward * (half + 4.2) + along * (index * 2.5);
-				if (!fits(position, 2.7)) { continue; }
-				appendRotatedBox(groups[102], static_cast<float>(position.x),
-					world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y)) + 0.035f,
-					static_cast<float>(position.y), 4.8f, 0.012f, 0.08f,
-					static_cast<float>(Atan2(inward.y, inward.x)));
+				for (int i = 0; i < 4; ++i)
+				{
+					const Vec2 spot = center + inward * (half + 7.5) + along * ((i - 1.5) * 2.55);
+					if (!fits(spot, 2.9) || !fits(spot - inward * 4.5, 2.1)) { continue; }
+					const auto place = [&](int material, Vec2 pos, float lift, float x, float y, float z)
+					{
+						appendRotatedBox(groups[material], static_cast<float>(pos.x),
+							world.sampleHeight(static_cast<float>(pos.x),static_cast<float>(pos.y)) + lift,
+							static_cast<float>(pos.y), x, y, z, building.angle);
+					};
+					for (const double side : {-1.,1.}) { place(102, spot + along * (side * 1.23), .055f, .09f, .012f, 4.8f); }
+					place(123, spot + inward * 1.68, .13f, 1.5f, .17f, .16f);
+					if (((seed >> (i*3)) & 7u) > 2u) { continue; }
+					place(((seed >> (16+i)) & 1u) ? 107 : 108, spot, .62f, 1.7f, .75f, 4.3f);
+					place(109, spot, 1.20f, 1.5f, .48f, 2.3f);
+				}
+			}
+			// 道路と反対側の敷地境界に植え込みを残す。駐車列のある店はその奥に限定する。
+			if (!groups.planting || seed % 4u == 0) { return; }
+			const double depth = through ? 13.5 : 5.;
+			for (const double side : {-1.,1.})
+			{
+				const uint32 variation = seed + (side > 0 ? 31u : 0u);
+				const double width = 3.3 + (variation % 9u) * .23;
+				const Vec2 tree = center + inward * (half + depth) + along * (side * half * .65);
+				if (!fits(tree, TreeGeometry::horizontalClearance(width))) { continue; }
+				appendLandscapeTree(groups, tree, world.sampleHeight(static_cast<float>(tree.x),static_cast<float>(tree.y)),
+					variation, width, width * 1.64, false);
 			}
 		}
 	}
@@ -2266,7 +2305,7 @@ void WorldRenderer::drawCachedBuildings(Key key)
 {
 	const bool proxy = m_regionalView || !m_buildingMeshCache.contains(key);
 	if (proxy) { drawBuildingProxy(key); }
-	else { submitCachedTrees(key); }
+	if (!m_regionalView) { submitCachedTrees(key); }
 	bool farDrawn = proxy;
 	if (const auto cached = m_farBuildings.find(key); !proxy && cached != m_farBuildings.end())
 	{
@@ -2440,6 +2479,22 @@ void WorldRenderer::renderShadowCasters(Vec3 focus, double radius) const
 {
 	m_treeRenderer.clear();
 	const double radiusSq = radius * radius;
+	// 建物が読み込まれない遠景の林も、表示と同じ木で影を落とす。
+	for (const auto& [key, trees] : m_treeCache)
+	{
+		if (m_buildingMeshCache.contains(key) || trees.instances.isEmpty()) { continue; }
+		const Vec2 center{ ((key >> 32) + .5) * CHUNK_SIZE, (static_cast<uint32>(key) + .5) * CHUNK_SIZE };
+		if (center.distanceFromSq(focus.xz()) <= Square(radius + CHUNK_SIZE)) { submitCachedTrees(key); }
+	}
+	// 詳細モデルの届いていない街区でも、現在見えている遠景の建物で影を落とす。
+	for (const auto& [key, proxy] : m_buildingProxyCache)
+	{
+		if (m_buildingMeshCache.contains(key) || proxy.count == 0) { continue; }
+		const Vec2 center{ ((key >> 32) + .5) * CHUNK_SIZE, (static_cast<uint32>(key) + .5) * CHUNK_SIZE };
+		if (center.distanceFromSq(focus.xz()) > Square(radius + CHUNK_SIZE)) { continue; }
+		for (const auto& batch : proxy.solids) { batch.mesh.draw(); }
+		for (const auto& batch : proxy.landmarks) { batch.mesh.draw(); }
+	}
 	for (const auto& [key, instances] : m_buildingModelCache)
 	{
 		const bool farTier = useFarBuildings(key,m_buildingEye);
@@ -2699,34 +2754,35 @@ WorldRenderer::ProxyGeometry WorldRenderer::buildProxyGeometry(const Chunk& chun
 		if (isObjBuildingType(b.type))
 		{
 			const auto layout = buildingModelLayout(b.type,chunk.coord.x * ZONE_CELLS + col,chunk.coord.y * ZONE_CELLS + row);
-			const uint32 assetId = (static_cast<uint32>(b.type) << 8) | layout.items[0].variant;
-			const auto& asset = m_cpuBuildingAssets->at(assetId);
-			const float scale = normalizedObjScale(b.type,asset.bounds,asset.scale);
-			// Sparse large landmarks keep their actual roofs, wings and baked facade materials.
 			const bool landmark = b.type == BuildingType::OfficeTower || b.type == BuildingType::CityHall
 				|| b.type == BuildingType::ShoppingMall || b.type == BuildingType::Hospital || b.type == BuildingType::School;
-			if (landmark && !asset.farGeometry.isEmpty())
-			{
-				for (size_t part = 0; part < asset.farGeometry.size(); ++part)
-				{
-					const uint64 materialId = (static_cast<uint64>(assetId) << 32) | part;
-					auto geometry = asset.farGeometry[part].geometry;
-					geometry.scale(scale).rotate(Quaternion::RotateY(buildingModelYaw(b.angle))).translate(Float3{x,ground,z});
-					appendMeshData(landmarkGeometry[materialId],geometry);
-					landmarkMaterials[materialId] = asset.farGeometry[part].material;
-				}
-				continue;
-			}
 			for (const auto& item : layout)
 			{
 				const uint32 itemId = (static_cast<uint32>(b.type) << 8) | item.variant;
 				const auto& itemAsset = m_cpuBuildingAssets->at(itemId);
 				const Float3 itemScale = buildingInstanceScale(b.type,itemAsset.bounds,itemAsset.scale,item.narrow);
+				const Float3 position = placedModelPosition(item,x,ground,z,b.angle);
+				const float tint = static_cast<float>(buildingTintVariant(b.type, position));
+				// 駅前で目立つ中高層は遠景用の窓・屋上を残す。間口の狭い棟も本体と同じ配置にする。
+				if ((landmark || itemAsset.bounds.size.y * itemScale.y >= 15) && !itemAsset.farGeometry.isEmpty())
+				{
+					for (size_t part = 0; part < itemAsset.farGeometry.size(); ++part)
+					{
+						const uint64 materialId = (static_cast<uint64>(itemId) << 32) | part;
+						auto geometry = itemAsset.farGeometry[part].geometry;
+						geometry.scale(itemScale).rotate(Quaternion::RotateY(buildingModelYaw(b.angle))).translate(position);
+						for (auto& vertex : geometry.vertices) { vertex.tex.x += tint; }
+						appendMeshData(landmarkGeometry[materialId], geometry);
+						landmarkMaterials[materialId] = itemAsset.farGeometry[part].material;
+					}
+					continue;
+				}
 				for (int part = 0; part < 2; ++part)
 				{
 					const int materialId = 10000 + static_cast<int>(itemId) * 2 + part;
 					auto geometry = part == 0 ? itemAsset.proxy.wall : itemAsset.proxy.roof;
-					geometry.scale(itemScale).rotate(Quaternion::RotateY(buildingModelYaw(b.angle))).translate(placedModelPosition(item,x,ground,z,b.angle));
+					geometry.scale(itemScale).rotate(Quaternion::RotateY(buildingModelYaw(b.angle))).translate(position);
+					for (auto& vertex : geometry.vertices) { vertex.tex.x = tint; }
 					appendMeshData(groups[materialId],geometry);
 					colors[materialId] = part == 0 ? itemAsset.proxy.wallColor : itemAsset.proxy.roofColor;
 				}

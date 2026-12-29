@@ -53,16 +53,19 @@ namespace TerrainMaterials
 		if (own==BuildingType::ParkBuilding) { return kTendedGreen; }
 		// 商業地は周り4区画まで見る。駅前広場の脇や街区の奥のように、建物が少し離れた場所も草地にしない。
 		const int reach = zone==ZoneType::Commercial ? 4 : 1;
-		int built = 0;
+		int built = 0, adjacent = 0;
 		for (int dz=-reach;dz<=reach;++dz) for (int dx=-reach;dx<=reach;++dx)
 		{
 			const int nx=x+dx,nz=z+dz;
 			if (nx<0 || nz<0 || nx>=ZONE_CELLS || nz>=ZONE_CELLS) { continue; }
 			const auto type = chunk.buildingGrid[{nx,nz}].type;
-			built += type!=BuildingType::None && type!=BuildingType::Farmland && type!=BuildingType::ParkBuilding;
+			if (type==BuildingType::None || type==BuildingType::Farmland || type==BuildingType::ParkBuilding) { continue; }
+			++built;
+			if (Abs(dx)<=1 && Abs(dz)<=1) { ++adjacent; }
 		}
-		// 商業地は建物の間も舗装する。駐車場や通路として使われ、草地は残らない。
-		if (zone==ZoneType::Commercial && built>=1) { return kUrbanPaving; }
+		// 店が連なる駅前は通路も舗装する。郊外の一軒だけで周囲64mの空き地まで舗装しない。
+		if (zone==ZoneType::Commercial && (built>=22 || adjacent>=4
+			|| (own!=BuildingType::None && own!=BuildingType::Farmland))) { return kUrbanPaving; }
 		// 町の中で建物のない土地は芝生ではなく、雑草地・空き地になる。
 		if (built<2) { return kVacantLot; }
 		if (zone==ZoneType::Industrial) { return kUrbanGround; }

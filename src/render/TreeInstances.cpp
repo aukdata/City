@@ -100,6 +100,20 @@ void TreeInstanceRenderer::append(const Array<TreeInstance>& trees, Point chunk,
 		if (renderDistance != RenderDistance::kDefault && !RenderDistance::contains(eye,bounds(tree),renderDistance)) { continue; }
 		const bool detailed = near[tree.tile];
 		if (!detailed && tree.model == kShrubModel) { continue; }
+		if (!detailed && renderDistance == RenderDistance::kDefault)
+		{
+			// チャンク単位で森が消えるのを避ける。個体ごとの表示距離は同じ場所で一定。
+			const auto& p = tree.transform.positionWidth;
+			const double distanceSq = eye.distanceFromSq(Vec3{p.x,p.y,p.z});
+			constexpr double full = 2200.;
+			if (distanceSq > full * full)
+			{
+				const uint32 hash = static_cast<uint32>(Abs(p.x)*10) * 2654435761u
+					^ static_cast<uint32>(Abs(p.z)*10) * 2246822519u;
+				const double limit = Math::Lerp(full, TreeGeometry::kForestDistance, (hash >> 16) / 65535.);
+				if (distanceSq > limit * limit) { continue; }
+			}
+		}
 		const size_t bucket = (tree.model * 2 + tree.palette) * 2 + (detailed ? 1 : 0);
 		m_buckets[bucket] << tree.transform;
 		if (detailed) { ++m_nearInstances; }

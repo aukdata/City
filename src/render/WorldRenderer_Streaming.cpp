@@ -243,7 +243,11 @@ void WorldRenderer::drawChunk(Chunk& chunk, const World& world, const RoadNetwor
 		stage(U"coarse");
 		if (!m_buildingMeshCache.contains(key) && nearestDistance < BuildingLod::kPreloadDistance) { startBuildingJob(key, chunk, world, network); }
 		stage(U"buildingRequest");
-		if (nearestDistance < 2400) { startStreamingJobs(key, chunk, world, network, absent || terrainDirty); }
+		// 遠い林は木の配置だけを読み込む。道路で地形を切る重い処理は近景に限る。
+		if (nearestDistance < TreeGeometry::kForestDistance)
+		{
+			startStreamingJobs(key, chunk, world, network, nearestDistance < 2400 && (absent || terrainDirty));
+		}
 	}
 	else
 	{
