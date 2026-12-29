@@ -208,6 +208,7 @@ SaveResult GameScene::writeGameSnapshot(const FilePath& saveRoot) const
 		districts[U"score_{}"_fmt(index)] = settlement.score;
 		districts[U"name_{}"_fmt(index)] = settlement.name;
 		districts[U"reading_{}"_fmt(index)] = settlement.reading;
+		if (settlement.serviceCenter) { districts[U"serviceCenter_{}"_fmt(index)] = *settlement.serviceCenter; }
 		const auto& plan=settlement.plan;
 		districts[U"structure_{}"_fmt(index)]=UrbanStructure::saveLayout(plan);
 		districts[U"origin_{}"_fmt(index)]=static_cast<int>(plan.origin);
@@ -516,6 +517,17 @@ bool GameScene::loadGame()
 		{
 			MapGenerator::Settlement s;
 			s.kind   = static_cast<MapGenerator::SettlementKind>(dist[U"type_{}"_fmt(i)].get<int>());
+			const String serviceKey = U"serviceCenter_{}"_fmt(i);
+			if (dist.hasElement(serviceKey))
+			{
+				const int center = dist[serviceKey].getOr<int>(-1);
+				if (center < 0 || center >= count)
+				{
+					DBG_LOG(U"[Load] invalid service center district={} center={} count={}"_fmt(i, center, count));
+					return false;
+				}
+				s.serviceCenter = static_cast<size_t>(center);
+			}
 			s.center = Vec2{ dist[U"cx_{}"_fmt(i)].get<double>(), dist[U"cy_{}"_fmt(i)].get<double>() };
 			s.name   = dist[U"name_{}"_fmt(i)].get<String>();
 			const String radiusKey = U"radius_{}"_fmt(i);
