@@ -401,7 +401,7 @@ void registerUrbanUsabilityTests(TestRunner& runner)
 					{ const Transformer3D place{Mat4x4::RotateY(Math::Pi).translated(x,0,0)};model.draw(); }
 					// 袖看板と屋上広告の両方が出る位置の値を選び、1枚の絵で確かめる。
 					BuildingSignage::Site site;site.type=subject.type;site.width=static_cast<float>(bounds.size.x);site.front=toml[U"front_wall_z_m"].get<float>();site.roadside=subject.roadside;
-					for (uint32 seed=index*101;seed<index*101+400;++seed)
+					for (int seed=index*101;seed<index*101+400;++seed)
 					{
 						site.hash=buildingLayoutHash(seed,index);
 						if (subject.roadside ? BuildingSignage::chance(site.hash,16,60)
