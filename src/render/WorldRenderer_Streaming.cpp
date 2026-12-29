@@ -224,7 +224,7 @@ void WorldRenderer::drawChunk(Chunk& chunk, const World& world, const RoadNetwor
 			if (absent)
 			{
 				Array<TerrainMeshBatch> batches;
-				for (auto& data : buildCoarseTerrainMeshData(chunk))
+				for (auto& data : buildCoarseTerrainMeshData(chunk, world))
 				{
 					batches << TerrainMeshBatch{data.materialKey, DynamicMesh{data.meshData}};
 				}
@@ -287,9 +287,11 @@ void WorldRenderer::drawChunk(Chunk& chunk, const World& world, const RoadNetwor
 }
 
 
-Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildCoarseTerrainMeshData(const Chunk& chunk)
+Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildCoarseTerrainMeshData(const Chunk& chunk, const World& world)
 {
-	constexpr int cells = 16;
+	// 64m間隔へ間引くと谷をまたいで地面が張られ、16m格子で描く川が遠景で途切れる。
+	constexpr int cells = HEIGHT_CELLS;
+	constexpr float spacing = static_cast<float>(CHUNK_SIZE) / cells;
 	const auto origin = chunk.worldOrigin();
 	auto grid = MeshData::Grid(Float3{static_cast<float>(origin.x + CHUNK_SIZE * .5), 0, static_cast<float>(origin.z + CHUNK_SIZE * .5)}, Float2{CHUNK_SIZE, CHUNK_SIZE}, cells, cells);
 	const auto forest = VegetationProfile::ForestCover::current();
@@ -299,12 +301,28 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildCoarseTerrainMeshData(
 		vertex.tex = Float2{TerrainMaterials::forestCover(forest.get(), Vec3{vertex.pos}), 0};
 	}
 	grid.computeNormals();
+	// チャンク端の片側だけから法線を求めると山腹に格子の継ぎ目が出る。端では隣の地形も参照する。
+	const auto edgeHeight = [&](float x, float z)
+	{
+		const Point coord{static_cast<int>(Floor(x / CHUNK_SIZE)), static_cast<int>(Floor(z / CHUNK_SIZE))};
+		if (const auto* adjacent = world.getChunk(coord)) { return adjacent->getHeight(x, z); }
+		return chunk.getHeight(x, z);
+	};
+	for (auto& vertex : grid.vertices)
+	{
+		const float x = vertex.pos.x, z = vertex.pos.z;
+		if (x > origin.x && x < origin.x + CHUNK_SIZE && z > origin.z && z < origin.z + CHUNK_SIZE) { continue; }
+		vertex.normal = Float3{edgeHeight(x - spacing, z) - edgeHeight(x + spacing, z), 2 * spacing,
+			edgeHeight(x, z - spacing) - edgeHeight(x, z + spacing)}.normalized();
+	}
 	Array<TerrainMeshData> batches{{0, {}}, {1, {}}};
-	for (auto& batch : batches) { batch.meshData.vertices = grid.vertices; }
 	for (const auto& face : grid.indices)
 	{
 		const float height = (grid.vertices[face.i0].pos.y + grid.vertices[face.i1].pos.y + grid.vertices[face.i2].pos.y) / 3;
 		batches[TerrainMaterials::keyForHeight(height)].meshData.indices << face;
 	}
+	batches.remove_if([](const TerrainMeshData& batch) { return batch.meshData.indices.isEmpty(); });
+	if (batches.size() == 2) { batches.front().meshData.vertices = grid.vertices; }
+	batches.back().meshData.vertices = std::move(grid.vertices);
 	return batches;
 }

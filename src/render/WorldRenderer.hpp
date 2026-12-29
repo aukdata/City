@@ -213,8 +213,8 @@ private:
 	static Array<TerrainMeshData> buildLandscapeMeshData(const Chunk& chunk, const Array<TerrainSubtractionQuad>& quads,
 		const Array<Chunk>& heightSnapshots, const RiverNetwork& rivers,
 		const Array<Polygon>& sites, LandscapeBuildStats& stats, Array<TreeInstance>& trees, bool treesOnly, bool woodland = true, bool sourceWater = false);
-	/// @brief Temporary uncut grid without per-triangle polygon allocation.
-	static Array<TerrainMeshData> buildCoarseTerrainMeshData(const Chunk& chunk);
+	/// @brief 道路の切り抜きが届くまで、河床と同じ高さ格子を共有頂点で描く。
+	static Array<TerrainMeshData> buildCoarseTerrainMeshData(const Chunk& chunk, const World& world);
 	static Array<TerrainMeshData> buildTerrainMeshData(const Chunk& chunk, const Array<TerrainSubtractionQuad>& quads);
 
 	/// @brief チャンクを描画する（DynamicMesh キャッシュを利用）

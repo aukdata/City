@@ -215,9 +215,12 @@ float3 groundCover(float2 p, float cover, float steepness, float footprint)
 {
 	float dryness = cover > .625 ? 0 : (cover > .375 ? .08 : -.12);
 	float fineWeight = 1 - smoothstep(1.5, 6, footprint);
-	float large = valueNoise(p / 140), mid = valueNoise(p / 41 + 17.3);
+	// Soil moisture follows broad, irregular bands. Break up the alignment of the finer patches.
+	float2 q = float2(.8 * p.x - .6 * p.y, .6 * p.x + .8 * p.y);
+	float2 drift = float2(valueNoise(q / 330), valueNoise(q / 490 + 7.2)) - .5;
+	float large = valueNoise(p / 185 + drift * 1.7), mid = valueNoise(q / 62 + drift * 2.5 + 17.3);
 	float fine = lerp(.5, valueNoise(p / 11 + 41.7) * .7 + valueNoise(p / 3.7 + 7.1) * .3, fineWeight);
-	float patches = valueNoise(p / 23 + 91.3);
+	float patches = valueNoise(p / 23 + drift * 2 + 91.3);
 	float3 weeds = float3(.062, .100, .024), olive = float3(.092, .104, .038);
 	float3 straw = float3(.150, .130, .060), scrub = float3(.038, .060, .020), earth = float3(.140, .112, .072);
 	float3 result = lerp(weeds, olive, smoothstep(.25, .75, large * .5 + mid * .3 + fine * .2 + dryness));
@@ -269,15 +272,25 @@ float4 Terrain_PS(s3d::PSInput input) : SV_TARGET
 	{
 		// The photograph supplies blade-scale relief only; colour comes from the cover mosaic.
 		float detail = dot(albedo.rgb / max(g_diffuseColor.rgb, .01), float3(.3, .6, .1)) / .17;
+		detail = lerp(detail, 1, smoothstep(.75, 4.5, footprint));
 		albedo.rgb = cover < .125 ? townGround(ground, shares, steepness, footprint, detail)
 			: groundCover(ground, cover, steepness, footprint) * lerp(1, clamp(detail, .55, 1.5), .7);
 		// Forest floor and, from afar, the closed canopy: all LODs share the same cover, so forests
 		// stay in place when individual trees stop being drawn.
-		float crowns = valueNoise(ground / 9 + 1.3) * lerp(.5, 1, 1 - smoothstep(4, 16, footprint)) * .6 + valueNoise(ground / 41) * .4;
+		float2 stand = float2(.88 * ground.x + .475 * ground.y, .88 * ground.y - .475 * ground.x);
+		float grove = valueNoise(stand / 235 + 3.7);
+		float crowns = lerp(valueNoise(ground / 10 + 1.3), .5, smoothstep(4, 18, footprint)) * .56
+			+ valueNoise(stand / 45 + grove * 3) * .44;
 		// Matches the foliage palette of the drawn trees (cedar darker, broadleaf lighter) so the switch is not visible.
-		float3 canopy = lerp(float3(.040, .072, .024), float3(.066, .112, .034), smoothstep(.4, .6, valueNoise(ground / 260 + 3.7))) * (.7 + crowns * .5);
+		float3 canopy = lerp(float3(.021, .048, .024), float3(.061, .112, .032),
+			smoothstep(.25, .75, grove * .65 + crowns * .35)) * (.52 + crowns * .91);
 		canopy = lerp(canopy, autumnLeaves(canopy, float3(ground.x, 0, ground.y)) , .8);
-		albedo.rgb = lerp(albedo.rgb, canopy, smoothstep(.15, .85, forest));
+		float woodland = smoothstep(.10, .85, forest + (crowns - .5) * .42);
+		albedo.rgb = lerp(albedo.rgb, canopy, woodland);
+		// Exposed rock and scree interrupt steep forested slopes, away from paved ground.
+		float exposure = smoothstep(.19, .39, steepness + (grove - .5) * .08 + (crowns - .5) * .08);
+		float3 stone = lerp(float3(.065,.064,.048), float3(.145,.139,.112), crowns);
+		albedo.rgb = lerp(albedo.rgb, stone, cover > .625 ? exposure : 0);
 	}
 	float3 sand = g_coastalSand.Sample(g_sampler0, input.uv).rgb * float3(0.76, 0.70, 0.55);
 	float dryLand = smoothstep(0.25, 3.0, input.worldPosition.y);

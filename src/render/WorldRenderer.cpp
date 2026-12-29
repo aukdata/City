@@ -86,6 +86,19 @@ void WorldRenderer::render(World& world, const RoadNetwork& network, const Basic
 	const bool activeChunkOrderChanged = (m_lastActiveOrder.size() != activeChunks.size())
 		|| !std::equal(activeChunks.begin(), activeChunks.end(), m_lastActiveOrder.begin(), m_lastActiveOrder.end());
 
+	// 水面と同じ密度で一時描画した格子は、視野を移すたびに地図全域へ蓄積させない。
+	if (activeChunkOrderChanged && !m_pendingTerrainRebuildKeys.empty())
+	{
+		HashSet<Key> active;
+		for (const auto* chunk : activeChunks) { if (chunk) { active.insert(chunkCoordToKey(chunk->coord)); } }
+		for (auto it = m_pendingTerrainRebuildKeys.begin(); it != m_pendingTerrainRebuildKeys.end();)
+		{
+			if (active.contains(*it)) { ++it; continue; }
+			m_meshCache.erase(*it);
+			it = m_pendingTerrainRebuildKeys.erase(it);
+		}
+	}
+
 	// ソート済み順序を維持しつつ、カメラ位置やアクティブ集合が変わった時だけ並べ直す
 	if (camChunk != m_lastSortChunk || eye.distanceFromSq(m_lastSortEye)>128*128 || activeChunks.size() != m_lastActiveCount || activeChunkOrderChanged)
 	{
