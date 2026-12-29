@@ -54,6 +54,7 @@ struct Train
 	Array<StopEntry> serviceStops; ///< 発車時の停車順と停車時間。ダイヤ編集から独立する。
 	Array<int>  routeEdges;
 	int         routeProgress = 0;
+	int         firstReserved = -1; ///< 複線の追従運転で保持中の最初の区間。-1 は全経路を確保。
 
 	// ライフサイクル
 	GameTime    departedAt = 0.0;

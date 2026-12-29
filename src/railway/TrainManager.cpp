@@ -160,6 +160,7 @@ void TrainManager::advanceTrain(Train& train, double dt)
 		train.arcPos = 0;
 		if (travel <= 0) { break; }
 	}
+	releaseBehind(train);
 	updatePosition(train);
 }
 
@@ -217,18 +218,45 @@ Array<int> TrainManager::buildServiceRoute(const TrainSchedule& schedule) const
 	return RailTimetable::route(*m_network, schedule, schedule.reverseNext);
 }
 
-bool TrainManager::canReserveRoute(const Array<int>& route, TrainType type, int origin) const
+/// @brief 単線を含む運行は終点まで確保する。全線複線なら出発時は編成と前方の閉塞だけを確保する。
+int TrainManager::departureBlocks(const Array<int>& route, TrainType type, int origin) const
 {
-	if (route.isEmpty()) { return false; }
-	float length = 0;
+	const float minimum=TrainConsist::length(type)+kDepartureClearance;
+	float length=0;
+	int firstBlocks=0,freeBlocks=0;
+	bool shared=false;
 	for (const int id : route)
 	{
-		const auto* edge = m_network->getEdge(id);
-		if (!edge || !edge->electrified || !m_network->canOccupy(id,m_nextId,edge->nodeA == origin)) { return false; }
-		origin = edge->nodeA == origin ? edge->nodeB : edge->nodeA;
-		length += edge->length;
+		const auto* edge=m_network->getEdge(id);
+		if (!edge || !edge->electrified || (edge->nodeA!=origin && edge->nodeB!=origin)) { return 0; }
+		const bool forward=edge->nodeA==origin;
+		const int lane=TransportCrossSection::railLane(*edge,forward);
+		if (lane<0) { return 0; }
+		shared|=edge->lanes[lane].bidirectional;
+		if (length<minimum+kLookAheadDistance) { ++firstBlocks; }
+		if (m_network->canOccupy(id,m_nextId,forward)) { ++freeBlocks; }
+		else if (length<minimum+kLookAheadDistance || shared) { return 0; }
+		origin=forward ? edge->nodeB : edge->nodeA;
+		length+=edge->length;
 	}
-	return length > TrainConsist::length(type) + kDepartureClearance;
+	const int count=static_cast<int>(route.size());
+	if (length<=minimum || (shared && freeBlocks!=count)) { return 0; }
+	return shared ? count : firstBlocks;
+}
+
+/// @brief 車体が複数区間にまたがっていても最後尾からさらに 40m は後続に開けない。
+void TrainManager::releaseBehind(Train& train)
+{
+	if (train.firstReserved<0 || train.firstReserved>=train.routeProgress) { return; }
+	float rear=train.arcPos-TrainConsist::length(train.type)-40.f;
+	int keep=train.routeProgress;
+	while (keep>train.firstReserved && rear<0)
+	{
+		const auto* edge=m_network->getEdge(train.routeEdges[--keep]);
+		if (!edge) { return; }
+		rear+=edge->length;
+	}
+	while (train.firstReserved<keep) { m_network->releaseOccupy(train.routeEdges[train.firstReserved++],train.id); }
 }
 
 Train TrainManager::makeScheduledTrain(const TrainSchedule& schedule, Array<int> route, GameTime now) const
@@ -269,14 +297,16 @@ void TrainManager::spawnScheduledTrains(GameTime now)
 		if (!signature) { signature = m_network->routingSignature(); }
 		auto route = plannedServiceRoute(schedule, *signature);
 		int origin = serviceStop(schedule,0,schedule.reverseNext).stationNodeId;
-		if (!canReserveRoute(route, schedule.type, origin)) { continue; }
-		// 単線は両方向で共有、複線は進行方向の軌道だけを予約する。
-		for (const int id : route)
+		const int blocks=departureBlocks(route,schedule.type,origin);
+		if (!blocks) { continue; }
+		for (int i=0;i<blocks;++i)
 		{
+			const int id=route[i];
 			const auto* edge = m_network->getEdge(id); const bool forward = edge->nodeA == origin;
 			m_network->tryOccupy(id,m_nextId,forward); origin = forward ? edge->nodeB : edge->nodeA;
 		}
 		Train train = makeScheduledTrain(schedule, std::move(route), now);
+		if (blocks<static_cast<int>(train.routeEdges.size())) { train.firstReserved=0; }
 		updatePosition(train);
 		DBG_LOG(U"[Train] spawn id={} type={} cars={} reverse={} sections={}"_fmt(
 			m_nextId, static_cast<int>(train.type), TrainConsist::profile(train.type).cars,

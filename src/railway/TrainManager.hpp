@@ -52,6 +52,7 @@ private:
 	Array<int> plannedServiceRoute(const TrainSchedule& schedule, uint64 network);
 	struct ServiceRoute { uint64 key = 0; Array<int> route; };
 	HashTable<int, ServiceRoute> m_serviceRoutes; ///< ダイヤ id → 直近の経路
-	bool canReserveRoute(const Array<int>& route, TrainType type, int origin) const;
+	int departureBlocks(const Array<int>& route, TrainType type, int origin) const;
+	void releaseBehind(Train& train);
 	Train makeScheduledTrain(const TrainSchedule& schedule, Array<int> route, GameTime now) const;
 };
