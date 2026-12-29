@@ -1398,19 +1398,39 @@ namespace
 			};
 			const bool through = building.type == BuildingType::Parking || access(1.) || access(-1.);
 			const uint32 seed = cellVisualHash(chunk.coord, col, row, patch.materialVariant);
-			if (groups.surfaces && through)
+			if (groups.surfaces)
 			{
-				const int bays=tower ? 8 : 4;
+				const auto place = [&](int material, Vec2 pos, float lift, float x, float y, float z)
+				{
+					appendRotatedBox(groups[material], static_cast<float>(pos.x),
+						world.sampleHeight(static_cast<float>(pos.x),static_cast<float>(pos.y)) + lift,
+						static_cast<float>(pos.y), x, y, z, building.angle);
+				};
+				// 奥行きのある細い高層棟は、片側に車路3.5mと幅2.4mの縦列駐車を並べる。
+				if (tower && half-site.siteHalfWidth>=6.)
+				{
+					for (const double side : {-1.,1.})
+					{
+						const Vec2 lane=center+along*(side*(site.siteHalfWidth+1.8));
+						if (!fits(lane-inward*(half-2.),1.7) || !fits(lane,1.7) || !fits(lane+inward*12.,1.7)) { continue; }
+						for (int i=0;i<4;++i)
+						{
+							const Vec2 spot=center+along*(side*(half-1.55))+inward*((i-1.5)*6.2);
+							if (!fits(spot,1.3) || !fits(spot-inward*3.,1.3) || !fits(spot+inward*3.,1.3)) { continue; }
+							place(102,spot-along*(side*1.2),.06f,.10f,.014f,6.0f);
+							for (const double end : {-3.,3.}) { place(102,spot+inward*end,.06f,2.4f,.014f,.10f); }
+							const uint32 paint=seed >> (i*3+(side>0 ? 12 : 0));
+							if ((paint&7u)>4u) { continue; }
+							place((paint&16u) ? 107 : 108,spot,.62f,1.72f,.75f,4.35f);
+							place(109,spot,1.2f,1.50f,.48f,2.3f);
+						}
+					}
+				}
+				const int bays=through ? (tower ? 8 : 4) : 0;
 				for (int i = 0; i < bays; ++i)
 				{
 					const Vec2 spot = center + inward * (back + 7.5) + along * ((i - (bays-1)*.5) * 2.55);
 					if (!fits(spot, 2.9) || !fits(spot - inward * 4.5, 2.1)) { continue; }
-					const auto place = [&](int material, Vec2 pos, float lift, float x, float y, float z)
-					{
-						appendRotatedBox(groups[material], static_cast<float>(pos.x),
-							world.sampleHeight(static_cast<float>(pos.x),static_cast<float>(pos.y)) + lift,
-							static_cast<float>(pos.y), x, y, z, building.angle);
-					};
 					for (const double side : {-1.,1.}) { place(102, spot + along * (side * 1.23), .055f, .09f, .012f, 4.8f); }
 					place(123, spot + inward * 1.68, .13f, 1.5f, .17f, .16f);
 					if (((seed >> (i*3)) & 7u) > (tower ? 4u : 2u)) { continue; }
