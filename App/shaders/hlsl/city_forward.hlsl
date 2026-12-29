@@ -197,6 +197,37 @@ float3 nearbyLamps(float3 p, float3 normal)
 	return light*(1-smoothstep(450,508,max(abs(local.x-512),abs(local.y-512))));
 }
 
+// Project dipped headlamps onto actual surfaces. Heights follow the nose and
+// pitch of each vehicle, so a street beneath a bridge does not light its deck.
+Texture2D g_headlights : register(t7);
+float3 headlightSpill(float3 p,float3 normal)
+{
+	float2 local=p.xz-(g_night.xy+256);
+	float2 tile=floor(local/8);
+	if (any(tile<0) || any(tile>=64)) return 0;
+	float2 center=local-(tile+.5)*8;
+	float power=0;
+	[loop] for (int i=0;i<4;++i)
+	{
+		int3 uv=int3(tile.x*8+i*2,tile.y,0);
+		float4 record=round(g_headlights.Load(uv+int3(1,0,0))*255);
+		if (record.w<1) break;
+		float2 aim=(record.xy-128)/127;
+		float4 source=round(g_headlights.Load(uv)*255);
+		float2 delta=center-(source.xy-128)/6;
+		float forward=dot(delta,aim);
+		float across=abs(dot(delta,float2(-aim.y,aim.x)));
+		float drop=(source.z+source.w*256-1024)/16-p.y+forward*(record.z-128)/256;
+		float beam=smoothstep(.0,1.3,forward)*(1-smoothstep(4,14,forward));
+		beam*=smoothstep(-.18,.52,drop)*(1-smoothstep(1.1,2.1,drop));
+		float spread=.67+forward*.21;
+		float cone=1-smoothstep(.22*spread,max(.001,spread),abs(across-.64));
+		float facing=saturate(normal.y-dot(normal.xz,aim));
+		power+=beam*cone*facing;
+	}
+	return float3(.93,.93,.85)*power*(1-smoothstep(216,252,max(abs(local.x-256),abs(local.y-256))));
+}
+
 float4 shadeCity(s3d::PSInput input, float4 albedo)
 {
 	float3 normal = normalize(input.normal);
@@ -208,7 +239,7 @@ float4 shadeCity(s3d::PSInput input, float4 albedo)
 	float3 halfVector = normalize(view + g_sunDirection);
 	float3 specular = CalculateSpecularReflection(normal, halfVector, max(8, g_shininess), dot(normal, g_sunDirection), sunlight, g_specularColor * 0.35);
 	float3 color = diffuse + specular + g_emissionColor;
-	[branch] if (g_night.z>0) color+=albedo.rgb*g_night.z*nearbyLamps(input.worldPosition,normal);
+	[branch] if (g_night.z>0) color+=albedo.rgb*g_night.z*(nearbyLamps(input.worldPosition,normal)+headlightSpill(input.worldPosition,normal));
 	float transmittance = exp(-g_fogColorDensity.w * distance(g_eyePosition, input.worldPosition));
 	return float4(lerp(g_fogColorDensity.rgb, color, transmittance), albedo.a);
 }
@@ -755,6 +786,11 @@ struct VehiclePSInput
     float4 position : SV_POSITION; float3 worldPosition : TEXCOORD0;
     float2 uv : TEXCOORD1; float3 normal : TEXCOORD2; float4 paint : TEXCOORD3;
 };
+float4 VehicleLamp_PS(VehiclePSInput input) : SV_TARGET
+{
+	float d=distance(g_eyePosition,input.worldPosition);
+	return float4(input.paint.rgb*g_night.z*(1-smoothstep(660,1100,d)),1);
+}
 float4 VehicleInstance_PS(VehiclePSInput input) : SV_TARGET
 {
     s3d::PSInput surface;

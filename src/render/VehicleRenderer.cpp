@@ -1,6 +1,7 @@
 ﻿#include "VehicleRenderer.hpp"
 #include "ShaderAsset.hpp"
 #include "VehiclePaint.hpp"
+#include "MeshGeometry.hpp"
 #include "RoadRenderer.hpp"   // kLodDistSq
 
 namespace
@@ -24,6 +25,44 @@ namespace
 		case VehicleType::Emergency:    return { ColorF{ 1.0, 0.0, 0.0 }, { 2.0, 2.0, 5.0 } };
 		default:                        return { ColorF{ 0.6, 0.6, 0.6 }, { 1.8, 1.5, 4.0 } };
 		}
+	}
+
+	/// @brief 車体モデル原点から前後の灯具までの距離・取付高・左右間隔の半分 [m]。
+	struct LampMount
+	{
+		float front,back,frontY,backY,side;
+	};
+	LampMount lampMount(const Vehicle& v)
+	{
+		switch (v.type)
+		{
+		case VehicleType::KeiCar: return {1.74f,1.74f,.74f,.83f,.57f};
+		case VehicleType::Bus: return {5.30f,5.30f,.82f,.89f,.99f};
+		case VehicleType::SmallTruck: return {3.04f,3.01f,.71f,.60f,.78f};
+		case VehicleType::LargeTruck: return {6.0f,5.96f,.72f,.63f,1.02f};
+		case VehicleType::Emergency:
+			if (v.id&1) { return {3.30f,3.30f,.80f,.79f,.91f}; }
+			[[fallthrough]];
+		default: return {2.29f,2.30f,.71f,.81f,.70f};
+		}
+	}
+	/// @brief 1組のレンズを前後・全車種で共有し、車体と同じ座標変換で傾ける。
+	void appendLenses(VehicleInstanceBatch& lights,const Vehicle& v,const Mat4x4& pose)
+	{
+		static const ModelMeshSource lenses=[]
+		{
+			ModelMeshSource source;
+			for (double side : {-1.,1.})
+			{
+				MeshGeometry::appendOrientedBox(source.geometry,{0.,0.,side},{.10f,.16f,.40f},0.f);
+			}
+			return source;
+		}();
+		const auto m=lampMount(v);
+		const auto base=Mat4x4::Scale(Float3{1.f,1.f,m.side});
+		lights.append(lenses,base.translated(m.front,m.frontY,0.f)*pose,{2.6f,2.5f,2.12f,1});
+		const bool brake=v.speed<.8f;
+		lights.append(lenses,base.translated(-m.back,m.backY,0.f)*pose,{brake ? 2.1f : .92f,.024f,.009f,1});
 	}
 
 	/// @brief OrientedBox 用のワールド変換 Quaternion（Z=前方）
@@ -84,9 +123,50 @@ Model& VehicleRenderer::ensureVehicleModel(const Vehicle& v, int level)
 	return it->second.at(level);
 }
 
+void VehicleRenderer::prepareHeadlights(const Array<Vehicle>& vehicles, Float4 night)
+{
+	m_lightsOn=night.z>0;
+	if (!m_lightsOn) { return; }
+	// 道路メッシュへ投影。地上と高架が重なる時にも車体と同じ高さだけを照らす。
+	constexpr int cells=64, slots=4;
+	const Vec2 origin{night.x+256.,night.y+256.};
+	Image grid{Size{cells*slots*2,cells},Color{0,0,0,0}};
+	for (const auto& v : vehicles)
+	{
+		if (v.state==VehicleState::Parking || !usesCarModel(v,true)) { continue; }
+		const Vec2 local=v.position.xz()-origin;
+		if (local.x< -24. || local.y< -24. || local.x>cells*8+24. || local.y>cells*8+24.) { continue; }
+		const auto m=lampMount(v);
+		const Vec2 aim{Sin(v.heading),Cos(v.heading)};
+		const Vec2 nose=local+aim*(m.front*Cos(v.pitch)-m.frontY*Sin(v.pitch));
+		const double height=v.position.y+m.front*Sin(v.pitch)+m.frontY*Cos(v.pitch);
+		const int y=Clamp(static_cast<int>(Round(height*16))+1024,0,65535);
+		const int x=static_cast<int>(Floor(nose.x/8)),z=static_cast<int>(Floor(nose.y/8));
+		const auto encode=[](double value) { return static_cast<uint8>(128+Round(Clamp(value,-127.,127.))); };
+		const Color direction{encode(aim.x*127),encode(aim.y*127),encode(Tan(v.pitch)*256),255};
+		for (int j=Max(0,z-2);j<=Min(cells-1,z+2);++j)
+		for (int i=Max(0,x-2);i<=Min(cells-1,x+2);++i)
+		{
+			const Vec2 delta=nose-Vec2{i*8+4.,j*8+4.};
+			const double depth=-delta.dot(aim);
+			if (depth< -5.7 || depth>19.7 || Abs(delta.cross(aim))>9.8) { continue; }
+			for (int slot=i*slots*2;slot<(i+1)*slots*2;slot+=2)
+			{
+				if (grid[j][slot+1].a) { continue; }
+				grid[j][slot]=Color{encode(delta.x*6),encode(delta.y*6),static_cast<uint8>(y&255),static_cast<uint8>(y>>8)};
+				grid[j][slot+1]=direction;
+				break;
+			}
+		}
+	}
+	if (!m_headlights || !m_headlights.fill(grid)) { m_headlights=DynamicTexture{grid}; }
+	Graphics3D::SetPSTexture(7,m_headlights);
+}
+
 void VehicleRenderer::render(const Array<Vehicle>& vehicles, Vec3 cameraPos, const BasicCamera3D* camera)
 {
 	m_drawCalls = m_submitted = 0;
+	m_lenses.clear();
 	for (auto& asset : m_farAssets) { for (auto& batch : asset.batches) { batch.clear(); } }
 	Optional<ViewFrustum> frustum;
 	if (camera) { frustum = ViewFrustum{*camera, 6000}; }
@@ -97,6 +177,10 @@ void VehicleRenderer::render(const Array<Vehicle>& vehicles, Vec3 cameraPos, con
 		if (distanceSq > kMaximum * kMaximum) { continue; }
 		if (frustum && !frustum->intersects(Sphere{vehicle.position + Vec3{0,2,0}, 8})) { continue; }
 		++m_submitted;
+		if (m_lightsOn && distanceSq<Square(1100.) && vehicle.state!=VehicleState::Parking && usesCarModel(vehicle,true))
+		{
+			appendLenses(m_lenses,vehicle,carModelWorldMatrix(vehicle));
+		}
 		const int level = distanceSq < kClose * kClose ? 0 : (distanceSq < kMedium * kMedium ? 1 : 2);
 		if (level < 2 || !usesCarModel(vehicle, true)) { drawVehicle(vehicle, level); continue; }
 		const size_t index = vehicle.type == VehicleType::Emergency ? (vehicle.id & 1 ? 8 : 7) : static_cast<size_t>(vehicle.type);
@@ -126,6 +210,11 @@ void VehicleRenderer::render(const Array<Vehicle>& vehicles, Vec3 cameraPos, con
 			if (batch.triangles() == 0) { continue; }
 			m_drawCalls += batch.draw();
 		}
+	}
+	if (m_lenses.triangles())
+	{
+		static const PixelShader lens=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"VehicleLamp_PS");
+		if (lens) { m_drawCalls+=m_lenses.draw(lens); }
 	}
 }
 

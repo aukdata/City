@@ -455,6 +455,8 @@ void PedestrianManager::appendParkingCars(Array<Vehicle>& visible) const
 			Vehicle car;
 			car.id=person.parkedVehicle;
 			car.type=person.parkedType;
+			if (person.state==PedestrianState::Parking || person.state==PedestrianState::LeavingParking) { car.speed=2.f; }
+			else { car.state=VehicleState::Parking; }
 			car.position=a.lerp(b,Clamp(distance/Max(.001,length),0.,1.));
 			Vec3 tangent=b-a;
 			// 車室からは後退し、構内通路では前向きに出庫する。

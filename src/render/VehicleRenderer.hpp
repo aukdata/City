@@ -9,6 +9,8 @@ public:
 	/// @brief 全車両を描画する
 	/// @brief Load model tiers and immutable far-instance meshes before traffic starts.
 	void preload();
+	/// @brief 近くの走行車・入出庫車の光軸を夜間の道路描画用に渡す。
+	void prepareHeadlights(const Array<Vehicle>& vehicles,Float4 night);
 	void render(const Array<Vehicle>& vehicles, Vec3 cameraPos, const BasicCamera3D* camera = nullptr);
 	[[nodiscard]] size_t drawCalls() const { return m_drawCalls; }
 	[[nodiscard]] size_t submitted() const { return m_submitted; }
@@ -39,4 +41,7 @@ private:
 	size_t m_drawCalls = 0, m_submitted = 0;
 	struct PaintConstants { Float4 color; };
 	ConstantBuffer<PaintConstants> m_paint;
+	VehicleInstanceBatch m_lenses;
+	DynamicTexture m_headlights;
+	bool m_lightsOn=false;
 };

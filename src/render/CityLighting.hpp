@@ -14,6 +14,8 @@ public:
 	/// @brief 夜間、表示中心付近の照明を街路・駅の実際の灯具から収集する。
 	void updateLamps(Vec3 focus, double hour, double daylight, uint64 revision,
 		const std::function<void(Array<Float4>&)>& collect);
+	/// @brief 車両の光軸を固定照明と同じ地図に合わせる。
+	[[nodiscard]] Float4 nightLighting() const { return m_parameters->night; }
 	void bind() const;
 	/// @brief 紅葉の進み（0: 緑〜1: 盛り）。広葉樹の樹冠と遠景の森の色に使う。
 	void setAutumn(double amount) { m_parameters->terrainVariation.y = static_cast<float>(Clamp(amount, 0.0, 1.0)); }

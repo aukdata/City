@@ -29,14 +29,15 @@ public:
 		m_transforms << transform; m_colors << paint;
 		m_hasPaint |= paint!=Float4{1,1,1,1};
 	}
-	uint32 draw()
+	uint32 draw(const PixelShader& custom={})
 	{
 		if (m_transforms.isEmpty()) { return 0; }
 		const auto& shader=instanceShader();
 		const ScopedCustomShader3D scope{shader};
 		const auto& paint=paintShader();
 		Optional<ScopedCustomShader3D> paintScope;
-		if (m_hasPaint) { paintScope.emplace(paint); }
+		if (custom) { paintScope.emplace(custom); }
+		else if (m_hasPaint) { paintScope.emplace(paint); }
 		uint32 calls = 0;
 		for (size_t start = 0; start < m_transforms.size(); start += kCapacity)
 		{

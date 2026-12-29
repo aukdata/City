@@ -312,6 +312,7 @@ void GameScene::renderWorld()
 		lap(m_renderTimings.sky);
 
 		m_cityLighting.bind();
+		m_vehicleRenderer.prepareHeadlights(m_renderVehicles,m_cityLighting.nightLighting());
 		const ScopedRenderStates3D shadowSampler{ ScopedRenderStates3D::SamplerStateInfo{
 			ShaderStage::Pixel, 1, SamplerState::ClampNearest } };
 		const ScopedCustomShader3D cityShader{ m_cityLighting.shader() };
