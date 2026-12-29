@@ -89,11 +89,50 @@ namespace
 	}
 }
 
+Optional<MountainRoadGeometry::Trailhead> MountainRoadGeometry::trailhead(const RoadNetwork& roads,const World& world,
+	const RoadEdge& edge,const CubicBezier& curve)
+{
+	if (edge.roadType!=RoadType::Arterial || edge.routeIds.isEmpty() || edge.useElevation || edge.tunnel
+		|| edge.totalWidth()>9 || curve.totalLength<20 || !railEligible(edge)) { return none; }
+	for (const bool atEnd : {true,false})
+	{
+		const auto* node=roads.getNode(atEnd ? edge.nodeB : edge.nodeA);
+		if (!node || node->attachments.size()!=1) { continue; }
+		const Vec3 tip=node->position;
+		if (Min({tip.x,tip.z,WORLD_SIZE-tip.x,WORLD_SIZE-tip.z})<70 || tip.y<90) { continue; }
+		const auto river=world.rivers().nearest(tip.xz(),100.);
+		if (river.reach<0 || river.distance-river.halfWidth<13 || RiverNetwork::leveed(world.rivers().reaches[river.reach])) { continue; }
+		// 切土を増やさず擁壁で受けられる側だけ広げる。水面・住宅地や急な崖へは張り出さない。
+		const Vec3 across=tangentToRight(curve.tangentAt(atEnd ? curve.totalLength : 0.f));
+		const double left=groundPosition(world,tip-across*8).y,right=groundPosition(world,tip+across*8).y;
+		if (Abs(left-right)<1.) { continue; }
+		const Trailhead result{atEnd,left<right ? -1 : 1};
+		bool safe=true;
+		for (int i=0;i<=20 && safe;i+=2)
+		{
+			const float arc=atEnd ? curve.totalLength-i : static_cast<float>(i);
+			const Vec3 center=curve.positionAt(arc);
+			const double y=RoadGeometry::surfaceY(edge,center,groundPosition(world,center).y);
+			const Vec3 foot=groundPosition(world,center+tangentToRight(curve.tangentAt(arc))*
+				(result.side*(edge.totalWidth()*.5+result.shoulder(arc,curve.totalLength,result.side))));
+			const Point coord{static_cast<int>(foot.x/CHUNK_SIZE),static_cast<int>(foot.z/CHUNK_SIZE)};
+			const auto* chunk=world.getChunk(coord);
+			const Point cell{static_cast<int>(foot.x/16)%ZONE_CELLS,static_cast<int>(foot.z/16)%ZONE_CELLS};
+			safe=foot.y<=y+.15 && foot.y>=y-7 && foot.y>world.waterPlanningHeight(foot.x,foot.z)+.4
+				&& (!chunk || chunk->buildingGrid[cell].type==BuildingType::None);
+		}
+		// 待避帯を造れない急崖でも、路肩の内側にゲートを設ける。
+		return safe ? result : Trailhead{atEnd,0};
+	}
+	return none;
+}
+
 MountainRoadGeometry::GuardRail MountainRoadGeometry::planGuardRail(const RoadNetwork& roads,const World& world,const RoadEdge& edge)
 {
 	GuardRail result;
 	const auto curve=roads.getBezier(edge.id);
 	if (!curve || curve->totalLength<.1f || !railEligible(edge)) { return result; }
+	result.terminal=trailhead(roads,world,edge,*curve);
 	result.count=Max(1,static_cast<int>(Ceil(curve->totalLength/kStationSpacing)));
 	struct Station { double position; std::array<bool,2> need; };
 	Array<Station> stations;
@@ -168,7 +207,8 @@ MountainRoadGeometry::GuardRail MountainRoadGeometry::planGuardRail(const RoadNe
 		for (int i=0;i<result.count;++i)
 		{
 			const double middle=curve->totalLength*(i+.5)/result.count;
-			result.covered[side][i]=spans.any([&](const std::pair<double,double>& span) { return middle>=span.first && middle<=span.second; });
+			result.covered[side][i]=(result.terminal && result.terminal->shoulder(static_cast<float>(middle),curve->totalLength,side==0 ? -1 : 1)>0)
+				|| spans.any([&](const std::pair<double,double>& span) { return middle>=span.first && middle<=span.second; });
 		}
 	}
 	return result;
@@ -195,6 +235,7 @@ void buildGuardRail(MountainRoadGeometry::Geometry& result,const RoadEdge& edge,
 				if (here && *joint) { right=(*joint)->right; offset=(*joint)->offset[side<0 ? 0 : 1]; }
 			}
 			center.y=RoadGeometry::surfaceY(edge,center,world.sampleHeight(static_cast<float>(center.x),static_cast<float>(center.z)));
+			if (rail.terminal) { offset+=side*rail.terminal->shoulder(arc,length,side); }
 			return std::pair{center+right*(offset+side*kWallOffset),right};
 		};
 		const auto post=[&](const Vec3& foot) { TreeGeometry::branch(result.rail,foot,foot+Vec3{0,.85,0},.055); };
@@ -234,6 +275,68 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 {
 	MountainRoadGeometry::Geometry result;
 	buildGuardRail(result,edge,curve,world,rail,start,end);
+	if (rail.terminal)
+	{
+		const bool atEnd=rail.terminal->atEnd;
+		const float arc=atEnd ? curve.totalLength : 0.f;
+		const Vec3 across=tangentToRight(curve.tangentAt(arc))*(atEnd ? 1. : -1.);
+		const Vec3 along{-across.z,0,across.x},up{0,1,0};
+		Vec3 center=curve.positionAt(arc);
+		center.y=RoadGeometry::surfaceY(edge,center,groundPosition(world,center).y);
+		// 一般車はここまで。上流の林内に続く細い管理道と、両開きの遮断棒を置く。
+		const double half=edge.totalWidth()*.5;
+		Vec3 lastA=center-across*half,lastB=center+across*half;
+		for (int i=1;i<=26;++i)
+		{
+			const double t=Clamp((i-4.)/12.,0.,1.);
+			const double width=Math::Lerp(half,1.08,Clamp(i/7.,0.,1.));
+			const Vec3 axis=center+along*i+across*(Sin(i*.17)*1.5*t);
+			const auto rim=[&](double side)
+			{
+				const Vec3 p=axis+across*(side*width);
+				const Vec3 g=groundPosition(world,p);
+				return Vec3{p.x,Max(g.y+.13,Math::Lerp(center.y,g.y+.13,Clamp(i/3.,0.,1.))),p.z};
+			};
+			const Vec3 a=rim(-1.),b=rim(1.);
+			if (i<6) { doubleQuad(result.shotcrete,lastA,a,b,lastB); }
+			else
+			{
+				// 林内で二筋の轍だけが細く残り、草地に消える。
+				const auto rut=[&](Vec3 left,Vec3 right,double at,int step)
+				{
+					const Vec3 p=left.lerp(right,at);
+					return Vec3{p.x,groundPosition(world,p).y+.075+.08*Clamp((10.-step)/5.,0.,1.),p.z};
+				};
+				const auto widthAt=[](int step){ return .105*Clamp((27.-step)/10.,.04,1.); };
+				for (const double at : {.19,.81})
+				{
+					doubleQuad(result.shotcrete,rut(lastA,lastB,at-widthAt(i-1),i-1),rut(a,b,at-widthAt(i),i),
+						rut(a,b,at+widthAt(i),i),rut(lastA,lastB,at+widthAt(i-1),i-1));
+				}
+			}
+			if (i<4)
+			{
+				for (const auto& [p,q] : {std::pair{lastA,a},std::pair{lastB,b}})
+				{
+					doubleQuad(result.wall,p,q,groundPosition(world,q)-up*.25,groundPosition(world,p)-up*.25);
+				}
+			}
+			lastA=a;lastB=b;
+		}
+		const Vec3 gate=center-along*1.2;
+		for (const double side : {-1.,1.})
+		{
+			const Vec3 pivot=gate+across*(side*(half-.33));
+			TreeGeometry::branch(result.posts,pivot,pivot+up*1.33,.095);
+			TreeGeometry::branch(result.reflectors,pivot+up*1.32,pivot+up*1.45,.105);
+			const Vec3 crossbar=pivot+up*1.03,tip=gate+up*1.03+across*(side*.04);
+			for (int i=0;i<7;++i)
+			{
+				TreeGeometry::branch(i%2 ? result.posts : result.reflectors,crossbar.lerp(tip,i/7.),crossbar.lerp(tip,(i+1)/7.),.086);
+			}
+			TreeGeometry::branch(result.rail,pivot+up*.32,tip,.045);
+		}
+	}
 	// 一本道では交差点用の余白を空けず、接続先と同じ断面まで擁壁と法枠を延ばす。
 	if (rail.start) { start=0; }
 	if (rail.end) { end=curve.totalLength; }
@@ -254,8 +357,24 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 			const Vec3 rightB=rail.end && station+1==segments ? rail.end->right : tangentToRight(curve.tangentAt(finish));
 			const auto rangeA=RoadGeometry::structuralRangeAt(edge,arc/curve.totalLength),rangeB=RoadGeometry::structuralRangeAt(edge,finish/curve.totalLength);
 			if (!rangeA.valid || !rangeB.valid) { continue; }
-			const double offsetA=rail.start && station==0 ? rail.start->offset[side<0 ? 0 : 1] : (side<0 ? rangeA.left : rangeA.right);
-			const double offsetB=rail.end && station+1==segments ? rail.end->offset[side<0 ? 0 : 1] : (side<0 ? rangeB.left : rangeB.right);
+			double offsetA=rail.start && station==0 ? rail.start->offset[side<0 ? 0 : 1] : (side<0 ? rangeA.left : rangeA.right);
+			double offsetB=rail.end && station+1==segments ? rail.end->offset[side<0 ? 0 : 1] : (side<0 ? rangeB.left : rangeB.right);
+			if (rail.terminal && side==rail.terminal->side)
+			{
+				const Vec3 oldA=a+rightA*offsetA,oldB=b+rightB*offsetB;
+				offsetA+=side*rail.terminal->shoulder(arc,curve.totalLength,side);
+				offsetB+=side*rail.terminal->shoulder(finish,curve.totalLength,side);
+				const Vec3 wideA=a+rightA*offsetA,wideB=b+rightB*offsetB;
+				if (oldA!=wideA || oldB!=wideB)
+				{
+					doubleQuad(result.shotcrete,oldA,wideA,wideB,oldB);
+					if (rail.terminal->atEnd ? station+1==segments : station==0)
+					{
+						const Vec3 p=rail.terminal->atEnd ? oldB : oldA,q=rail.terminal->atEnd ? wideB : wideA;
+						doubleQuad(result.wall,p,q,groundPosition(world,q)-Vec3{0,.3,0},groundPosition(world,p)-Vec3{0,.3,0});
+					}
+				}
+			}
 			const Vec3 first=a+rightA*(offsetA+side*kWallOffset),last=b+rightB*(offsetB+side*kWallOffset);
 			if (edge.useElevation) { continue; }
 			Vec3 topA=groundPosition(world,first),topB=groundPosition(world,last);

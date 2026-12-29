@@ -7,6 +7,19 @@
 /// @details 高い切土の上は、国道41号の飛騨川沿いのような渓谷の道に多い吹付法面と格子状の法枠で覆う。
 namespace MountainRoadGeometry
 {
+	/// @brief 峠へ抜けられない山間国道の終端。谷側の待避帯と管理用通路の位置を描画と除草で共有する。
+	struct Trailhead
+	{
+		bool atEnd=false;
+		int side=0;
+		double shoulder(float arc,float length,int direction) const
+		{
+			if (direction!=side) { return 0; }
+			return 4.4*Clamp((20.-(atEnd ? length-arc : arc))/9.,0.,1.);
+		}
+	};
+	[[nodiscard]] Optional<Trailhead> trailhead(const RoadNetwork& roads,const World& world,const RoadEdge& edge,const CubicBezier& curve);
+
 	/// @brief 1本の道の左右（0: 左、1: 右）で、防護柵を置く区間。
 	/// @details 「防護柵の設置基準」にならう。路側が高く急な所と川に近い所に置き、前後に20m延ばし、近い区間どうしはつなぐ。
 	///   判定は隣の道まで続けて行うので、短い道に分かれていても柵は途切れない。
@@ -17,6 +30,7 @@ namespace MountainRoadGeometry
 		int count=0;                        ///< 道を等分した区間の数
 		std::array<Array<bool>,2> covered;  ///< 区間ごとに柵を置くか
 		Optional<Joint> start,end;
+		Optional<Trailhead> terminal;
 	};
 	[[nodiscard]] GuardRail planGuardRail(const RoadNetwork& roads,const World& world,const RoadEdge& edge);
 

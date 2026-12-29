@@ -1297,21 +1297,66 @@ void MapGenerator::generateMountainRoutes(const World& world, RoadNetwork& netwo
 		// 上流端は峠の向こうの道路網か地図端へ延ばす。地図端から入る道は、どこかで道路網につながらなければ採らない。
 		const Vec3 head = previousPosition;
 		bool connected = chain.joinNode >= 0;
-		if (reached == waypoints.size())
+		const size_t minimumReached=5*static_cast<size_t>(subdivisions);
+		bool through=false;
+		if (reached>=minimumReached)
 		{
-			const int target = nearestNode(Vec2{ head.x, head.z }, c.network_mountainRouteJoinRadius);
-			if (target >= 0 && target != chain.joinNode && link(previous, head, target, network.getNode(target)->position, edges)) { connected = true; }
-			else if (toBorder(Vec2{ head.x, head.z }) < c.network_mountainRouteBorderReach)
+			// 川と道が離れる峠では沢沿いの最後の候補に届かなくても、到達した地点から接続先を探す。
+			const auto* penultimate=routeNodes.size()>=2 ? network.getNode(routeNodes[routeNodes.size()-2]) : nullptr;
+			const Vec2 approach=penultimate ? (head-penultimate->position).xz() : Vec2{0,0};
+			const auto turn=[&](Vec2 direction)
 			{
-				const Vec3 border = borderPoint(Vec2{ head.x, head.z });
-				const int edgeNode = network.addNode(border, NodeType::Endpoint);
-				if (link(previous, head, edgeNode, border, edges)) { routeNodes << edgeNode; } else { network.removeNode(edgeNode); }
+				return approach.lengthSq()>.01 && direction.lengthSq()>.01 ? approach.normalized().dot(direction.normalized()) : 0.;
+			};
+			const int target=nearestNode(head.xz(),c.network_mountainRouteJoinRadius);
+			if (target>=0 && target!=chain.joinNode)
+			{
+				const Vec3 destination=network.getNode(target)->position;
+				if (turn((destination-head).xz())>-.45 && link(previous,head,target,destination,edges)) { through=true; connected=true; }
+			}
+			if (!through && connected && toBorder(head.xz())<c.network_mountainRouteBorderReach)
+			{
+				// 最短方向が尾根なら、標高差の小さい鞍部も候補にする。線形・水面・勾配の検査は国道と共通。
+				const Vec3 closest=borderPoint(head.xz());
+				const Vec2 axis=Abs(closest.x-head.x)<.01 ? Vec2{1,0} : Vec2{0,1};
+				struct Exit { Vec3 point; double cost; };
+				Array<Exit> exits;
+				for (int slot=-12;slot<=12;++slot)
+				{
+					const Vec2 p=closest.xz()+axis*(slot*320.);
+					const Vec2 direction=p-head.xz();
+					const double run=direction.length(),alignment=turn(direction);
+					if (run<60 || run>c.network_mountainRouteBorderReach || alignment<-.35
+						|| p.x<inset || p.y<inset || p.x>size-inset || p.y>size-inset) { continue; }
+					const double h=ground(p);
+					if (h<world.waterPlanningHeight(p.x,p.y)+2. || Abs(h-head.y)>.09*run) { continue; }
+					double relief=0;
+					for (int i=1;i<8;++i)
+					{
+						const double t=i/8.;
+						relief+=Abs(ground(head.xz().lerp(p,t))-Math::Lerp(head.y,h,t));
+					}
+					exits << Exit{{p.x,h,p.y},run*(1.25-.25*alignment)+Abs(h-head.y)*4+relief};
+				}
+				exits.sort_by([](const Exit& a,const Exit& b){ return a.cost<b.cost; });
+				for (size_t i=0;i<Min<size_t>(exits.size(),4);++i)
+				{
+					const Vec3 point=exits[i].point;
+					const int edgeNode=network.addNode(point,NodeType::Endpoint);
+					if (link(previous,head,edgeNode,point,edges))
+					{
+						routeNodes<<edgeNode;
+						through=true;
+						break;
+					}
+					network.removeNode(edgeNode);
+				}
 			}
 		}
-		DBG_LOG(U"[MountainRoute] river={:.1f}km waypoints={} reached={} edges={} connected={} mouth=({:.0f},{:.0f}) head=({:.0f},{:.0f})"_fmt(
-			chain.length / 1000, waypoints.size(), reached, edges.size(), connected, waypoints.front().front().x, waypoints.front().front().z, head.x, head.z));
+		DBG_LOG(U"[MountainRoute] river={:.1f}km waypoints={} reached={} edges={} connected={} through={} mouth=({:.0f},{:.0f}) head=({:.0f},{:.0f})"_fmt(
+			chain.length / 1000, waypoints.size(), reached, edges.size(), connected, through, waypoints.front().front().x, waypoints.front().front().z, head.x, head.z));
 		// 峡谷へ数 km 入らない短い道は国道にしない（中継点 5 つ未満は取り消す）。
-		if (edges.size() >= 2 && connected && reached >= 5*static_cast<size_t>(subdivisions))
+		if (edges.size() >= 2 && connected && reached >= minimumReached)
 		{
 			for (const int id : gorgePart) { used.insert(id); }
 			// 後の区間との交差で分割され、番号が消えた辺は路線に入れない。

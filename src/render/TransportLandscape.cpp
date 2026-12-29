@@ -1,4 +1,5 @@
 ﻿#include "TransportLandscape.hpp"
+#include "MountainRoadGeometry.hpp"
 #include "../world/World.hpp"
 #include "../road/RoadEnvironment.hpp"
 
@@ -7,6 +8,21 @@ Array<ParcelGeometry::Quad> TransportLandscape::footprints(const TrainNetwork& r
 	auto result=RailwaySite::landscapeFootprints(railway,world);
 	for (const auto& edge : roads.edges())
 	{
+		if (edge.id>=0 && !edge.routeIds.isEmpty() && !edge.useElevation && !edge.tunnel)
+		{
+			if (const auto curve=roads.getBezier(edge.id))
+			{
+				if (const auto site=MountainRoadGeometry::trailhead(roads,world,edge,*curve))
+				{
+					const float arc=site->atEnd ? curve->totalLength : 0.f;
+					const Vec3 across=tangentToRight(curve->tangentAt(arc))*(site->atEnd ? 1. : -1.);
+					const RailwaySite::Frame frame{curve->positionAt(arc),{-across.z,0,across.x},across};
+					const double outer=site->side*(site->atEnd ? 1. : -1.)*(edge.totalWidth()*.5+5.);
+					if (site->side) { result << RailwaySite::rectangle(frame,Min(0.,outer),Max(0.,outer),-21,2); }
+					result << RailwaySite::rectangle(frame,-3,3,0,26);
+				}
+			}
+		}
 		// Ground roads already supply their complete roadbed footprint through terrain cutting.
 		if (edge.id<0 || !edge.hasRoadLanes() || !edge.isRoadbedBuilt() || (!edge.useElevation && !edge.tunnel)) { continue; }
 		const auto curve=roads.getBezier(edge.id);if (!curve) { continue; }
