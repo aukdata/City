@@ -461,7 +461,7 @@ bool GameScene::loadGame()
 	// 河道の長さ・幅は保存した水量の復元にも必要。旧地形を再保存しても生成方式は変えない。
 	const int terrainVersion = meta.hasElement(U"terrainVersion")
 		? meta[U"terrainVersion"].getOr<int>(0) : static_cast<int>(TerrainVersion::Original);
-	if (terrainVersion < static_cast<int>(TerrainVersion::Original) || terrainVersion > static_cast<int>(TerrainVersion::RiverTerraces))
+	if (terrainVersion < static_cast<int>(TerrainVersion::Original) || terrainVersion > static_cast<int>(TerrainVersion::MountainStreams))
 	{
 		DBG_LOG(U"[Load] unsupported terrainVersion={} seed={}"_fmt(terrainVersion, getData().seed));
 		return false;

@@ -92,22 +92,44 @@ namespace
 }
 
 void RiverNetwork::generate(double width, double depth, const std::function<double(double,double)>& height,
-	const std::function<bool(double,double)>& marine, bool sourcesOnly,bool seaOnly,TerrainVersion version)
+	const std::function<bool(double,double)>& marine, bool sourcesOnly,bool seaOnly,TerrainVersion version,const Array<Headwater>& headwaters)
 {
 	waterSources.clear(); reaches.clear(); m_index.clear(); m_fineColumns=m_fineRows=0; m_statistics={};
 	const auto& settings=GenerationSettings::get();
-	const Drainage drainage{width,depth,height,marine,seaOnly};
-	const int threshold=settings.rivers_minimumCatchmentCells;
-	Array<bool> upstream(drainage.flow.size(),false);
-	for (const int id : drainage.order) { if (drainage.parent[id]>=0 && drainage.flow[id]>=threshold) { upstream[drainage.parent[id]]=true; } }
-	Array<int> sources;
-	for (const int id : drainage.order)
+	const bool mountainStreams = version == TerrainVersion::MountainStreams;
+	// 山に水源がない領域では、平野の集水だけで川を作らない。
+	if (mountainStreams && headwaters.isEmpty())
 	{
-		if (drainage.flow[id]>=threshold && !upstream[id] && !drainage.ocean[id] && drainage.ground[id]>settings.rivers_mouthAltitude) { sources << id; }
+		DBG_LOG(U"[RiverNetwork] no mountain headwaters domain=({:.0f},{:.0f})"_fmt(width, depth));
+		return;
 	}
-	std::sort(sources.begin(),sources.end(),[&](int a,int b) { return drainage.flow[a]!=drainage.flow[b] ? drainage.flow[a]>drainage.flow[b] : a<b; });
+	const Drainage drainage{width,depth,height,marine,seaOnly};
+	const double cellArea = Square(drainage.spacing);
+	Array<int> sources;
+	if (mountainStreams)
+	{
+		for (size_t i = 0; i < headwaters.size(); ++i)
+		{
+			const Vec2 p = headwaters[i].position;
+			if (height(p.x, p.y) > settings.rivers_mouthAltitude && (!marine || !marine(p.x, p.y))) { sources << static_cast<int>(i); }
+		}
+	}
+	else
+	{
+		// 侵食データを持たない任意の標高関数では、集水格子から流路を求める。
+		const int threshold=settings.rivers_minimumCatchmentCells;
+		Array<bool> upstream(drainage.flow.size(),false);
+		for (const int id : drainage.order) { if (drainage.parent[id]>=0 && drainage.flow[id]>=threshold) { upstream[drainage.parent[id]]=true; } }
+		for (const int id : drainage.order)
+		{
+			if (drainage.flow[id]>=threshold && !upstream[id] && !drainage.ocean[id] && drainage.ground[id]>settings.rivers_mouthAltitude) { sources << id; }
+		}
+	}
+	const auto sourcePosition = [&](int id) { return mountainStreams ? headwaters[id].position : drainage.position(id); };
+	const auto sourceArea = [&](int id) { return mountainStreams ? headwaters[id].area / cellArea : static_cast<double>(drainage.flow[id]); };
+	std::sort(sources.begin(), sources.end(), [&](int a, int b) { return sourceArea(a) != sourceArea(b) ? sourceArea(a) > sourceArea(b) : a < b; });
 	m_statistics.sources=static_cast<int>(sources.size());
-	for (const int id : sources) { waterSources << WaterSource{drainage.position(id),settings.rivers_sourceRate}; }
+	for (const int id : sources) { waterSources << WaterSource{sourcePosition(id),settings.rivers_sourceRate}; }
 	if (sourcesOnly)
 	{
 		DBG_LOG(U"[RiverNetwork] source-only count={} domain=({:.0f},{:.0f}) reaches=0"_fmt(waterSources.size(),width,depth));
@@ -147,7 +169,8 @@ void RiverNetwork::generate(double width, double depth, const std::function<doub
 	{
 		const int sourceStart=static_cast<int>(nodes.size());
 		int current=sourceStart;
-		nodes << ChannelNode{drainage.position(source),-1,source,static_cast<double>(drainage.flow[source])};
+		const ChannelNode spring{sourcePosition(source),-1,source,sourceArea(source)};
+		nodes << spring;
 		bool rerouted=false;
 		Array<Vec2> escape;
 		size_t escapeIndex=0;
@@ -309,7 +332,7 @@ void RiverNetwork::generate(double width, double depth, const std::function<doub
 					segments.clear();
 					for (int id=0; id<sourceStart; ++id) { if (nodes[id].parent>=0) { indexSegment(id); } }
 					current=sourceStart;
-					nodes << ChannelNode{drainage.position(source),-1,source,static_cast<double>(drainage.flow[source])};
+					nodes << spring;
 					escape.clear(); escapeIndex=0; rerouted=true; iteration=-1;
 					continue;
 				}
@@ -351,6 +374,29 @@ void RiverNetwork::generate(double width, double depth, const std::function<doub
 		nodes[found->second].flow=Max(nodes[found->second].flow,terminal.flow);
 		node.parent=found->second;
 	}
+	// 集水面積は蛇行を作る前に確定する。途中の集水格子を参照すると、隣の流域の幅で急に折れ曲がる。
+	const auto openHalfWidth = [&](double cells)
+	{
+		return settings.rivers_widthBase * settings.rivers_widthFlowScale * Sqrt(cells * cellArea * 1e-6);
+	};
+	Array<int> inflow(nodes.size(), 0);
+	for (const auto& node : nodes) { if (node.parent >= 0) { ++inflow[node.parent]; } }
+	if (mountainStreams)
+	{
+		Array<int> pending = inflow, streams;
+		for (size_t i = 0; i < nodes.size(); ++i)
+		{
+			if (pending[i] == 0) { streams << static_cast<int>(i); }
+			else { nodes[i].flow = 0; }
+		}
+		for (size_t i = 0; i < streams.size(); ++i)
+		{
+			const auto& node = nodes[streams[i]];
+			if (node.parent < 0) { continue; }
+			nodes[node.parent].flow += node.flow;
+			if (--pending[node.parent] == 0) { streams << node.parent; }
+		}
+	}
 	// 緩勾配の氾濫原では川が自由蛇行する。最急降下の軌跡を基線に、川幅の約 11 倍の波長と
 	// 約 1.2 倍の振幅で横へずらす（Leopold & Wolman）。3 倍波で蛇行の非対称を付け、源流・合流・河口では 0 に戻す。
 	// 勾配が meanderGradeEnd を超える山地の川は谷の形に従うため動かさない。
@@ -359,8 +405,6 @@ void RiverNetwork::generate(double width, double depth, const std::function<doub
 		Array<Vec2> original(nodes.size());
 		for (size_t id=0; id<nodes.size(); ++id) { original[id]=nodes[id].point; }
 		HashSet<int> visitedOwner;
-		Array<int> inflow(nodes.size(),0);
-		for (const auto& node : nodes) { if (node.parent>=0) { ++inflow[node.parent]; } }
 		for (size_t start=0; start<nodes.size(); ++start)
 		{
 			const int owner=nodes[start].owner;
@@ -381,7 +425,8 @@ void RiverNetwork::generate(double width, double depth, const std::function<doub
 			for (size_t i=1; i+1<chain.size(); ++i)
 			{
 				const int id=chain[i];
-				const double channelWidth=2*Clamp(settings.rivers_widthBase+std::sqrt(nodes[id].flow)*settings.rivers_widthFlowScale,settings.rivers_minimumHalfWidth,settings.rivers_maximumHalfWidth);
+				const double channelWidth = mountainStreams ? 2 * Min(openHalfWidth(nodes[id].flow), settings.rivers_maximumHalfWidth)
+					: 2*Clamp(settings.rivers_widthBase+std::sqrt(nodes[id].flow)*settings.rivers_widthFlowScale,settings.rivers_minimumHalfWidth,settings.rivers_maximumHalfWidth);
 				// 波長は流路ごとにゆっくり揺らし、同じ形の繰り返しにしない。
 				const double wavelength=settings.rivers_meanderWavelength*channelWidth*(1+.3*Sin(along[i]/(channelWidth*37)+phase0));
 				phase+=Math::TwoPi*(along[i]-along[i-1])/wavelength;
@@ -402,7 +447,9 @@ void RiverNetwork::generate(double width, double depth, const std::function<doub
 				const double open=Clamp((30-sideRise)/20,0.0,1.0);
 				const double taper=lowland*lowland*(3-2*lowland)*ends*ends*(3-2*ends)*open;
 				if (taper<=0) { continue; }
-				const double offset=settings.rivers_meanderAmplitude*channelWidth*taper*(Sin(phase)+.18*Sin(3*phase+.6));
+				// 谷が既に大きく曲がる場所では、元の屈曲の内側へ蛇行を折り返さない。
+				const double straight = mountainStreams ? Clamp((tangent.length() / run - .75) * 4., 0., 1.) : 1.;
+				const double offset=settings.rivers_meanderAmplitude*channelWidth*taper*straight*(Sin(phase)+.18*Sin(3*phase+.6));
 				// 隣の流路（別の水源の河道）へ近づく場合は振幅を縮め、合流せずに交差させない。
 				const auto clear=[&](Vec2 point)
 				{
@@ -427,6 +474,30 @@ void RiverNetwork::generate(double width, double depth, const std::function<doub
 					const Vec2 moved=original[id]+normal*(offset*scale);
 					if (inside(moved) && !drainage.ocean[drainage.cell(moved)] && clear(moved)) { nodes[id].point=moved; break; }
 				}
+			}
+			if (!mountainStreams) { continue; }
+			// 土地の細かな勾配差で横ずれが急変しても、川幅より短い突起を岸に残さない。
+			// 変位だけを平滑化するので、蛇行のない山あいは元の谷筋を保つ。
+			Array<Vec2> offsets;
+			for (const int id : chain) { offsets << nodes[id].point - original[id]; }
+			for (size_t i = 1; i + 1 < chain.size(); ++i)
+			{
+				const int id = chain[i];
+				double radius = Min(420., 3.5 * openHalfWidth(nodes[id].flow));
+				for (const double join : joins) { radius = Min(radius, Abs(along[i] - join)); }
+				if (radius < step) { continue; }
+				size_t begin = i;
+				while (begin > 0 && along[i] - along[begin-1] < radius) { --begin; }
+				Vec2 sum{0,0};
+				double totalWeight = 0;
+				for (size_t j = begin; j < chain.size() && along[j] - along[i] < radius; ++j)
+				{
+					const double weight = 1. - Abs(along[i] - along[j]) / radius;
+					sum += offsets[j] * weight;
+					totalWeight += weight;
+				}
+				const Vec2 point = original[id] + sum / totalWeight;
+				if (inside(point) && !drainage.ocean[drainage.cell(point)]) { nodes[id].point = point; }
 			}
 		}
 		// 急な曲がりの内側などで別の区間と交差した流路は、その水源の流路全体を元の最急降下線へ戻す。
@@ -492,9 +563,10 @@ void RiverNetwork::generate(double width, double depth, const std::function<doub
 	for (size_t index=0; index<queue.size(); ++index)
 	{
 		const int id=queue[index],next=nodes[id].parent;
-		nodes[id].flow=Max(nodes[id].flow,incoming[id]);
+		// 蛇行で分割した測点にも、分割前の区間の流域が引き継がれている。
+		if (!mountainStreams) { nodes[id].flow=Max(nodes[id].flow,incoming[id]); }
 		if (next<0) { continue; }
-		incoming[next]+=nodes[id].flow;
+		if (!mountainStreams) { incoming[next]+=nodes[id].flow; }
 		nodes[next].water=Min(nodes[next].water,Max(0.0,nodes[id].water-settings.rivers_minimumWaterGrade*nodes[id].point.distanceFrom(nodes[next].point)));
 		if (--children[next]==0) { queue << next; }
 	}
@@ -551,24 +623,36 @@ void RiverNetwork::generate(double width, double depth, const std::function<doub
 			const double rise=(height(p.x+side.x,p.y+side.y)+height(p.x-side.x,p.y-side.y))*.5-nodes[id].water;
 			confined=Clamp((rise-10)/40,0.0,1.0);
 		}
-		narrowing[id]=Max(Max(steep,upland),confined);
+		// 海岸の最後の落差や短い段差を峡谷と見なすと、逆順の幅制限で本流全体が沢の太さに戻る。
+		const double foothill = mountainStreams ? Clamp(nodes[id].water / 120., 0., 1.) : 1.;
+		narrowing[id]=Max(Max(steep,upland),confined) * foothill;
 	}
 	// 測点ごとの凹凸や合流点で川幅が跳ねないよう、下流 500m の中で最も強い狭まりを使う。
+	constexpr double kStreamHalfWidth = 2.2; // 谷頭の半幅 [m]。
+	constexpr double kWidening = .018; // 流下1mあたりの半幅の増分上限 [m]。
 	Array<double> widths(nodes.size(),0.0);
 	for (size_t id=0; id<nodes.size(); ++id)
 	{
 		double run=0,strongest=narrowing[id]; int last=static_cast<int>(id);
 		while (nodes[last].parent>=0 && run<500) { run+=nodes[last].point.distanceFrom(nodes[nodes[last].parent].point); last=nodes[last].parent; strongest=Max(strongest,narrowing[last]); }
 		const double factor=Math::Lerp(1.0,settings.rivers_mountainWidthFactor,strongest);
-		widths[id]=Clamp((settings.rivers_widthBase+std::sqrt(nodes[id].flow)*settings.rivers_widthFlowScale)*factor,settings.rivers_minimumHalfWidth,settings.rivers_maximumHalfWidth);
+		if (mountainStreams)
+		{
+			// 通水する沢の流域が4倍なら川幅は約2倍。山地の小流域にも本流の最小幅を課さない。
+			widths[id] = Clamp(openHalfWidth(nodes[id].flow) * factor, kStreamHalfWidth, settings.rivers_maximumHalfWidth);
+		}
+		else
+		{
+			widths[id]=Clamp((settings.rivers_widthBase+std::sqrt(nodes[id].flow)*settings.rivers_widthFlowScale)*factor,settings.rivers_minimumHalfWidth,settings.rivers_maximumHalfWidth);
+		}
 	}
 	// 川幅は下流へ向かって狭まらない。峡谷が細ければ、その上流の盆地の川も峡谷の幅に合わせる。
 	for (auto it=queue.rbegin(); it!=queue.rend(); ++it) { if (nodes[*it].parent>=0) { widths[*it]=Min(widths[*it],widths[nodes[*it].parent]); } }
 	// 集水面積の閾値は計算する川の始点を決める。そこで本流と同じ幅の水面を突然始めない。
 	// 上流から流下距離に応じた上限を渡す。合流点では長く育った本流を短い支流で狭めない。
-	if (version == TerrainVersion::RiverTerraces)
+	if (version != TerrainVersion::Original)
 	{
-		const double sourceWidth = Min(8., settings.rivers_minimumHalfWidth);
+		const double sourceWidth = mountainStreams ? kStreamHalfWidth : Min(8., settings.rivers_minimumHalfWidth);
 		Array<double> limit(nodes.size(), sourceWidth);
 		for (const int id : queue)
 		{
@@ -576,7 +660,7 @@ void RiverNetwork::generate(double width, double depth, const std::function<doub
 			const int next = nodes[id].parent;
 			if (next < 0) { continue; }
 			const double length = nodes[id].point.distanceFrom(nodes[next].point);
-			limit[next] = Max(limit[next], widths[id] + .018 * length);
+			limit[next] = Max(limit[next], widths[id] + kWidening * length);
 		}
 	}
 	const auto halfWidth=[&](int id) { return widths[id]; };
@@ -586,7 +670,9 @@ void RiverNetwork::generate(double width, double depth, const std::function<doub
 		const auto& node=nodes[id]; if (node.parent<0) { continue; }
 		const auto& next=nodes[node.parent]; if (node.point.distanceFromSq(next.point)<1e-8) { continue; }
 		Reach reach; reach.start={node.point.x,node.water,node.point.y}; reach.end={next.point.x,next.water,next.point.y};
-		reach.halfWidth=halfWidth(id); reach.endHalfWidth=halfWidth(node.parent); reach.catchment=node.flow*drainage.spacing*drainage.spacing;
+		reach.halfWidth=halfWidth(id); reach.endHalfWidth=halfWidth(node.parent); reach.catchment=node.flow*cellArea;
+		// 細い支流の末端を本流の幅まで一気に引き伸ばさず、合流後の河道で広げる。
+		if (mountainStreams) { reach.endHalfWidth = Min(reach.endHalfWidth, reach.halfWidth + kWidening * node.point.distanceFrom(next.point)); }
 		reach.incision=(node.incision+next.incision)*.5;
 		reach.alluvium=(node.alluvium+next.alluvium)*.5;
 		// A deep channel needs a broad valley shoulder rather than a cliff at the carve boundary.

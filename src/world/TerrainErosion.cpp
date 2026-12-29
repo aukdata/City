@@ -178,6 +178,25 @@ namespace TerrainErosion
 				for (int pass = 0; pass < passes; ++pass) { spread(low, [](float a, float b) { return Min(a, b); }); spread(high, [](float a, float b) { return Max(a, b); }); }
 				Array<float> relief(m_height.size());
 				for (size_t id = 0; id < relief.size(); ++id) { relief[id] = m_alluvial[id] ? 0 : high[id] - low[id]; }
+				// 地形を削った流向を上流からたどり、十分な集水が始まる山の谷を一度だけ採る。
+				// 低地で流域が広くなっても新たに本流を湧かせない。上流に沢のない小支谷も独立して判定する。
+				const double sizeFactor = Min(1., Min(region.width, region.depth) / GenerationSettings::get().terrain_fullReliefMapSize);
+				const double minimumArea = Max(12. * m_step.x * m_step.y, 1.45e6 * Square(sizeFactor));
+				Array<uint8> fed(m_height.size(), 0);
+				for (auto it = m_order.rbegin(); it != m_order.rend(); ++it)
+				{
+					const int id = *it, next = m_receiver[id];
+					if (next < 0) { continue; }
+					if (fed[id]) { fed[next] = 1; continue; }
+					if (m_area[id] < minimumArea || m_alluvial[id] || m_height[id] < 80 * sizeFactor
+						|| high[id] - m_height[id] < 48 * sizeFactor || relief[id] < 75 * sizeFactor) { continue; }
+					// 高原の平場や閉じた窪地を避け、谷底が下流へ続く所から流し始める。
+					int below = next;
+					for (int i = 0; i < 4 && m_receiver[below] >= 0; ++i) { below = m_receiver[below]; }
+					if (m_height[id] - m_height[below] < 6 * sizeFactor) { continue; }
+					result.headwaters << Headwater{m_points[id], m_area[id]};
+					fed[next] = 1;
+				}
 				ParallelJobs::run(samples.y, [&](int y)
 				{
 					for (int x = 0; x < samples.x; ++x)

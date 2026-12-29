@@ -76,7 +76,7 @@ namespace
 		constexpr uint64 kSeed = 20260316;
 		World legacy, current;
 		legacy.setGenerationParams(kSeed, WORLD_SIZE, WORLD_SIZE, TerrainVersion::Original);
-		current.setGenerationParams(kSeed, WORLD_SIZE, WORLD_SIZE);
+		current.setGenerationParams(kSeed, WORLD_SIZE, WORLD_SIZE, TerrainVersion::RiverTerraces);
 		legacy.generateSourceWater();
 		current.generateSourceWater();
 		// 旧方式も同じ流路を再生成でき、既存の区間別の水量を復元できる。
@@ -121,6 +121,94 @@ namespace
 		context.expectEqual(shore, 0, U"水面を突き抜ける段丘を作らない");
 	}
 
+	/// @brief 実地形の山から出た各沢が合流し、同じ水路で水量と川幅が下流に向かって増す。
+	void testMountainStreams(TestContext& context)
+	{
+		RiverNetwork plain;
+		plain.generate(16384., 16384., [](double x, double) { return x * .002; }, {}, false, true, TerrainVersion::MountainStreams);
+		context.expect(plain.waterSources.isEmpty() && plain.reaches.isEmpty(), U"山のない平野に集水だけで川を湧かせない");
+		World world;
+		world.setGenerationParams(20260316, WORLD_SIZE, WORLD_SIZE);
+		world.generateSourceWater();
+		const auto& reaches = world.rivers().reaches;
+		const auto* water = world.sourceWater();
+		const auto& channels = water->channels();
+		context.expect(!reaches.isEmpty() && reaches.size() == channels.size(), U"地形と通水計算で同じ水系を使う");
+		if (reaches.isEmpty() || reaches.size() != channels.size()) { return; }
+		world.prepareSourceWaterForNewGame();
+		Array<int> incoming(reaches.size(), 0);
+		Array<double> area(reaches.size(), 0.), flow(reaches.size(), 0.);
+		bool connected = true, widening = true;
+		for (size_t i = 0; i < reaches.size(); ++i)
+		{
+			const auto& reach = reaches[i];
+			widening &= reach.endHalfWidth >= reach.halfWidth && reach.start.y >= reach.end.y;
+			const int next = channels[i].downstream;
+			if (next < 0) { connected &= next == -2; continue; }
+			connected &= reach.end == reaches[next].start;
+			widening &= reaches[next].halfWidth >= reach.endHalfWidth;
+			++incoming[next];
+			area[next] += reach.catchment;
+			flow[next] += water->channelFlow(i);
+		}
+		int springs = 0, upland = 0, junctions = 0, highJoins = 0;
+		bool conserved = true;
+		double widest = 0, lowest = Math::Inf;
+		HashTable<Point, Grid<float>> terrain;
+		int sampled = 0, exposed = 0;
+		TextWriter rows{ U"TestResults/mountain_streams.csv" };
+		rows.writeln(U"id,x,z,altitude,width,downstream,branches,flow");
+		for (size_t i = 0; i < reaches.size(); ++i)
+		{
+			const auto& reach = reaches[i];
+			const Vec2 p = reach.start.xz();
+			const double width = reach.halfWidth * 2;
+			widest = Max(widest, width);
+			if (!incoming[i])
+			{
+				++springs;
+				lowest = Min(lowest, reach.start.y);
+				double rise = 0;
+				for (const Point offset : {Point{-1,0}, Point{1,0}, Point{0,1}, Point{0,-1}})
+				{
+					const Vec2 q = p + Vec2{offset} * 400;
+					rise = Max(rise, world.computeHeight(static_cast<float>(q.x), static_cast<float>(q.y)) - reach.start.y);
+				}
+				upland += reach.start.y > 50 && rise > 30;
+				connected &= channels[i].inlet > 0 && width < 8;
+			}
+			if (incoming[i] >= 2)
+			{
+				++junctions;
+				highJoins += reach.start.y > 100;
+				conserved &= Abs(reach.catchment - area[i]) < 1. && Abs(water->channelFlow(i) - flow[i]) < .01;
+			}
+			// 実際に描画する地表の三角形が沢を塞いでいないか、山間の区間を調べる。
+			if (width < 10 && reach.start.y > 100)
+			{
+				const Point chunk{ static_cast<int>(p.x / CHUNK_SIZE), static_cast<int>(p.y / CHUNK_SIZE) };
+				if (!terrain.contains(chunk)) { terrain.emplace(chunk, world.buildHeightMap(chunk).heightMap); }
+				const float ground = sampleHeightMap(terrain.at(chunk), chunk, static_cast<float>(p.x), static_cast<float>(p.y));
+				exposed += water->sample(p.x, p.y, ground).depth <= .003;
+				++sampled;
+			}
+			rows.writeln(U"{},{:.1f},{:.1f},{:.1f},{:.2f},{},{},{:.2f}"_fmt(i, p.x, p.y, reach.start.y, width,
+				channels[i].downstream, incoming[i], water->channelFlow(i)));
+		}
+		BinaryWriter relief{ U"TestResults/mountain_streams.f32" };
+		for (int z = 0; z <= kSamples; ++z) for (int x = 0; x <= kSamples; ++x)
+		{
+			relief.write(world.computeHeight(static_cast<float>(x * kStep), static_cast<float>(z * kStep)));
+		}
+		context.expect(sampled > 1000 && exposed < sampled * .01, U"沢の中心で地表が水面に出ない。露出={} / {}"_fmt(exposed, sampled));
+		context.expect(connected && springs == static_cast<int>(water->sourceCount()), U"小さな沢から途切れず同じ水位で海へ流れる");
+		context.expect(springs > 80 && lowest > 40 && upland > springs * .85,
+			U"平野の途中で始まらず谷頭から流れる。水源={} 山地={} 最低標高={:.1f}m"_fmt(springs, upland, lowest));
+		context.expect(junctions > springs * .6 && highJoins > 10 && conserved,
+			U"山あいから合流し、流域と流量を合算する。合流={} 山地={}"_fmt(junctions, highJoins));
+		context.expect(widening && widest > 85, U"谷の細い沢が平野の大河になる。最大幅={:.1f}m"_fmt(widest));
+	}
+
 	void testDeterministic(TestContext& context)
 	{
 		const auto first = survey(42);
@@ -135,5 +223,6 @@ void registerTerrainErosionTests(TestRunner& runner)
 	runner.add(U"Terrain.SlopeDistribution", testSlopeDistribution);
 	runner.add(U"Terrain.ValleysDrain", testValleysDrain);
 	runner.add(U"Terrain.RiverTerraces", testRiverTerraces);
+	runner.add(U"Terrain.MountainStreams", testMountainStreams);
 	runner.add(U"Terrain.ErosionDeterministic", testDeterministic);
 }

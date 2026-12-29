@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <Siv3D.hpp>
+#include "../gen/TerrainType.hpp"
 #include <functional>
 #include <memory>
 
@@ -29,6 +30,7 @@ namespace TerrainErosion
 	/// @brief 計算に使う点の並び。広域地形の格子と同じ間隔で返す。
 	struct Result
 	{
+		Array<Headwater> headwaters; ///< 谷を削った流域から選んだ源流。
 		Grid<float> height; ///< 標高（m）。海は0。
 		Grid<float> relief; ///< 周囲との高低差（m）。山地で大きく、平野では0に近い。
 		int uplifted = 0, eroded = 0, deposited = 0; ///< 格子点の数。

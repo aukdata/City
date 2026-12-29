@@ -197,6 +197,7 @@ void World::buildMacroTerrain()
 	m_macroStepZ = m_mapDepth / rows;
 	const TerrainErosion::Region region{ m_seed, m_mapWidth, m_mapDepth, m_landAxis, m_bayCenter, [this](Vec2 point) { return inlandDistance(point); } };
 	const auto evolved = TerrainErosion::evolve(region, Size{ columns + 1, rows + 1 });
+	m_headwaters = evolved->headwaters;
 	m_terrainEvolution = { evolved->uplifted, evolved->eroded, evolved->deposited, evolved->upliftMetres, evolved->erosionMetres, evolved->depositionMetres };
 	m_macroTerrain = Grid<Float2>(columns + 1, rows + 1);
 	ParallelJobs::run(rows + 1, [&](int z)
@@ -243,7 +244,9 @@ void World::buildLandforms()
 	{
 		const Vec2 p = (reach.start.xz() + reach.end.xz()) * .5;
 		const double width = Max(reach.halfWidth, reach.endHalfWidth);
-		const double inner = width + 100., fringe = 170. + width;
+		// 支谷は水際だけを保護して山の起伏を残し、本流の低地に広い氾濫原を取る。
+		const double plain = m_terrainVersion == TerrainVersion::MountainStreams ? transitionBetween(width, 22.) : 1.;
+		const double inner = width + Math::Lerp(44., 100., plain), fringe = Math::Lerp(85., 170., plain) + width;
 		const double radius = inner + fringe;
 		const int left = Max(0, static_cast<int>((p.x - radius) / m_macroStepX));
 		const int top = Max(0, static_cast<int>((p.y - radius) / m_macroStepZ));
@@ -403,7 +406,7 @@ void World::generateRivers()
 {
 	m_rivers.generate(m_mapWidth,m_mapDepth,
 		[this](double x,double z) { return riverGroundHeight(x,z); },
-		[this](double x,double z) { return getBiome(static_cast<float>(x),static_cast<float>(z))==BiomeType::Ocean; },false,true,m_terrainVersion);
+		[this](double x,double z) { return getBiome(static_cast<float>(x),static_cast<float>(z))==BiomeType::Ocean; },false,true,m_terrainVersion,m_headwaters);
 	buildLandforms();
 }
 
@@ -413,7 +416,7 @@ void World::generateSourceWater(bool riversEnabled,bool routedRivers)
 	m_rivers = RiverNetwork{};
 	const auto height = [this](double x,double z) { return riverGroundHeight(x,z); };
 	const auto marine = [this](double x,double z) { return getBiome(static_cast<float>(x),static_cast<float>(z)) == BiomeType::Ocean; };
-	if (riversEnabled) { m_rivers.generate(m_mapWidth,m_mapDepth,height,marine,!routedRivers,routedRivers,m_terrainVersion); }
+	if (riversEnabled) { m_rivers.generate(m_mapWidth,m_mapDepth,height,marine,!routedRivers,routedRivers,m_terrainVersion,m_headwaters); }
 	buildLandforms();
 	std::vector<SourceWater::Source> sources;
 	for (const auto& source : m_rivers.waterSources) { sources.push_back({source.position.x,source.position.y,source.rate}); }

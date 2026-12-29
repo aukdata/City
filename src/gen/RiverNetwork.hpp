@@ -21,17 +21,19 @@ public:
 	/// @brief 集水から水源を選び、連続地形の -grad f を追跡して河道と合流を形成する。
 	void generate(double width, double depth, const std::function<double(double, double)>& height,
 		const std::function<bool(double, double)>& marine = {}, bool sourcesOnly = false,bool seaOnly = true,
-		TerrainVersion version = TerrainVersion::RiverTerraces);
-	Sample nearest(Vec2 point) const
+		TerrainVersion version = TerrainVersion::RiverTerraces, const Array<Headwater>& headwaters = {});
+	/// @brief 水際から margin [m] 以内の最寄りの河道を返す。
+	Sample nearest(Vec2 point, double margin = Math::Inf) const
 	{
 		Sample result;
 		if (const int cell=fineCell(point); cell>=0)
 		{
-			for (uint32 i=m_fineOffsets[cell]; i<m_fineOffsets[cell+1]; ++i) { consider(m_fineIds[i],point,result); }
+			if (m_fineClearance[cell] > margin) { return result; }
+			for (uint32 i=m_fineOffsets[cell]; i<m_fineOffsets[cell+1]; ++i) { consider(m_fineIds[i],point,result,margin); }
 			return result;
 		}
 		const auto found=m_index.find(key(static_cast<int>(point.x/512),static_cast<int>(point.y/512))); if (found==m_index.end()) { return result; }
-		for (const int id : found->second) { consider(id,point,result); }
+		for (const int id : found->second) { consider(id,point,result,margin); }
 		return result;
 	}
 	/// @brief 樹冠・根元とも水面と河岸の余裕幅に侵入させない。
@@ -82,7 +84,10 @@ public:
 			const auto& config=GenerationSettings::get();
 			const double shelf=Min(bank,config.rivers_gravelBarWidth);
 			const double envelope=sample.surface-config.rivers_bedDepth-reach.incision+shelf*config.rivers_bankSlope+Max(0.0,bank-config.rivers_gravelBarWidth)*config.rivers_valleySideSlope;
-			return Min(original,envelope);
+			// 支谷同士の中間で遠い沢が尾根を切り落とさないよう、谷壁の外側で元の斜面へ戻す。
+			const double reachOut = Min(extent, 105. + sample.halfWidth * 9.);
+			const double t = Clamp((bank / reachOut - .35) / .65, 0., 1.);
+			return Math::Lerp(Min(original,envelope), original, t*t*(3-2*t));
 		}
 		const double blendStart=Min(GenerationSettings::get().rivers_bankBlendStart,extent*.3);
 		const double blend=Clamp((bank-blendStart)/Max(1.0,extent-blendStart),0.0,1.0);
@@ -102,7 +107,8 @@ public:
 	static bool leveed(const Reach& reach)
 	{
 		const Vec3 delta=reach.end-reach.start;
-		return Min(reach.halfWidth,reach.endHalfWidth)>=42 && Abs(delta.y)/Max(.01,Vec2{delta.x,delta.z}.length())<.025 && Max(reach.start.y,reach.end.y)<180;
+		// 潮位に達した末端で堤防が河口を弧状に塞がないようにする。
+		return reach.end.y > .1 && Min(reach.halfWidth,reach.endHalfWidth)>=42 && Abs(delta.y)/Max(.01,Vec2{delta.x,delta.z}.length())<.025 && Max(reach.start.y,reach.end.y)<180;
 	}
 	/// @brief 堤防の法尻から法尻までの範囲で、道路が下回ってはならない高さ（天端＋余裕）。範囲外は -∞。
 	/// @details 川を渡る道路は堤防を切り通さず、前後の堤防の天端に載って橋へ入る。

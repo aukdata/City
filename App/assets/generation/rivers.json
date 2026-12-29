@@ -1,5 +1,5 @@
 {
-  "sourceRate": 256,
+  "sourceRate": 32,
   "catchmentGrid": 256,
   "minimumCatchmentCells": 100,
   "valleyWaterDepth": 0.7,

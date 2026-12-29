@@ -5,6 +5,14 @@ enum class TerrainVersion : uint8
 {
 	Original = 1, ///< 版番号を記録していない既存の街。
 	RiverTerraces = 2, ///< 細い源流、河岸段丘、侵食地形に沿った起伏。
+	MountainStreams = 3, ///< 地形の侵食計算で得た谷頭から沢を流す。
+};
+
+/// @brief 山地の谷頭と、そこへ流れ込む斜面の面積。
+struct Headwater
+{
+	Vec2 position;
+	double area; ///< 集水面積 [m²]。
 };
 
 /// @brief バイオーム種別（表示・分類用）
