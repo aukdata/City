@@ -127,7 +127,31 @@ inline uint8 residentialModelIndex(BuildingType t, int gx, int gz)
 	static constexpr uint8 kHighApartmentVariants[] = { 8, 9, 16, 17 };
 	switch (t)
 	{
-	case BuildingType::Detached:      return kDetachedVariants[h % std::size(kDetachedVariants)];
+	case BuildingType::Detached:
+	{
+		// 未読込の隣接チャンクも座標だけで判定。隣と屋根形状が重なる組の片側だけ別の原型を選ぶ。
+		// 002 と 012 は色違いの同一形状なので、ここでは同じ候補として数える。
+		const auto shape = [](uint32 index) { return index == 5u ? 1u : index; };
+		const uint32 choice = h % 8u;
+		uint32 nearby = 0;
+		bool repeat = false;
+		for (const Point delta : { Point{-1,0}, Point{1,0}, Point{0,-1}, Point{0,1} })
+		{
+			const uint32 neighbor = buildingLayoutHash(gx + delta.x, gz + delta.y) >> 10;
+			const uint32 other = shape(neighbor % 8u);
+			nearby |= 1u << other;
+			if (other == shape(choice) && neighbor < h) { repeat = true; }
+		}
+		if (repeat)
+		{
+			for (uint32 i = 0; i < 8; ++i)
+			{
+				const uint32 candidate = ((h >> 5) + 3u * i) % 8u;
+				if (!(nearby & (1u << shape(candidate)))) { return kDetachedVariants[candidate]; }
+			}
+		}
+		return kDetachedVariants[choice];
+	}
 	case BuildingType::LowApartment:  return kLowApartmentVariants[h % std::size(kLowApartmentVariants)];
 	case BuildingType::MidApartment:  return kMidApartmentVariants[h % std::size(kMidApartmentVariants)];
 	case BuildingType::HighApartment: return kHighApartmentVariants[h % std::size(kHighApartmentVariants)];

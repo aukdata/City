@@ -926,13 +926,17 @@ namespace
 		}
 	}
 
-	/// @brief 原型を参照する配置情報だけを保存する。距離で再生成しない。
 	/// @brief 屋根材・外壁の塗り分け番号。設置位置だけで決まり、近景と遠景で一致する。
-	/// 1〜8 は控えめな塗り分け。9〜40 は中心街の外壁と日よけ。41〜48 は高層棟のパネルとガラス。
-	uint32 buildingTintVariant(BuildingType type, const Float3& position)
+	/// 1〜8 は控えめな塗り分け。9〜40 は中心街の外壁と日よけ。41〜48 は高層棟。49〜 は戸建ての模型と塗装。
+	uint32 buildingTintVariant(BuildingType type, const Float3& position, uint8 model)
 	{
 		const uint32 hash = static_cast<uint32>(static_cast<int32>(Floor(position.x * 4))) * 73856093u
 			^ static_cast<uint32>(static_cast<int32>(Floor(position.z * 4))) * 19349663u;
+		if (type == BuildingType::Detached)
+		{
+			// 元模型の外壁と窓の材質を識別する。色の抽選は模型選択のセル座標とは独立させる。
+			return 49u + model * 16u + (buildingLayoutHash(static_cast<int>(hash), 19) >> 14) % 16u;
+		}
 		if (type == BuildingType::OfficeTower) { return 41 + (buildingLayoutHash(static_cast<int>(hash),0) >> 12) % 8u; }
 		const bool strong = type == BuildingType::NarrowShop || type == BuildingType::Shop || type == BuildingType::Office
 			|| type == BuildingType::MidApartment || type == BuildingType::HighApartment;
@@ -2807,7 +2811,7 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 			auto geometry = source.geometry;
 			geometry.scale(instance.scale).rotate(Quaternion::RotateY(buildingModelYaw(instance.angle))).translate(instance.pos);
 			// 統合後も個体の塗り分けが残るよう、UV（0〜1）の整数部に番号を載せる。
-			const float tint = static_cast<float>(buildingTintVariant(instance.type, instance.pos));
+			const float tint = static_cast<float>(buildingTintVariant(instance.type, instance.pos, instance.modelVariant));
 			for (auto& vertex : geometry.vertices) { vertex.tex.x += tint; }
 			appendMeshData(merged[materialId], geometry);
 			materials[materialId] = source.material;
@@ -2870,7 +2874,14 @@ bool WorldRenderer::buildingWithinRenderDistance(const Chunk& chunk, int col, in
 
 void WorldRenderer::drawBuildingInstances()
 {
-	const ScopedCustomShader3D shader{m_buildingShader};
+	// 夜の窓を基礎・軒・屋根から識別するため、近景の一括描画では模型内座標も渡す。
+	static const PixelShader instanced = []
+	{
+		const PixelShader shader=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"BuildingInstance_PS");
+		DBG_LOG(U"[BuildingLights] shader={} path=shaders/hlsl/city_forward.hlsl entry=BuildingInstance_PS"_fmt(static_cast<bool>(shader)));
+		return shader;
+	}();
+	const ScopedCustomShader3D shader{instanced ? instanced : m_buildingShader};
 	const ScopedRenderStates3D cullNone{RasterizerState::SolidCullNone};
 	m_buildingTint->variant = Float4{0, 0, 0, 0};
 	Graphics3D::SetPSConstantBuffer(6, m_buildingTint);
@@ -2933,13 +2944,13 @@ void WorldRenderer::drawCachedBuildings(Key key)
 			const Model& model = distantModel ? asset.distantModel : asset.model;
 			ModelTextureCache& textures = distantModel ? asset.distantTextures : asset.modelTextures;
 			const uint64 batchKey = (static_cast<uint64>(inst.type) << 9) | (static_cast<uint64>(inst.modelVariant) << 1) | (distantModel ? 1 : 0);
-			if (m_buildingInstances.submit(batchKey, asset.path, distantModel ? 1 : 0, model, worldMat, buildingTintVariant(inst.type, inst.pos)))
+			if (m_buildingInstances.submit(batchKey, asset.path, distantModel ? 1 : 0, model, worldMat, buildingTintVariant(inst.type, inst.pos, inst.modelVariant)))
 			{
 				drawFrontage(asset,inst,false);
 				continue;
 			}
 			const auto& materials = model.materials();
-			m_buildingTint->variant = Float4{static_cast<float>(buildingTintVariant(inst.type, inst.pos)), 0, 0, 0};
+			m_buildingTint->variant = Float4{static_cast<float>(buildingTintVariant(inst.type, inst.pos, inst.modelVariant)), 0, 0, 0};
 			Graphics3D::SetPSConstantBuffer(6, m_buildingTint);
 			for (const auto& obj : model.objects())
 			{
@@ -3368,7 +3379,7 @@ WorldRenderer::ProxyGeometry WorldRenderer::buildProxyGeometry(const Chunk& chun
 				const auto& itemAsset = m_cpuBuildingAssets->at(itemId);
 				const Float3 itemScale = buildingInstanceScale(b,itemAsset.bounds,itemAsset.scale,item.narrow);
 				const Float3 position = placedModelPosition(item,x,ground,z,b.angle);
-				const float tint = static_cast<float>(buildingTintVariant(b.type, position));
+				const float tint = static_cast<float>(buildingTintVariant(b.type, position, item.variant));
 				// 駅前で目立つ中高層は遠景用の窓・屋上を残す。間口の狭い棟も本体と同じ配置にする。
 				if ((landmark || itemAsset.bounds.size.y * itemScale.y >= 15) && !itemAsset.farGeometry.isEmpty())
 				{

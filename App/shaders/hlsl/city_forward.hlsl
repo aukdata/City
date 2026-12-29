@@ -707,6 +707,25 @@ float4 Asphalt_PS(s3d::PSInput input) : SV_TARGET
 cbuffer BuildingTint : register(b6) { float4 g_buildingTint; }
 // Japanese roofs mix dark blue, charcoal and silver tiles with brown, rust and green sheet metal.
 // Only dark pitched roof texels are recoloured; flat roofs and lots keep their colour and facades get a slight tone shift.
+// 住宅ごとにカーテンの色域が異なる。線形色の平方根で元の明度と色差を近似する。
+// 001〜004 と 011〜014 は模型の番号。塗装前の拡散色で木部・サッシと分ける。
+float homeCurtain(float3 source, uint model)
+{
+	// Kd は模型の既定値で減衰するため、テクスチャ自体の色に戻す。
+	float3 c = sqrt(saturate(source / max(g_diffuseColor.rgb,.001)));
+	float rb = c.r-c.b;
+	float lo, hi, tint;
+	if (model == 0)      { lo=.448; hi=.670; tint=1-smoothstep(.042,.077,abs(rb)); }
+	else if (model == 1) { lo=.503; hi=.742; tint=1-smoothstep(.010,.032,c.r-c.g); }
+	else if (model == 2) { lo=.436; hi=.695; tint=1-smoothstep(.024,.060,abs(rb)); }
+	else if (model == 3) { lo=.385; hi=.666; tint=1-smoothstep(.064,.103,abs(rb)); }
+	else if (model==10)  { lo=.341; hi=.469; tint=1-smoothstep(.036,.062,abs(rb)); }
+	else if (model==11)  { lo=.499; hi=.683; tint=1-smoothstep(.126,.164,rb); }
+	else if (model==12)  { lo=.345; hi=.459; tint=1-smoothstep(.033,.056,abs(rb)); }
+	else                 { lo=.366; hi=.481; tint=smoothstep(.042,.073,rb)*(1-smoothstep(.132,.155,rb)); }
+	return tint*smoothstep(lo,lo+.027,c.g)*(1-smoothstep(hi-.027,hi,c.g));
+}
+
 float3 buildingVariant(float3 albedo, float3 normal, float variant)
 {
 	if (variant < .5) { return albedo; }
@@ -716,6 +735,23 @@ float3 buildingVariant(float3 albedo, float3 normal, float variant)
 	float lum = dot(albedo, float3(.2126, .7152, .0722));
 	uint number = (uint)(variant + .5) - 1;
 	uint index = number % 8;
+	if (number >= 48)
+	{
+		// 戸建ての瓦、板金、外壁。木目や窓、基礎の暗い部分まで一色に塗り潰さない。
+		static const float3 siding[8] = {
+			float3(1.31,1.27,1.16), float3(.74,.67,.59), float3(.90,.92,.90), float3(.58,.58,.55),
+			float3(1.14,1.03,.87), float3(.48,.53,.61), float3(1.18,1.20,1.21), float3(.69,.51,.42) };
+		static const float3 tile[8] = {
+			float3(.49,.54,.63), float3(.96,.92,.86), float3(.57,.65,.77), float3(1.12,.68,.50),
+			float3(1.35,1.41,1.42),float3(.91,.81,.71),float3(.52,.69,.63),float3(.44,.42,.41) };
+		uint model=(number-48)/16;
+		float plaster=(1-smoothstep(.22,.55,abs(normal.y)))*smoothstep(.12,.36,lum/max(g_diffuseColor.g,.001));
+		float3 paint=lum*siding[index];
+		float3 facade=lerp(albedo,paint,plaster*(1-homeCurtain(albedo,model))*.90);
+		float pitch=smoothstep(.49,.74,normal.y)*(1-smoothstep(.975,.999,normal.y));
+		float3 tiles=lum*tile[(index*3+(number/8)%2*5)%8];
+		return lerp(facade,tiles,pitch*(1-smoothstep(.22,.43,lum/max(g_diffuseColor.g,.001)))*.84);
+	}
 	float roof = smoothstep(.5, .7, normal.y) * (1 - smoothstep(.95, .99, normal.y)) * (1 - smoothstep(.06, .14, lum));
 	float3 recoloured = lum * roofs[index];
 	albedo = lerp(albedo, index == 0 || index == 6 ? albedo : recoloured, roof);
@@ -749,7 +785,7 @@ float3 buildingVariant(float3 albedo, float3 normal, float variant)
 	return lerp(albedo, awnings[(paint / 8 * 3 + paint * 5) % 8] * clamp(lum / .075, .4, 1.6), cloth);
 }
 
-float4 Building_PS(s3d::PSInput input) : SV_TARGET
+float4 shadeBuilding(s3d::PSInput input, float4 house)
 {
 	// Merged distant meshes carry the variant in the integer part of U; instances pass it in a constant buffer.
 	float baked = floor(input.uv.x);
@@ -776,19 +812,55 @@ float4 Building_PS(s3d::PSInput input) : SV_TARGET
 		float office=glassBlue*smoothstep(.38,.60,source.b);
 		float apartment=smoothstep(.016,.037,green)*smoothstep(.004,.024,blue)
 			*(1-smoothstep(.006,.019,source.b-source.g))*smoothstep(.12,.31,source.g);
-		float mask=variant>40 ? glassBlue*(1-smoothstep(.16,.24,source.r)) : max(office,apartment);
+		bool tower=variant>40 && variant<49;
+		bool home=variant>=49;
+		float mask=tower ? glassBlue*(1-smoothstep(.16,.24,source.r)) : max(office,apartment);
+		if (home)
+		{
+			uint model=(uint)(variant-49+.5)/16;
+			mask=homeCurtain(source,model);
+			// 軒と基礎の帯、ベランダの手すりを除く。高さは建物配置前の模型上のメートル値。
+			float floorHeight=house.y>3.15 ? house.y-3.1 : house.y;
+			float heightMask=smoothstep(.66,.89,floorHeight)*(1-smoothstep(2.43,2.62,floorHeight));
+			if (model==13 && house.y>3.15) { heightMask=0; }
+			mask*=heightMask;
+		}
 		float3 p=input.worldPosition;
 		float along=dot(p.xz,normalize(float2(-input.normal.z,input.normal.x)));
-		float2 room=float2(along/(variant>40 ? 4.85 : 4.3),p.y/3.4)+variant*7;
+		float2 room=float2(along/(tower ? 4.85 : 4.3),p.y/3.4)+variant*7;
+		if (home)
+		{
+			// ガラス面の凹凸に左右されないようにし、階と部屋で点灯時刻を変える。
+			float floorNumber=house.y>3.15 ? 1 : 0;
+			room=float2(house.w*271+variant*3,floorNumber*13+variant*.7)+house.xz*.09;
+		}
 		float occupied=valueNoise(room);
-		float threshold=variant>40 ? .52*g_night.w : .57*(.49+.51*g_night.w);
+		float threshold=tower ? .52*g_night.w : .57*(.49+.51*g_night.w);
 		float on=1-smoothstep(threshold-.14,threshold+.14,occupied);
 		float r=valueNoise(room+float2(76,341));
-		float3 tint=lerp(float3(1,.52,.21),float3(.8,.91,1),saturate(r*1.18+(variant>40 ? .38 : -.28)));
-		float intensity=lerp(.045,.31,valueNoise(room+float2(28,1)))*lerp(.44,1,saturate(source.b*7))*(variant>40 ? 1.45 : 1.12);
+		float3 tint=lerp(float3(1,.52,.21),float3(.8,.91,1),saturate(r*1.18+(tower ? .38 : -.28)));
+		float intensity=lerp(.045,.31,valueNoise(room+float2(28,1)))*lerp(.44,1,saturate(source.b*7))*(tower ? 1.45 : 1.12);
+		if (home)
+		{
+			// 在宅していても全ての階が同時に明るくならないようにする。
+			on=1-smoothstep(threshold-.12,threshold+.13,occupied+.07);
+			tint=lerp(float3(1,.44,.15),float3(1,.93,.82),saturate(r*1.5-.25));
+			intensity=lerp(.12,.38,saturate(source.g*2.5));
+		}
 		color.rgb+=tint*(g_night.z*mask*on*intensity*exp(-g_fogColorDensity.w*distance(g_eyePosition,p)));
 	}
 	return color;
+}
+
+float4 Building_PS(s3d::PSInput input) : SV_TARGET
+{
+	// 単体および遠景の統合描画では模型座標がないため、戸建ての室内灯は近景だけに限る。
+	return shadeBuilding(input,float4(0,0,0,0));
+}
+
+float4 BuildingInstance_PS(s3d::PSInput input, float4 house : TEXCOORD3) : SV_TARGET
+{
+	return shadeBuilding(input,house);
 }
 
 // Color is instance data, so thousands of differently painted cars share a draw.
