@@ -2238,10 +2238,9 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 				building=Building{}; chunk->markMeshDirty(); ++removed;
 			} }
 		} }
-		// 前面の家を取り除くと、その奥の旗竿地の家は接道の根拠を失うので、一緒に取り除く。
-		int removedRears=0;
-		if (removed>0)
+		// 農道のほか、敷地の分割や整備でも前面の家がなくなる。最終的な並びで旗竿地の接道を確かめる。
 		{
+			int removedRears=0;
 			for (int z=0;z<WORLD_CHUNKS;++z) { for (int x=0;x<WORLD_CHUNKS;++x)
 			{
 				auto* chunk=m_world.getChunk({x,z}); if (!chunk) { continue; }
@@ -2257,7 +2256,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 					building=Building{}; chunk->markMeshDirty(); ++removedRears;
 				} }
 			} }
-			DBG_LOG(U"[BuildingsOnFarmRoads] removed={} rears={}"_fmt(removed,removedRears));
+			if (removed || removedRears) { DBG_LOG(U"[BuildingsOnFarmRoads] removed={} rears={}"_fmt(removed,removedRears)); }
 		}
 		placeOpenParking(blocks,builtRoads);
 	}
