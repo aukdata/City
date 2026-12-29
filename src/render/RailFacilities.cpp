@@ -1,5 +1,7 @@
 ﻿#include "RailFacilities.hpp"
 #include "RailStructure.hpp"
+#include "../gen/GenerationSettings.hpp"
+#include "TreeGeometry.hpp"
 
 namespace RailFacilities
 {
@@ -40,21 +42,18 @@ namespace RailFacilities
 				BridgeStructure::quad(mesh,corners[i],corners[next],corners[next] + down,corners[i] + down);
 			}
 		}
+		/// @brief 駅前の植栽にも分岐した幹と樹冠を使い、広場の座標ごとに樹形を変える。
 		void tree(Geometry& geometry,Vec3 base,double height)
 		{
-			constexpr uint32 kCanopyQuality = 6;
-			const RailwaySite::Frame upright{base,{0,0,1},{1,0,0}};
-			box(geometry.parts[Timber],upright,{0,height * .28,0},{.24,height * .56,.24});
-			const auto canopy = [&](Vec3 offset,double radius)
+			const uint32 seed=static_cast<uint32>(Abs(base.x*7+base.z*13))%113;
+			auto parts=TreeGeometry::build(seed,false,false,false);
+			for (auto* part : {&parts.wood,&parts.leaves})
 			{
-				const auto sphere = MeshData::Sphere(Float3{base + offset},radius,kCanopyQuality);
-				auto& mesh = geometry.parts[Greenery]; const uint32 first = static_cast<uint32>(mesh.vertices.size());
-				mesh.vertices.append(sphere.vertices);
-				for (const auto& face : sphere.indices) { mesh.indices << TriangleIndex32{face.i0 + first,face.i1 + first,face.i2 + first}; }
-			};
-			canopy({0,height * .72,0},height * .27);
-			canopy({height * .15,height * .60,height * .08},height * .19);
-			canopy({-height * .13,height * .58,-height * .11},height * .18);
+				part->scale(height*.85,height,height*.85);
+				part->translate(Float3{base});
+			}
+			TreeGeometry::append(geometry.parts[Timber],parts.wood);
+			TreeGeometry::append(geometry.parts[Greenery],parts.leaves);
 		}
 		/// @brief 主要駅の駅前広場。街路側にバス・タクシーの回転広場、駅側に植栽のある歩行者の広場を置く。
 		void transitPlaza(Geometry& geometry,const World& world,const RailwaySite::Frame& station,const StationForecourt& site)
@@ -260,7 +259,7 @@ namespace RailFacilities
 	namespace
 	{
 		/// @brief 高架下の駅ビル。改札とコンコースの入口、通りに面した店、上の階の窓を並べる。
-		void concourse(Geometry& geometry,const World& world,const TrackNode& node,const RailwaySite::Frame& base)
+		void concourse(Geometry& geometry,const World& world,const TrackNode& node,const RailwaySite::Frame& base,const Array<Vec3>& piers)
 		{
 			constexpr double kBay = 6, kUnderDeck = -.45, kStoreyHeight = 4.4, kApron = 2.5, kFoundation = .8;
 			static const std::array<StringView,8> kShops{U"ベーカリー",U"そば・うどん",U"書店",U"くすり",U"カフェ",U"おみやげ",U"弁当・惣菜",U"生花"};
@@ -327,33 +326,33 @@ namespace RailFacilities
 				geometry.signs << Sign{base.point(site.left - .5,kUnderDeck + .65,middleZ),base.along,node.name + U"駅",Min(9.0,length * .6)};
 				geometry.signs << Sign{base.point(site.right + .5,kUnderDeck + .65,middleZ),base.along * -1,node.name + U"駅",Min(9.0,length * .6)};
 			}
-			// 建物のない高架下は草地にせず、舗装して駐輪場と駐車場にする。
-			for (const Vec2 yard : site.yards)
+			// 車路と空き車室も含めて歩道際まで舗装する。車体は実際の入出庫状態から描く。
+			for (const auto& yard : site.yards)
 			{
-				for (double z = yard.x; z < yard.y - .01; z += 4)
+				// 道路予約帯の余白と測量の端数を歩道の下に差し込む。
+				const double apron=GenerationSettings::get().parcels_roadMargin+.29;
+				for (double z=yard.start-apron;z<yard.end+apron-.01;z+=2) for (double x=yard.left-apron;x<yard.right+apron-.01;x+=2)
 				{
-					for (double x = site.left; x < site.right - .01; x += 4) { groundTile(geometry.parts[Asphalt],world,base,x,Min(x + 4,site.right),z,Min(z + 4,yard.y),.05); }
+					groundTile(geometry.parts[Asphalt],world,base,x,Min(x+2,yard.right+apron),z,Min(z+2,yard.end+apron),.085);
 				}
-				const auto put = [&](Material material,Vec3 position,Vec3 size)
+				if (yard.edgeId<0) { continue; }
+				const Vec3 gate=base.point(yard.gate.x,0,yard.gate.y),curb=base.point(yard.curb.x,0,yard.curb.y);
+				const Vec3 axis=(curb-gate).normalized();
+				const RailwaySite::Frame path{gate,axis,{axis.z,0,-axis.x}};
+				for (double z=-1;z<gate.distanceFrom(curb);z+=1)
 				{
-					position.y += groundAt(world,base.point(position.x,0,position.z)) - base.origin.y; box(geometry.parts[material],base,position,size);
-				};
-				for (const double x : {site.left + .15,site.right - .15})
-				{
-					for (double z = yard.x + 1; z < yard.y - .5; z += 2) { put(Steel,{x,.55,z},{.06,1.1,.06}); }
+					groundTile(geometry.parts[Asphalt],world,path,-2.65,2.65,z,Min(z+1,gate.distanceFrom(curb)),.09);
 				}
-				const double middle = middleX;
-				if (yard.y - yard.x < 14)
+				for (const Vec2 spot : yard.spaces(piers))
 				{
-					for (double z = yard.x + 1.5; z < yard.y - 1; z += .7) { for (const double x : {middle - 4,middle + 4}) { put(Steel,{x,.45,z},{1.6,.7,.05}); } }
-					continue;
-				}
-				for (double z = yard.x + 1.5; z < yard.y - 1; z += 2.6)
-				{
-					for (const double side : {-1.0,1.0})
+					const double side=spot.x<yard.aisle(spot.x) ? -1. : 1.;
+					for (const double line : {spot.y-1.28,spot.y+1.28})
 					{
-						for (double x = 2.6; x < 7.2; x += 1.15) { put(WhiteLine,{middle + side * (x + .57),.065,z},{1.15,.03,.12}); }
+						groundTile(geometry.parts[WhiteLine],world,base,spot.x-2.47,spot.x+2.47,line-.045,line+.045,.114);
 					}
+					const double x=spot.x+side*1.78;
+					const double y=groundAt(world,base.point(x,0,spot.y))-base.origin.y;
+					box(geometry.parts[Concrete],base,{x,y+.17,spot.y},{.16,.16,1.58});
 				}
 			}
 		}
@@ -464,7 +463,7 @@ namespace RailFacilities
 		}
 		if (node->concourse)
 		{
-			concourse(geometry,world,*node,base);
+			concourse(geometry,world,*node,base,RailwaySite::stationPiers(network,base));
 			if (node->forecourt) { forecourt(geometry,world,base,*node->forecourt,node->entrance); }
 			return geometry;
 		}

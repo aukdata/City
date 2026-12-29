@@ -151,6 +151,13 @@ namespace RailwaySite
 			entrance.y = world.sampleHeight(static_cast<float>(entrance.x),static_cast<float>(entrance.z));
 			return entrance;
 		}
+		/// @brief 調査格子の隙間と通路の幅を見込んで川裏の法尻からも離す。
+		bool outsideLevee(const World& world,Vec3 p)
+		{
+			const auto& rivers=world.rivers();
+			const auto sample=rivers.nearest(p.xz(),RiverNetwork::kLeveeOuterToe+4.);
+			return sample.reach<0 || !RiverNetwork::leveed(rivers.reaches[sample.reach]);
+		}
 		/// @brief 広場の地表の高低差 [m]。水辺や地図の外にかかるなら none。
 		Optional<double> plazaRelief(const World& world,const Frame& surface,Vec2 size)
 		{
@@ -161,7 +168,7 @@ namespace RailwaySite
 				const Vec3 p = surface.point(4 - size.x + size.x * column / columns,0,size.y * row / rows);
 				if (p.x < 0 || p.z < 0 || p.x >= WORLD_SIZE || p.z >= WORLD_SIZE) { return none; }
 				const double height = world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
-				if (height <= world.waterPlanningHeight(p.x,p.z) + 1) { return none; }
+				if (!outsideLevee(world,p) || height <= world.waterPlanningHeight(p.x,p.z) + 1) { return none; }
 				low = Min(low,height); high = Max(high,height);
 			} }
 			return high - low;
@@ -246,10 +253,10 @@ namespace RailwaySite
 				if (row < 0 || row + 1 >= kRows) { return false; }
 				if (!(Abs(sides[row].x - concourse.left) < 1 && Abs(sides[row].y - concourse.right) < 1)
 					|| occupied.overlaps(rectangle(*frame,concourse.left - kApron,concourse.right + kApron,z,z + kStep))) { return false; }
-				for (const double x : {concourse.left,concourse.right})
+				for (const double x : {concourse.left,(concourse.left+concourse.right)*.5,concourse.right})
 				{
 					const Vec3 p = frame->point(x,0,z); const double ground = world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
-					if (frame->origin.y - ground < height || ground <= world.waterPlanningHeight(p.x,p.z) + 1) { return false; }
+					if (!outsideLevee(world,p) || frame->origin.y - ground < height || ground <= world.waterPlanningHeight(p.x,p.z) + 1) { return false; }
 				}
 				return true;
 			};
@@ -270,7 +277,7 @@ namespace RailwaySite
 				const double z = (row - kHalf) * kStep;
 				const bool clear = open(row,kYardClearance) && !concourse.spans.any([&](Vec2 span) { return z + kStep > span.x && z < span.y; });
 				if (clear && !start) { start = z; }
-				if (!clear && start) { if (z - *start >= kMinimumYard) { concourse.yards << Vec2{*start,z}; } start.reset(); }
+				if (!clear && start) { if (z - *start >= kMinimumYard) { concourse.yards << StationYard{concourse.left,concourse.right,*start,z}; } start.reset(); }
 			}
 			const Vec3 below = frame->point(0,0,20);
 			DBG_LOG(U"[StationConcourse] id={} name={} rise={:.1f} width={:.1f} spans={} length={:.0f}"_fmt(id,node->name,
@@ -412,7 +419,7 @@ namespace RailwaySite
 					{
 						Vec3 point = center.lerp(target,static_cast<double>(sample) / samples);
 						point.y = world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.z));
-						walkable = point.y > world.waterPlanningHeight(point.x,point.z) + 1
+						walkable = outsideLevee(world,point) && point.y > world.waterPlanningHeight(point.x,point.z) + 1
 							&& Abs(point.y - previous.y) <= Vec2{point.x - previous.x,point.z - previous.z}.length() * kMaximumWalkGrade
 							&& (sample + 1 >= samples || !occupied.overlaps(ParcelGeometry::footprint({point.x,point.z},kConnectionHalfWidth,0)));
 						previous = point;
@@ -432,12 +439,128 @@ namespace RailwaySite
 		}
 		DBG_LOG(U"[StationForecourt] created={} stations={}"_fmt(created,stations.size()));
 	}
+	Array<Vec3> stationPiers(const TrainNetwork& network,const Frame& frame)
+	{
+		Array<Vec3> piers;
+		const auto& roads=network.infrastructure();
+		for (const auto& object : roads.objects())
+		{
+			if (object.id<0 || object.type!=RoadObjectType::Pier) { continue; }
+			const auto* edge=roads.getEdge(object.parentEdgeId);
+			if (!edge || roads.getNode(edge->nodeA)->position.distanceFrom(frame.origin)>edge->length+150.) { continue; }
+			const auto curve=roads.getBezier(edge->id);
+			if (!curve) { continue; }
+			for (const auto& column : PierLayout::columnsOf(*edge,*curve,object))
+			{
+				const Vec3 offset=column.position-frame.origin;
+				if (offset.lengthSq()<Square(140.)) { piers << Vec3{offset.dot(frame.right),column.footingHalf,offset.dot(frame.along)}; }
+			}
+		}
+		return piers;
+	}
+
+	/// @brief 高架下の空地を歩道際まで舗装し、交差点を外して車路の取付位置を確定する。
+	static void prepareParking(TrainNetwork& network,const World& world,const RoadNetwork& roads,const ParcelRoadIndex& occupied)
+	{
+		for (const auto& record : network.nodes())
+		{
+			if (!record.concourse || record.concourse->yards.isEmpty()) { continue; }
+			const auto base=stationFrame(network,record.id);
+			if (!base) { continue; }
+			auto* station=network.getNode(record.id);
+			const auto& site=*station->concourse;
+			const auto piers=stationPiers(network,*base);
+			const auto available=[&](double left,double right,double from,double to)
+			{
+				const auto strip=rectangle(*base,left,right,from,to);
+				if (occupied.overlaps(strip)) { return false; }
+				if (station->forecourt && ParcelGeometry::overlaps(strip,forecourtFootprint(*base,*station->forecourt))) { return false; }
+				for (double x=left;x<right+3.;x+=3.) for (double z=from;z<to+3.;z+=3.)
+				{
+					const Vec3 p=base->point(Min(x,right),0,Min(z,to));
+					const double ground=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
+					if (ground<=world.waterPlanningHeight(p.x,p.z)+1 || !outsideLevee(world,p) || base->origin.y-ground<2.5) { return false; }
+				}
+				return true;
+			};
+			for (auto& yard : station->concourse->yards)
+			{
+				// 駅舎の壁から高架端、さらに街路まで続く帯状の余地を埋める。
+				while (yard.left>site.left-18 && available(yard.left-.25,yard.left,yard.start,yard.end)) { yard.left-=.25; }
+				while (yard.right<site.right+18 && available(yard.right,yard.right+.25,yard.start,yard.end)) { yard.right+=.25; }
+				const auto freeEnd=[&](double a,double b)
+				{
+					return site.spans.none([&](Vec2 span) { return b>span.x && a<span.y; })
+						&& site.yards.none([&](const StationYard& other) { return &other!=&yard && b>other.start && a<other.end; })
+						&& available(yard.left,yard.right,a,b);
+				};
+				for (int i=0;i<32 && freeEnd(yard.start-.25,yard.start);++i) { yard.start-=.25; }
+				for (int i=0;i<32 && freeEnd(yard.end,yard.end+.25);++i) { yard.end+=.25; }
+				// 接道できない高架の端では農地や宅地まで舗装を延ばさない。
+				const auto trimApron=[&]
+				{
+					yard.left=Max(yard.left,site.left-1.25);
+					yard.right=Min(yard.right,site.right+1.25);
+				};
+				if (yard.end-yard.start<10) { trimApron(); continue; }
+				double best=Math::Inf;
+				for (const auto& edge : roads.edges())
+				{
+					if (edge.id<0 || edge.tunnel || edge.useElevation || edge.farmAccess || !edge.hasRoadLanes() ||
+						!edge.isRoadbedBuilt() || edge.roadType==RoadType::Expressway || edge.leveeRoad) { continue; }
+					if (roads.getNode(edge.nodeA)->position.distanceFrom(base->origin)>edge.length+135.) { continue; }
+					const auto curve=roads.getBezier(edge.id);
+					if (!curve) { continue; }
+					const float first=Max(3.f,edge.cutoffA+1.5f), last=curve->totalLength-Max(3.f,edge.cutoffB+1.5f);
+					for (float arc=first;arc<=last;arc+=1.5f)
+					{
+						const Vec3 p=curve->positionAt(arc), delta=p-base->origin;
+						const double x=delta.dot(base->right),z=delta.dot(base->along);
+						const double half=edge.totalWidth()*.5;
+						if (x<yard.left-half-12 || x>yard.right+half+12 || z<yard.start-half-12 || z>yard.end+half+12) { continue; }
+						const bool across=z<yard.start || z>yard.end;
+						const double endZ=z<yard.start ? yard.start : yard.end;
+						const Vec2 gate=across ? Vec2{yard.aisle(x),endZ}
+							: Vec2{x<yard.middle() ? yard.left : yard.right,Clamp(z,yard.start+3.4,yard.end-3.4)};
+						const Vec2 offset=Vec2{x,z}-gate;
+						const double distance=offset.length();
+						if (distance<half-.5 || distance>half+10) { continue; }
+						const Vec3 normal=tangentToRight(curve->tangentAt(arc));
+						const Vec2 direction=offset/distance;
+						if (Abs(direction.dot(Vec2{normal.dot(base->right),normal.dot(base->along)}))<.89 ||
+							Abs(across ? direction.y : direction.x)<.88) { continue; }
+						const Vec2 curb=gate+direction*Max(.1,distance-half+.3);
+						const double cost=distance-half+(across ? Abs(x-gate.x) : 4.+.08*Min(z-yard.start,yard.end-z));
+						if (cost>=best) { continue; }
+						bool clear=true;
+						for (double t=0;t<=1;t+=.2)
+						{
+							const Vec2 q=gate.lerp(curb,t);
+							const Vec3 v=base->point(q.x,0,q.y);
+							if (!outsideLevee(world,v) || world.sampleHeight(static_cast<float>(v.x),static_cast<float>(v.z))<=world.waterPlanningHeight(v.x,v.z)+1
+								|| site.spans.any([&](Vec2 span) { return q.x>=site.left && q.x<=site.right && q.y>span.x && q.y<span.y; })) { clear=false; break; }
+						}
+						if (!clear) { continue; }
+						StationYard candidate=yard;
+						candidate.gate=gate; candidate.curb=curb; candidate.edgeId=edge.id; candidate.arc=arc;
+						const auto usable=candidate.spaces(piers).size();
+						if (!usable) { continue; }
+						// 入口が橋脚の真横だと、横断通路を渡れず片側しか使えない。
+						const double score=cost+12./usable;
+						if (score<best) { best=score; yard=candidate; }
+					}
+				}
+				if (yard.edgeId<0) { trimApron(); }
+				DBG_LOG(U"[StationParking] station={} origin={} bounds=({:.1f},{:.1f},{:.1f},{:.1f}) gate={} edge={} spaces={}"_fmt(
+					record.id,base->origin,yard.left,yard.right,yard.start,yard.end,yard.gate,yard.edgeId,yard.spaces(piers).size()));
+			}
+		}
+	}
 	void extendForecourts(TrainNetwork& network,const World& world,const RoadNetwork& roads)
 	{
 		constexpr double kStep = 2, kMaximumWidth = 80, kMaximumDepth = 64, kMaximumGain = 24;
 		Array<int> stations;
 		for (const auto& node : network.nodes()) { if (node.isPassengerStation() && node.forecourt && hasTransitCircle(*node.forecourt)) { stations << node.id; } }
-		if (stations.isEmpty()) { return; }
 		const ParcelRoadIndex occupied{roads,false,false};
 		for (const int id : stations)
 		{
@@ -458,6 +581,7 @@ namespace RailwaySite
 			}
 			DBG_LOG(U"[StationForecourt] id={} extended={} to={}"_fmt(id,before,site.size));
 		}
+		prepareParking(network,world,roads,occupied);
 	}
 	Array<ParcelGeometry::Quad> footprints(const TrainNetwork& network)
 	{
@@ -488,7 +612,14 @@ namespace RailwaySite
 				{
 					constexpr double kApron = 2.5;
 					for (const Vec2 span : node.concourse->spans) { result << rectangle(*frame,node.concourse->left - kApron,node.concourse->right + kApron,span.x - 1,span.y + 1); }
-					for (const Vec2 yard : node.concourse->yards) { result << rectangle(*frame,node.concourse->left,node.concourse->right,yard.x,yard.y); }
+					for (const auto& yard : node.concourse->yards)
+					{
+						result << rectangle(*frame,yard.left,yard.right,yard.start,yard.end);
+						if (yard.edgeId<0) { continue; }
+						const Vec3 from=frame->point(yard.gate.x,0,yard.gate.y),to=frame->point(yard.curb.x,0,yard.curb.y);
+						const Vec3 axis=(to-from).normalized();
+						result << rectangle({from,axis,{axis.z,0,-axis.x}},-2.75,2.75,0,from.distanceFrom(to));
+					}
 				}
 				else { result << rectangle(*frame,-17,-5,2,64); }
 				if (node.forecourt)

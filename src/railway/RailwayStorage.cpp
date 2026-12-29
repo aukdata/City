@@ -26,7 +26,12 @@ JSON TrainNetwork::saveState() const
 		if (node.concourse)
 		{
 			Array<double> values{node.concourse->left,node.concourse->right,static_cast<double>(node.concourse->spans.size())};
-			for (const auto* spans : {&node.concourse->spans,&node.concourse->yards}) { for (const Vec2 span : *spans) { values << span.x << span.y; } }
+			for (const Vec2 span : node.concourse->spans) { values << span.x << span.y; }
+			for (const auto& yard : node.concourse->yards)
+			{
+				item[U"stationYards"].push_back(Array<double>{yard.left,yard.right,yard.start,yard.end,
+					yard.gate.x,yard.gate.y,yard.curb.x,yard.curb.y,static_cast<double>(yard.edgeId),yard.arc});
+			}
 			item[U"concourse"] = values;
 		}
 		if (node.forecourt)
@@ -119,7 +124,20 @@ bool TrainNetwork::restoreState(const JSON& state)
 				for (const auto& value : item[U"concourse"].arrayView()) { values << value.get<double>(); }
 				if (values.size()<5 || values.size()%2==0 || values[2]<1 || values.size()<3+values[2]*2 || values.any([](double value) { return !std::isfinite(value) || Abs(value)>200; })) { return false; }
 				StationConcourse concourse{values[0],values[1],{},{}};
-				for (size_t i=3;i<values.size();i+=2) { (concourse.spans.size()<values[2] ? concourse.spans : concourse.yards) << Vec2{values[i],values[i+1]}; }
+				for (size_t i=3;i<values.size();i+=2)
+				{
+					if (concourse.spans.size()<values[2]) { concourse.spans << Vec2{values[i],values[i+1]}; }
+					else { concourse.yards << StationYard{values[0],values[1],values[i],values[i+1]}; }
+				}
+				if (item.contains(U"stationYards")) for (const auto& row : item[U"stationYards"].arrayView())
+				{
+					Array<double> p;
+					for (const auto& value : row.arrayView()) { p << value.get<double>(); }
+					if (p.size()!=10 || p.any([](double v) { return !std::isfinite(v); })
+						|| p[0]>=p[1] || p[2]>=p[3] || p[8]<-1 || p[8]>2147483647 || p[9]<0 || p[9]>150000) { return false; }
+					for (size_t k=0;k<8;++k) { if (Abs(p[k])>200) { return false; } }
+					concourse.yards << StationYard{p[0],p[1],p[2],p[3],{p[4],p[5]},{p[6],p[7]},static_cast<int>(p[8]),static_cast<float>(p[9])};
+				}
 				node->concourse=std::move(concourse);
 			}
 			if (item.contains(U"forecourt"))

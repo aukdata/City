@@ -17,6 +17,8 @@ namespace RailwaySite
 		Vec3 origin, along, right;
 		Vec3 point(double x, double y, double z) const { return origin + right*x + Vec3{0,y,0} + along*z; }
 	};
+	/// @brief 駅の周囲に実際に立つ橋脚。駅座標の x,z と基礎の半幅 y [m] を返す。
+	Array<Vec3> stationPiers(const TrainNetwork& network,const Frame& frame);
 	Array<Array<Vec3>> stationPaths(const TrainNetwork& network, int station);
 	Optional<Frame> stationFrame(const TrainNetwork& network, int station);
 	Optional<Frame> depotFrame(const TrainNetwork& network, const RailDepot& depot);

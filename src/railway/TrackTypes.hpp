@@ -23,12 +23,78 @@ struct StationForecourt
 	Vec3 streetAccess; ///< 接道する歩道の地表位置。
 };
 
+/// @brief 駅座標で表す高架下の舗装範囲と車の出入口。車室は描画・歩行・車の予約に共通。
+struct StationYard
+{
+	double left=0, right=0, start=0, end=0;
+	Vec2 gate{}, curb{}; ///< 構内入口、道路端（ともに駅座標、単位m）
+	int edgeId=-1;
+	float arc=0;
+	bool operator==(const StationYard&) const = default;
+	double middle() const { return (left+right)*.5; }
+	bool twoAisles() const { return right-left>=32.6 && end-start>=23.; }
+	double aisle(double x) const
+	{
+		if (twoAisles()) { return middle()+(x<middle() ? -8.1 : 8.1); }
+		// 単列の車路は橋脚の並ぶ線路中心を外し、広い側に寄せる。
+		const double shift=Clamp((right-left)*.5-7.95,0.,6.);
+		return middle()+(middle()<0 ? -shift : shift);
+	}
+	/// @brief 妻側からの進入では橋脚の列を越えられる最初の隙間で左右の車路を結ぶ。
+	double crossLane(const Array<Vec3>& piers) const
+	{
+		const double nearGate=Clamp(gate.y,start+3.2,end-3.2);
+		if (!twoAisles() || (gate.y>start+.1 && gate.y<end-.1)) { return nearGate; }
+		for (double offset=0;offset<Min(15.,end-start-6.4);offset+=.5)
+		{
+			const double z=nearGate+(gate.y<=start+.1 ? offset : -offset);
+			if (piers.none([&](Vec3 p) { return Abs(p.x-middle())<9.6+p.y && Abs(z-p.z)<2.7+p.y; })) { return z; }
+		}
+		return nearGate;
+	}
+	/// @brief 左右の車室中心。広い用地では二つの車路を入口の横断通路で結ぶ。
+	Array<Vec2> spaces(const Array<Vec3>& piers) const
+	{
+		Array<Vec2> result;
+		if (edgeId<0 || right-left<15.5 || end-start<10) { return result; }
+		constexpr double pitch=2.65;
+		const double cross=crossLane(piers);
+		const int rows=static_cast<int>((end-start-5.)/pitch);
+		for (int i=0;i<rows;++i)
+		{
+			const double z=(start+end)*.5+(i-(rows-1)*.5)*pitch;
+			for (int lane=0;lane<(twoAisles() ? 2 : 1);++lane)
+			{
+				const double x=aisle(lane ? right : left);
+				// 進入路・横断通路・縦車路に車幅と旋回の余裕を確保する。
+				const auto blocked=[&](Vec2 a,Vec2 b)
+				{
+					return piers.any([&](Vec3 p)
+					{
+						const double r=p.y+1.5;
+						return p.x>Min(a.x,b.x)-r && p.x<Max(a.x,b.x)+r && p.z>Min(a.y,b.y)-r && p.z<Max(a.y,b.y)+r;
+					});
+				};
+				if (blocked(curb,{gate.x,cross}) || blocked({gate.x,cross},{x,cross}) || blocked({x,cross},{x,z})) { continue; }
+				for (const double side : {-1.,1.})
+				{
+					if (Abs(cross-z)<4.6 && ((gate.x-x)*side>1 || (twoAisles() && (middle()-x)*side>1))) { continue; }
+					const double stall=x+side*5.3;
+					if (piers.any([&](Vec3 p) { return Abs(stall-p.x)<p.y+2.65 && Abs(z-p.z)<p.y+1.4; })) { continue; }
+					result << Vec2{stall,z};
+				}
+			}
+		}
+		return result;
+	}
+};
+
 /// @brief 高架下の駅ビル。改札・コンコース・店を線路の下に収める。位置は駅フレームの座標 [m]。
 struct StationConcourse
 {
 	double left = 0, right = 0; ///< 建物の両側の壁。
 	Array<Vec2> spans; ///< 下を通る道路を避けた、線路方向の始点と終点。
-	Array<Vec2> yards; ///< 建物のない高架下。舗装して駐輪場・駐車場に使う。
+	Array<StationYard> yards; ///< 建物のない高架下。
 };
 
 /// @brief 線路ノード（交差点・駅・端点）
