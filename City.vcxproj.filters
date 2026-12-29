@@ -1482,6 +1482,9 @@
     <ClInclude Include="src\world\LandPlot.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\render\DistantLand.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\render\TreeGeometry.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>

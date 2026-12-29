@@ -518,6 +518,7 @@
     <ClInclude Include="src\ui\CollapsibleHudPanel.hpp" />
     <ClInclude Include="src\ui\LandParcelPanel.hpp" />
     <ClInclude Include="src\world\LandPlot.hpp" />
+    <ClInclude Include="src\render\DistantLand.hpp" />
     <ClInclude Include="src\render\TreeGeometry.hpp" />
     <ClInclude Include="src\render\FrontageGeometry.hpp" />
     <ClInclude Include="src\render\BuildingSignage.hpp" />

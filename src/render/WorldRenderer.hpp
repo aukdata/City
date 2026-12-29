@@ -182,6 +182,7 @@ private:
 	{
 		int         materialKey = 0;
 		DynamicMesh mesh;
+		Texture landUse{}; ///< 道路・田畑の詳細メッシュが届くまで地表に重ねる。
 	};
 
 	struct TerrainBooleanSubtractor

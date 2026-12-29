@@ -2,6 +2,7 @@
 #include "MeshUploadSlices.hpp"
 #include "LandscapeMaterials.hpp"
 #include "TerrainMaterials.hpp"
+#include "DistantLand.hpp"
 #include "TreeGeometry.hpp"
 #include "../asset/AssetRegistrar.hpp"
 #include "../debug/DebugLog.hpp"
@@ -221,12 +222,13 @@ void WorldRenderer::drawChunk(Chunk& chunk, const World& world, const RoadNetwor
 		if (absent || terrainDirty)
 		{
 			// A cheap uncut terrain remains visible until the exact road cut is ready.
-			if (absent)
+			if (absent || chunk.meshDirty)
 			{
+				const Texture landUse = DistantLand::build(world, chunk.coord, getChunkSubtractionQuads(network, chunk.coord));
 				Array<TerrainMeshBatch> batches;
 				for (auto& data : buildCoarseTerrainMeshData(chunk, world))
 				{
-					batches << TerrainMeshBatch{data.materialKey, DynamicMesh{data.meshData}};
+					batches << TerrainMeshBatch{data.materialKey, DynamicMesh{data.meshData}, landUse};
 				}
 				m_meshCache[key] = std::move(batches);
 				m_pendingTerrainRebuildKeys.insert(key);
@@ -278,7 +280,13 @@ void WorldRenderer::drawChunk(Chunk& chunk, const World& world, const RoadNetwor
 		Graphics3D::SetPSTexture(2, TextureAsset(Asset::CoastSand));
 		for (const TerrainMeshBatch& batch : it->second)
 		{
-			batch.mesh.draw(TextureAsset(TerrainMaterials::texture(batch.materialKey)), TerrainMaterials::color(batch.materialKey));
+			auto color = TerrainMaterials::color(batch.materialKey);
+			if (batch.landUse)
+			{
+				Graphics3D::SetPSTexture(5, batch.landUse);
+				color.a = .8125; // Terrain_PS の遠景用草地。
+			}
+			batch.mesh.draw(TextureAsset(TerrainMaterials::texture(batch.materialKey)), color);
 		}
 	}
 	stage(U"terrainDraw");

@@ -122,6 +122,7 @@ float3 CalculateSpecularReflection(float3 n, float3 h, float shininess, float nl
 // City lighting extensions: manual PCF with Reverse Z and continuous terrain variation.
 Texture2D g_shadowMap : register(t1);
 Texture2D g_coastalSand : register(t2);
+Texture2D g_landUse : register(t5);
 Texture2D g_dynamicShadowMap : register(t3);
 SamplerState g_shadowSampler : register(s1);
 cbuffer CityParameters : register(b4)
@@ -245,6 +246,15 @@ float3 townGround(float2 ground, float2 shares, float steepness, float footprint
 	return lerp(green, paving, paved);
 }
 
+// 遠景の農地にも同じ水分・生育のむらを残す。
+float cropVariation(float2 world)
+{
+	float2 p = world * .075;
+	float broad = sin(p.x + sin(p.y*.63)) * cos(p.y + sin(p.x*.42));
+	float patchy = valueNoise(world/11)*.6 + valueNoise(world/4.3)*.4;
+	return (.93 + .09*broad) * (.86 + .26*patchy);
+}
+
 float4 Terrain_PS(s3d::PSInput input) : SV_TARGET
 {
 	float cover = g_diffuseColor.a;
@@ -291,6 +301,16 @@ float4 Terrain_PS(s3d::PSInput input) : SV_TARGET
 		float exposure = smoothstep(.19, .39, steepness + (grove - .5) * .08 + (crowns - .5) * .08);
 		float3 stone = lerp(float3(.065,.064,.048), float3(.145,.139,.112), crowns);
 		albedo.rgb = lerp(albedo.rgb, stone, cover > .625 ? exposure : 0);
+	}
+	// 遠景の土地利用も、近景と同じ農地・宅地・道路の範囲を使う。
+	if (cover > .79 && cover < .875)
+	{
+		float2 uv = clamp(frac(ground / 1024.), .5/512., 1-.5/512.);
+		float4 land = g_landUse.SampleGrad(g_sampler0, uv, ddx(ground)/1024., ddy(ground)/1024.);
+		float cropWeight = smoothstep(.012,.05,land.g-land.b);
+		land.rgb *= lerp(1., cropVariation(ground), cropWeight);
+		land.rgb = lerp(land.rgb, dot(land.rgb,float3(.2126,.7152,.0722)).xxx,.15*cropWeight);
+		albedo.rgb = albedo.rgb * (1-land.a) + land.rgb;
 	}
 	float3 sand = g_coastalSand.Sample(g_sampler0, input.uv).rgb * float3(0.76, 0.70, 0.55);
 	float dryLand = smoothstep(0.25, 3.0, input.worldPosition.y);
@@ -375,7 +395,9 @@ float4 cultivatedSurface(s3d::PSInput input,bool paddy)
 	float2 uv=input.uv;
 	float parcel=floor(uv.x/1024);
 	uv.x-=parcel*1024+512;
-	float crop1=fieldNoise(float2(parcel,paddy ? 3.1 : 7.7)),crop2=fieldNoise(float2(parcel*1.37+.5,11.3));
+	// DistantLand::Tile と共通の生育度。sin の機種差を避ける。
+	uint seed = uint(parcel) * 2654435761u + 1013904223u;
+	float crop1 = (seed >> 24)/255., crop2 = ((seed >> 12) & 255u)/255.;
 	float spacing=paddy ? .30 : .85;
 	float phase=uv.x/spacing;
 	float footprint=max(fwidth(phase),fwidth(uv.y/spacing));
@@ -415,15 +437,7 @@ float4 cultivatedSurface(s3d::PSInput input,bool paddy)
 		green=lerp(green,float3(.035,.070,.020),step(.6,crop2)*.6);
 		albedo=lerp(soil,green,lerp(grown,crop*lerp(.5,1,grown),resolved));
 	}
-	// Keep broad crop variation visible when the individual rows become subpixel.
-	float2 broadUv=input.worldPosition.xz*.075;
-	float broad=sin(broadUv.x+sin(broadUv.y*.63))*cos(broadUv.y+sin(broadUv.x*.42));
-	albedo*=.93+.09*broad;
-	// Growth is never uniform within a parcel: water depth, fertiliser and lodging leave lighter and darker patches,
-	// and the planting rows read as faint streaks from afar.
-	float2 world=input.worldPosition.xz;
-	float patchy=valueNoise(world/11+parcel*3.7)*.6+valueNoise(world/4.3+parcel*1.9)*.4;
-	albedo*=.86+.26*patchy;
+	albedo *= cropVariation(input.worldPosition.xz);
 	float streak=1-smoothstep(.2,1.2,footprint);
 	albedo*=1+(1-streak)*.025*sin(uv.x*(paddy ? 1.9 : .9));
 	float grey=dot(albedo,float3(.2126,.7152,.0722));
