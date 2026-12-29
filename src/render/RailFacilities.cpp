@@ -561,6 +561,151 @@ namespace RailFacilities
 			for (double z : {yard.start,yard.end}) { edge({yard.left,z},{yard.right,z}); }
 		}
 
+		/// @brief 高架下店舗の奥行きは躯体から切り欠いた寸法。引き戸の内側に通路を残す。
+		void shopInterior(Geometry& geometry,const RailwaySite::Frame& frame,double side,double wall,
+			double baseY,double z,double bay,double depth,uint32 tenant)
+		{
+			const bool bakery=tenant==10,flowers=tenant==23,retail=tenant>=15;
+			const bool cool=retail && !flowers;
+			const double half=(bay-.56)*.5;
+			auto& mesh=geometry.parts[Interior];
+			// 店ごとの色調と商品色を頂点に格納し、棚ごとの描画呼び出しを避ける。
+			const auto piece=[&](Color color,double x,double y,double offset,double d,double h,double w,bool lamp=false)
+			{
+				const size_t start=mesh.vertices.size();
+				box(mesh,frame,{wall-side*x,baseY+y,z+offset},{d,h,w});
+				// 整数部に色と照明種別、小数部に左右の位置と床からの高さを持たせる。
+				const Float2 paint{static_cast<float>((color.r/4)*64+color.g/4),static_cast<float>(color.b+(cool?256:0)+(lamp?512:0))};
+				const Vec3 origin=frame.point(wall,baseY,z);
+				for (size_t i=start;i<mesh.vertices.size();++i)
+				{
+					const Vec3 delta=Vec3{mesh.vertices[i].pos}-origin;
+					mesh.vertices[i].tex=paint+Float2{static_cast<float>(.5+.38*delta.dot(frame.along)/half),static_cast<float>(.125+.25*delta.y)};
+				}
+			};
+			const Color oak{166,107,61},dark{66,51,43},steel{89,96,100},ivory{219,213,187};
+			const Color trim=cool ? steel : dark;
+			const bool tableService=tenant==2 || tenant==7 || tenant==11;
+			const Color wallColor=tableService ? Color{142,123,101} : (tenant==6 ? Color{200,196,162} : Color{182,151,112});
+			piece(cool ? Color{185,198,203} : wallColor,depth-.055,1.5,0,.10,2.78,half*2);
+			piece(cool ? Color{159,168,169} : Color{123,92,66},depth*.5,.137,0,depth,.048,half*2);
+			const double back=depth-.32;
+			if (flowers)
+			{
+				// 花屋は段々の花台と切り花のバケツを置く。ガラス戸の中央を空ける。
+				static constexpr std::array<Color,5> blossom{{{219,69,88},{245,195,61},{231,155,187},{251,246,221},{156,138,194}}};
+				for (int row=0;row<3;++row)
+				{
+					const double d=.51+.87*row,y=.37+row*.47;
+					for (int j=-5;j<=5;++j)
+					{
+						if (row<2 && Abs(j)<2) { continue; }
+						const double dz=j*half*.178;
+						piece(trim,d,(.16+y)*.5,dz,.54,y-.16,half*.177);
+						piece(steel,d,y+.16,dz,.22,.33,.22);
+						for (int k=-1;k<=1;++k)
+						{
+							const uint32 seed=BuildingSignage::pick(tenant+row*37u,static_cast<uint32>(j*3+k+16));
+							const double top=y+.52+.037*(seed%8);
+							piece(Color{56,104,48},d-.03,(y+.25+top)*.5,dz+k*.108,.14,top-y-.25,.107);
+							piece(blossom[(seed/8)%blossom.size()],d-.04,top,dz+k*.108,.15,.15,.126);
+						}
+					}
+				}
+				piece(ivory,1.37,2.86,0,.14,.07,half*1.7,true);
+				return;
+			}
+			if (retail || bakery)
+			{
+				// 書店の背表紙、薬局の箱、ベーカリーのトレイ。通路と両側の低い陳列台。
+				const double shelfW=half*1.84;
+				const int tiers=bakery ? 3 : 5, columns=tenant==25 ? 21 : 14;
+				static constexpr std::array<Color,8> goods{{{171,56,38},{215,209,170},{53,111,144},{207,148,38},
+					{103,137,96},{234,237,225},{138,77,69},{193,201,191}}};
+				for (int level=0;level<tiers;++level)
+				{
+					const double y=.45+level*(bakery ? .51 : .39);
+					piece(cool ? ivory : oak,back,y,0,.41,.055,shelfW);
+					for (int col=0;col<columns;++col)
+					{
+						const uint32 pattern=BuildingSignage::pick(tenant+level*41u,static_cast<uint32>(col));
+						const double h=bakery ? .12+.025*(pattern%4) : .19+.029*(pattern%5);
+						const Color color=bakery ? (pattern%3 ? Color{211,143,68} : Color{172,94,47}) : goods[pattern%goods.size()];
+						const double dz=shelfW*((col+.5)/columns-.5),w=.84*shelfW/columns;
+						piece(color,back-.036,y+.03+h*.5,dz,.25,h,w);
+						if (bakery) { piece(Color{237,177,94},back-.036,y+.04+h,dz,.16,.042,w*.8); }
+						piece(ivory,back-.211,y,dz,.016,.042,.078);
+					}
+				}
+				for (const double end : {-1.,1.})
+				{
+					const double offset=end*half*.73;
+					piece(trim,.68,.56,offset,.84,.8,half*.46);
+					piece(ivory,.68,.99,offset,.92,.07,half*.48);
+					for (int j=-2;j<=2;++j)
+					{
+						const double dz=offset+j*half*.082;
+						const Color package=bakery ? (j%2 ? Color{194,118,45} : Color{226,164,87}) : goods[static_cast<size_t>(j+2)];
+						const double h=bakery ? .1+.026*(j%2) : .2;
+						piece(package,.54,1.03+h*.5,dz,.34,h,half*.07);
+						piece(ivory,.211,.99,dz,.014,.064,.089);
+					}
+					piece(Color{232,240,228},1.1,2.84,end*half*.52,1.57,.072,.19,true);
+				}
+				return;
+			}
+			// 喫茶店と定食屋にはボックス席と壁の腰板。中央の通路の先にレジを置く。
+			const Color seat=tenant==7 ? Color{48,99,77} : (tenant==6 ? Color{94,82,54} : Color{145,47,31});
+			if (tableService)
+			{
+				piece(oak,back,.69,0,.47,1.04,half*1.91);
+				piece(steel,back-.03,1.36,.21,.21,.31,.43);
+				for (const double end : {-1.,1.})
+				{
+					const double mid=end*half*.6;
+					piece(dark,back-.036,1.94,mid,.105,1.04,1.08);
+					piece(ivory,back-.10,1.94,mid,.046,.91,.96);
+					piece(seat,back-.13,1.95,mid,.028,.57,.64);
+					piece(steel,1.13,.48,mid,.21,.66,.21);
+					piece(tenant==11 ? ivory : oak,1.13,.85,mid,1.23,.09,.72);
+					piece(dark,1.5,.99,mid,.15,.2,.14);
+					for (const double dir : {-1.,1.})
+					{
+						const double dz=mid+dir*half*.233;
+						piece(trim,1.13,.36,dz,1.18,.4,.38);
+						piece(seat,1.13,.61,dz,1.24,.115,.41);
+						piece(seat,1.13,.86,dz+dir*.19,1.24,.63,.109);
+						piece(ivory,.84,.94,mid+dir*.23,.087,.11,.087);
+					}
+					piece(dark,1.13,2.54,mid,.025,.81,.025);
+					piece(Color{254,229,173},1.13,2.13,mid,.31,.27,.31,true);
+					piece(seat,1.13,2.29,mid,.38,.064,.38);
+				}
+				return;
+			}
+			// 食堂のカウンター、椅子、吊り下げ灯と厨房の上の短冊メニュー。
+			piece(dark,depth*.61,.58,0,.56,.85,half*1.79);
+			piece(oak,depth*.61,1.05,0,.82,.11,half*1.86);
+			piece(steel,back,.61,0,.39,.92,half*1.88);
+			piece(trim,back,2.35,0,.27,.49,half*1.91);
+			for (int j=-4;j<=4;++j)
+			{
+				const double offset=j*half*.20;
+				piece(ivory,back-.16,2.32,offset,.04,.37,half*.155);
+				piece(dark,back-.19,2.33,offset,.018,.045,half*.115);
+			}
+			for (int j=-2;j<=2;++j)
+			{
+				const double offset=j*half*.353;
+				piece(steel,.78,.43,offset,.085,.54,.085);
+				piece(seat,.78,.75,offset,.38,.10,.39);
+				piece(steel,1.28,2.66,offset,.023,.55,.023);
+				piece(seat,1.28,2.39,offset,.32,.16,.31);
+				piece(Color{255,223,164},1.28,2.29,offset,.24,.065,.23,true);
+				if (j%2==0) { piece(ivory,depth*.63,1.18,offset,.12,.15,.14); }
+			}
+		}
+
 		/// @brief 高架下の駅ビル。改札とコンコースの入口、通りに面した店、上の階の窓を並べる。
 		void concourse(Geometry& geometry,const World& world,const TrackNode& node,const RailwaySite::Frame& base,const Array<Vec3>& piers)
 		{
@@ -579,7 +724,7 @@ namespace RailFacilities
 				{
 					for (const double x : {site.left,site.right}) { const double ground = groundAt(world,base.point(x,0,z)) - base.origin.y; low = Min(low,ground); high = Max(high,ground); }
 				}
-				// 広場の入口だけを奥に掘り込む。駅ビルの残りと開口の上・下は閉じた躯体のままにする。
+				// 改札と地上店舗の開口を別々に切り欠く。床・階間・側壁・駅ビル中央の躯体はつなげる。
 				constexpr double gateDepth=3.6;
 				const double bottom=low-kFoundation;
 				const auto mass=[&](double x,double a,double b,double from,double to)
@@ -590,16 +735,21 @@ namespace RailFacilities
 				const int storeys = Max(1,static_cast<int>((kUnderDeck - high) / kStoreyHeight + .35));
 				const double storey = (kUnderDeck - high) / storeys;
 				const int bays = Max(1,static_cast<int>(length / kBay + .5)); const double bay = length / bays;
-				if (span==site.spans.front())
+				const double shopDepth=Min(2.86,width*.30);
+				mass(site.left,bottom,high+.11,span.x,span.y);
+				mass(site.left,high+2.95,kUnderDeck,span.x,span.y);
+				for (int i=0;i<=bays;++i)
 				{
-					const double from=span.x+.48,to=span.x+bay-.48;
-					mass(site.left,bottom,kUnderDeck,span.x,from);
-					mass(site.left,bottom,kUnderDeck,to,span.y);
-					mass(site.left+gateDepth,bottom,kUnderDeck,from,to);
-					mass(site.left,bottom,high+.11,from,to);
-					mass(site.left,high+3.0,kUnderDeck,from,to);
+					const double z=span.x+bay*i;
+					mass(site.left,high+.11,high+2.95,Max(span.x,z-.25),Min(span.y,z+.25));
+					if (i==bays) { continue; }
+					const double left=site.left+((span==site.spans.front() && i==0) ? gateDepth : shopDepth);
+					const double right=site.right-shopDepth;
+					if (right>left)
+					{
+						box(geometry.parts[Recess],base,{(left+right)*.5,high+1.53,z+bay*.5},{right-left,2.84,bay-.5});
+					}
 				}
-				else { mass(site.left,bottom,kUnderDeck,span.x,span.y); }
 				for (const double side : {-1.0,1.0})
 				{
 					const double wall = side < 0 ? site.left : site.right; const Vec3 along = base.along * -side;
@@ -650,7 +800,10 @@ namespace RailFacilities
 							};
 							// ガラスの腰壁と欄間、引き戸、建具の引き手を分ける。
 							const double sill=(tenant%2) ? .45 : .24;
-							facade(Glass,z,high+1.50,.075,2.78,bay-.59);
+							shopInterior(geometry,base,side,wall,high,z,bay,shopDepth,tenant);
+							BuildingSignage::Builder pane{geometry.parts[Showcase]};
+							pane.face(Float3{base.point(wall+side*.055,high+1.53,z)},normal,
+								static_cast<float>(bay-.50),2.84f,RectF{0,0,1,1});
 							facade(Steel,z,high+2.45,.15,.09,bay-.56);
 							facade(Sash,z,high+.14,.14,.12,bay-.5);
 							const Material trim=(tenant%3==0) ? Timber : Sash;
@@ -770,7 +923,7 @@ namespace RailFacilities
 		const std::array<ColorF,Count> palette={ColorF{.60,.59,.54},ColorF{.50,.53,.54},ColorF{.38,.42,.43},ColorF{.23,.38,.43},
 			ColorF{.94,.71,.20},ColorF{.49,.33,.20},ColorF{.95,.93,.78},ColorF{.34,.35,.32},
 			ColorF{.72,.69,.62},ColorF{.24,.25,.25},ColorF{.29,.44,.24},ColorF{.92,.92,.86},ColorF{.32,.45,.42},
-			ColorF{1},ColorF{.14,.16,.17},ColorF{.72,.74,.73}};
+			ColorF{1},ColorF{.14,.16,.17},ColorF{.72,.74,.73},ColorF{1},ColorF{.23,.38,.43}};
 		return palette[material].removeSRGBCurve();
 	}
 	Geometry station(const TrainNetwork& network, const World& world, int stationId)

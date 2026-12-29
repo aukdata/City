@@ -3,6 +3,7 @@
 #include "BridgeStructure.hpp"
 #include "RailStructure.hpp"
 #include "ShaderAsset.hpp"
+#include "../debug/DebugLog.hpp"
 #include <Siv3D/Profiler.hpp>
 
 namespace
@@ -383,7 +384,7 @@ TrainRenderer::FacilityDraw TrainRenderer::buildFacility(const RailFacilities::G
 		{
 			result.parts[material] = Mesh{geometry.parts[material]};
 			// 金網を簡略化すると不透明な板になるので、遠景では支柱・胴縁と基礎だけを残す。
-			if (material==RailFacilities::FenceMesh || material==RailFacilities::ShopSign) { continue; }
+			if (material==RailFacilities::FenceMesh || material==RailFacilities::ShopSign || material==RailFacilities::Interior) { continue; }
 			const auto distant = simplifyMesh(geometry.parts[material], 1.2f);
 			if (!distant.indices.isEmpty()) { result.distant[material] = Mesh{distant}; }
 		}
@@ -412,6 +413,34 @@ void TrainRenderer::drawFacility(const FacilityDraw& draw,Vec3 eye,double distan
 		if (mesh.isEmpty()) { continue; }
 		if (shadow && (material==RailFacilities::Paving || material==RailFacilities::WhiteLine
 			|| material==RailFacilities::Asphalt || material==RailFacilities::Tactile)) { continue; }
+		const bool rooms=distanceSq<Square(185.) && m_interior && m_showcase;
+		if (material==RailFacilities::Interior)
+		{
+			if (!shadow && rooms)
+			{
+				const ScopedCustomShader3D shader{m_interior};
+				mesh.draw(ColorF{1});
+			}
+			continue;
+		}
+		if (material==RailFacilities::Showcase)
+		{
+			if (shadow) { continue; }
+			if (rooms)
+			{
+				const ScopedRenderStates3D state{BlendState::Default2D,RasterizerState::SolidCullNone,DepthStencilState::DepthTest};
+				const ScopedCustomShader3D shader{m_showcase};
+				mesh.draw(ColorF{1});
+			}
+			else
+			{
+				const ScopedRenderStates3D state{RasterizerState::SolidCullNone};
+				Optional<ScopedCustomShader3D> lit;
+				if (m_illuminated) { lit.emplace(m_illuminated); }
+				mesh.draw(RailFacilities::color(RailFacilities::Glass));
+			}
+			continue;
+		}
 		if (material==RailFacilities::ShopSign)
 		{
 			if (!shadow)
@@ -484,6 +513,10 @@ void TrainRenderer::drawTrainSilhouette(const Train& train, const TrainNetwork& 
 void TrainRenderer::preloadModels()
 {
 	m_illuminated=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"Illuminated_PS");
+	m_interior=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"Interior_PS");
+	m_showcase=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"Showcase_PS");
+	DBG_LOG(U"[StationShops] interior={} showcase={} signs={}"_fmt(
+		static_cast<bool>(m_interior),static_cast<bool>(m_showcase),static_cast<bool>(m_illuminated)));
 	m_stationAsphalt=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"StationAsphalt_PS");
 	for(const auto stem:{U"regional_cab",U"regional_trailer",U"urban_cab",U"urban_trailer"}) for(int level=0;level<3;++level)
 	{

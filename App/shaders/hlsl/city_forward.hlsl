@@ -301,6 +301,40 @@ float4 Illuminated_PS(s3d::PSInput input) : SV_TARGET
 	return color;
 }
 
+// 高架下の店内。頂点の色と照明種別でまとめて描く。店内光は店先の街灯と独立させる。
+float4 Interior_PS(s3d::PSInput input) : SV_TARGET
+{
+	float2 surface=floor(input.uv);
+	float2 local=(frac(input.uv)-float2(.5,.125))*float2(1./.38,4.);
+	float kind=floor(surface.y/256.);
+	float3 paint=float3(floor(surface.x/64.),fmod(surface.x,64.),fmod(surface.y,256.))/float3(63.,63.,255.);
+	float3 lamp=fmod(kind,2.)<.5 ? float3(1.,.74,.46) : float3(.92,.99,1.);
+	float downlight=.59+.29*input.normal.y+.11*input.normal.x;
+	float occlusion=(1.-.64*smoothstep(.74,1.,abs(local.x)))*(.49+.51*smoothstep(.16,.78,local.y));
+	float pool=.68+.28*sin(local.y*.96)+.17*cos(local.x*16.)*smoothstep(.3,1.6,local.y);
+	downlight*=pool*occlusion;
+	float energy=lerp(1.05,.64+.23*g_night.w,g_night.z);
+	float3 light=pow(saturate(paint),2.2)*lamp*downlight*energy;
+	if (kind>=2.) { light=paint*lamp*1.48; }
+	float visibility=exp(-g_fogColorDensity.w*distance(input.worldPosition,g_eyePosition));
+	return float4(lerp(g_fogColorDensity.rgb,light,visibility),1);
+}
+
+// ショーウィンドウは一枚ガラス。店内を透かし、斜めから見るほど向かいの街と空を映す。
+float4 Showcase_PS(s3d::PSInput input) : SV_TARGET
+{
+	float3 view=normalize(g_eyePosition-input.worldPosition);
+	float3 n=normalize(input.normal);
+	float facing=abs(dot(view,n));
+	float3 reflected=reflect(-view,n);
+	float sky=smoothstep(-.26,.36,reflected.y);
+	float3 daylight=lerp(float3(.067,.104,.13),float3(.45,.57,.69),sky);
+	float3 reflection=lerp(daylight,float3(.028,.038,.049),g_night.z);
+	float gloss=pow(1.-saturate(facing),3.);
+	float opacity=lerp(.23,.10,g_night.z)+.39*gloss;
+	return float4(reflection,opacity);
+}
+
 float hash21(float2 p)
 {
 	// Keep fine foliage and paving noise stable even 60 km from the origin.
