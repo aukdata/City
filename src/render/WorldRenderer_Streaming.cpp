@@ -86,6 +86,7 @@ void WorldRenderer::startStreamingJobs(Key key, const Chunk& chunk, const World&
 	}
 	snapshot->quads = getChunkSubtractionQuads(network, chunk.coord);
 	if (const auto sites = m_transportSites.find(key); sites != m_transportSites.end()) { snapshot->sites = sites->second; }
+	if (const auto aprons = m_stationAprons.find(key); aprons != m_stationAprons.end()) { snapshot->stationAprons = aprons->second; }
 	snapshot->rivers = world.rivers().subset(RectF{chunk.coord.x * CHUNK_SIZE - 64, chunk.coord.y * CHUNK_SIZE - 64, CHUNK_SIZE + 128, CHUNK_SIZE + 128});
 	snapshot->woodland = m_woodlandEnabled;
 	snapshot->sourceWater = world.sourceWater() != nullptr;
@@ -113,7 +114,7 @@ void WorldRenderer::startStreamingJobs(Key key, const Chunk& chunk, const World&
 		{
 			const Stopwatch timer{StartImmediately::Yes};
 			TerrainJobResult result;
-			result.batches = buildTerrainMeshData(input->chunk, input->quads);
+			result.batches = buildTerrainMeshData(input->chunk, input->quads, input->stationAprons);
 			result.terrainMilliseconds = timer.msF();
 			Array<TreeInstance> unusedTrees;
 			result.landscape = buildLandscapeMeshData(input->chunk, input->quads, input->heights, input->rivers,
@@ -204,7 +205,10 @@ void WorldRenderer::drawChunk(Chunk& chunk, const World& world, const RoadNetwor
 	auto rebuildTerrainBatches = [&]
 	{
 		Array<TerrainMeshBatch> batches;
-		for (auto& data : buildTerrainMeshData(chunk, getChunkSubtractionQuads(network, chunk.coord)))
+		const Array<Polygon> empty;
+		const auto aprons = m_stationAprons.find(key);
+		for (auto& data : buildTerrainMeshData(chunk, getChunkSubtractionQuads(network, chunk.coord),
+			aprons == m_stationAprons.end() ? empty : aprons->second))
 		{
 			if (data.meshData.vertices.isEmpty()) continue;
 			TerrainMeshBatch batch;

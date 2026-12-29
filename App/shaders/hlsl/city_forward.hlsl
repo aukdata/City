@@ -565,6 +565,20 @@ float4 Pavement_PS(s3d::PSInput input) : SV_TARGET
 	return shadeCity(input,float4(albedo,1));
 }
 
+// 駅のバスベイと高架下。施工の継ぎ目は広場・車路の向きに合わせる。
+float4 StationAsphalt_PS(s3d::PSInput input) : SV_TARGET
+{
+	float2 p = input.worldPosition.xz;
+	float footprint = length(fwidth(p));
+	float joint = abs(frac(input.uv.x / 3.5 + .5) - .5) * 3.5;
+	float seam = (1 - smoothstep(.016, .022 + footprint, joint)) * (1 - smoothstep(.08, .55, footprint));
+	float aggregate = hash21(floor(p * 35)) - .5;
+	float ageing = valueNoise(p / 6.2) * .6 + valueNoise(p / 2.1) * .4;
+	float albedo = lerp(.063, .103, ageing) * (1 - .28 * seam);
+	albedo *= 1 + aggregate * .42 * (1 - smoothstep(.045, .32, footprint));
+	return shadeCity(input, float4(albedo * float3(.985, 1, 1.035), 1));
+}
+
 float4 Asphalt_PS(s3d::PSInput input) : SV_TARGET
 {
 	float4 albedo = GetDiffuseColor(input.uv);

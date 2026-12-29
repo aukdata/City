@@ -2814,6 +2814,27 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 		if (!station.isPassengerStation() || !station.forecourt) { continue; }
 		const auto frame=RailwaySite::stationFrame(m_trainNetwork,station.id);
 		if (!frame) { continue; }
+		const auto storeCycles=[&](const ParcelGeometry::Quad& quad)
+		{
+			if (!available(quad) || !dryLot(quad,.65)) { return false; }
+			const Vec2 center=(quad[0]+quad[2])*.5;
+			Point coord; int col,row;
+			worldToZoneCell(static_cast<float>(center.x),static_cast<float>(center.y),coord,col,row);
+			auto* target=m_world.getChunk(coord);
+			if (!target) { return false; }
+			LandPatch patch;
+			patch.type=LandPatchType::CycleParking;
+			patch.polygon.assign(quad.begin(),quad.end());
+			patch.elevationOffset=.04f;
+			patch.materialVariant=settlementCellHash(m_seed,station.id,col,row);
+			for (const auto& existing : target->landPatches) { patch.id=Max(patch.id,existing.id); }
+			++patch.id;
+			target->landPatches << std::move(patch);
+			target->markMeshDirty();
+			occupied.add(quad);
+			DBG_LOG(U"[CycleParking] station={} position={} width={:.1f} depth={:.1f}"_fmt(station.id,center,quad[0].distanceFrom(quad[1]),quad[0].distanceFrom(quad[3])));
+			return true;
+		};
 		const auto& plaza=*station.forecourt;
 		const RailwaySite::Frame base{plaza.origin,frame->along,frame->right};
 		for (const double sign : {-1.,1.})
@@ -2829,27 +2850,30 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 					const double left=right-7.6;
 					const ParcelGeometry::Quad quad{flat(sign>0 ? left : right,0),flat(sign>0 ? right : left,0),
 						flat(sign>0 ? right : left,depth),flat(sign>0 ? left : right,depth)};
-					if (!available(quad) || !dryLot(quad,.65)) { continue; }
-					const Vec2 center=(quad[0]+quad[2])*.5;
-					Point coord; int col,row;
-					worldToZoneCell(static_cast<float>(center.x),static_cast<float>(center.y),coord,col,row);
-					auto* target=m_world.getChunk(coord);
-					if (!target) { continue; }
-					LandPatch patch;
-					patch.type=LandPatchType::CycleParking;
-					patch.polygon.assign(quad.begin(),quad.end());
-					patch.elevationOffset=.04f;
-					patch.materialVariant=settlementCellHash(m_seed,station.id,col,row);
-					for (const auto& existing : target->landPatches) { patch.id=Max(patch.id,existing.id); }
-					++patch.id;
-					target->landPatches << std::move(patch);
-					target->markMeshDirty();
-					occupied.add(quad);
+					if (!storeCycles(quad)) { continue; }
 					++count;
 					right-=7.;
-					DBG_LOG(U"[CycleParking] station={} position={} depth={:.1f}"_fmt(station.id,center,depth));
 					break;
 				}
+			}
+		}
+		// 駅裏で交差点の切り下げ禁止区間などに残った帯。駅ビルの歩道から横入りする片側ラック。
+		if (!station.concourse) { continue; }
+		const auto& hall=*station.concourse;
+		if (hall.spans.isEmpty()) { continue; }
+		const double inner=hall.right+2.65;
+		for (double from=hall.spans.front().x+.2;from+7.2<hall.spans.back().y;from+=1.)
+		{
+			for (const double length : {16.,12.,9.,7.2})
+			{
+				// テナントの切れ目をまたぐときも、内側の通路が少なくとも一方の店先につながること。
+				const double end=from+length;
+				if (end>hall.spans.back().y || !hall.spans.any([&](Vec2 span)
+					{ return Min(end,span.y)-Max(from,span.x)>=1.5; })) { continue; }
+				const auto quad=RailwaySite::rectangle(*frame,inner,inner+4.6,from,end);
+				if (!storeCycles(quad)) { continue; }
+				from=end;
+				break;
 			}
 		}
 	}

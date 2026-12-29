@@ -224,7 +224,8 @@ namespace TerrainSurfaceGeometry
 	}
 
 	Array<Array<TerrainClipVertex>> subtractConvexPolygonXZ(const Array<TerrainClipVertex>& subject,
-	                                                        const Array<Vec2>& clipPolygon, Optional<float> roadbedY)
+	                                                        const Array<Vec2>& clipPolygon, Optional<float> roadbedY,
+	                                                        Array<Array<TerrainClipVertex>>* interior)
 	{
 		Array<Array<TerrainClipVertex>> pending, kept;
 		if (subject.size() < 3 || clipPolygon.size() < 3)
@@ -252,7 +253,12 @@ namespace TerrainSurfaceGeometry
 			if (pending.isEmpty()) break;
 		}
 
-		if (roadbedY)
+		if (interior)
+		{
+			// 材質の境界を切り分ける場合は内側の頂点も元の高さで返す。
+			for (auto& polygon : pending) { *interior << std::move(polygon); }
+		}
+		else if (roadbedY)
 		{
 			// Keep earth beneath the pavement so road shoulders never expose water or the void.
 			for (auto& polygon : pending)

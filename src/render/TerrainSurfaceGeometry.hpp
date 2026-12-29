@@ -23,7 +23,8 @@ namespace TerrainSurfaceGeometry
 	Array<TerrainClipVertex> clipPolygonByHalfPlaneXZ(const Array<TerrainClipVertex>& polygon,
 		const Vec2& edgeA, const Vec2& edgeB, bool keepInside);
 	Array<Array<TerrainClipVertex>> subtractConvexPolygonXZ(const Array<TerrainClipVertex>& subject,
-		const Array<Vec2>& clipPolygon, Optional<float> roadbedY = none);
+		const Array<Vec2>& clipPolygon, Optional<float> roadbedY = none,
+		Array<Array<TerrainClipVertex>>* interior = nullptr);
 	void appendPolygonAsTriangles(const Array<TerrainClipVertex>& polygon,
 		Array<Vertex3D>& vertices, Array<TriangleIndex32>& indices);
 }

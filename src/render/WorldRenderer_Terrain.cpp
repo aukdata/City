@@ -110,7 +110,8 @@ namespace
 
 }
 
-Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const Chunk& chunk, const Array<TerrainSubtractionQuad>& quads)
+Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const Chunk& chunk, const Array<TerrainSubtractionQuad>& quads,
+	const Array<Polygon>& stationAprons)
 {
 	const Vec3 worldOrigin = chunk.worldOrigin();
 	const Stopwatch buildTimer{ StartImmediately::Yes };
@@ -226,6 +227,33 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 
 				pieces = std::move(nextPieces);
 				if (pieces.isEmpty()) break;
+			}
+		}
+
+		// 同じ三角形を内外に分ける。道路・点字ブロック・駐車枠に別の板を重ねない。
+		if (!pieces.isEmpty() && !stationAprons.isEmpty())
+		{
+			const RectF bounds = boundsOfPolygon({a.pos.xz(), b.pos.xz(), c.pos.xz()});
+			Array<Array<TerrainClipVertex>> paved;
+			for (const auto& apron : stationAprons)
+			{
+				if (!rectIntersects(bounds,apron.boundingRect())) { continue; }
+				Array<Array<TerrainClipVertex>> outside;
+				for (const auto& piece : pieces)
+				{
+					for (auto& part : subtractConvexPolygonXZ(piece,apron.outer(),none,&paved)) { outside << std::move(part); }
+				}
+				pieces=std::move(outside);
+				if (pieces.isEmpty()) { break; }
+			}
+			if (!paved.isEmpty())
+			{
+				auto& surface=groups[TerrainMaterials::kUrbanBlend];
+				for (auto& part : paved)
+				{
+					for (auto& vertex : part) { vertex.tex=Float2{1,0}; }
+					appendPolygonAsTriangles(part,surface.vertices,surface.indices);
+				}
 			}
 		}
 

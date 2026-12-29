@@ -506,7 +506,8 @@ namespace
 		const auto& p=patch.polygon;
 		if (p.size()!=4 || roads.any([&](const auto& road){return Polygon{p}.intersects(road.shape);})) { return; }
 		const double length=p[3].distanceFrom(p[0]);
-		if (length<7. || p[0].distanceFrom(p[1])<7.) { return; }
+		const double frontage=p[0].distanceFrom(p[1]);
+		if (length<7. || frontage<4.5) { return; }
 		const Vec2 front=(p[0]+p[1])*.5, across=(p[1]-p[0]).normalized(), along=(p[3]-p[0])/length;
 		const float angle=static_cast<float>(Atan2(across.y,across.x));
 		const auto ground=[&](Vec2 point){return world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.y));};
@@ -553,7 +554,9 @@ namespace
 		const double pitch=(length-2.)/spans;
 		for (const double side : {-1.,1.})
 		{
-			const Vec2 row=front+across*(side*2.46)+along*1.5;
+			// 狭い帯は駅ビル側を全て通路にする。上屋の端を敷地境界から離す。
+			if (frontage<7.5 && side<0) { continue; }
+			const Vec2 row=front+across*(side*(frontage*.5-1.34))+along*1.5;
 			const double roof=Max(ground(row),ground(row+along*(length-2.)))+2.49;
 			box(102,row-across*(side*1.26)+along*((length-2.)*.5),ground(row)+.065,.08,.015,length-2.);
 			for (int n=0;n<=spans;++n)
@@ -2887,16 +2890,43 @@ void WorldRenderer::setTransportSites(const TrainNetwork& network,const RoadNetw
 	m_railwayNodeCount=network.nodes().size(); m_railwayEdgeCount=network.edges().size(); m_railwayDepotCount=network.depots().size();
 	std::unordered_set<Key> changed;
 	for (const auto& entry : m_transportSites) { changed.insert(entry.first); }
+	for (const auto& entry : m_stationAprons) { changed.insert(entry.first); }
 	m_transportSites.clear();
-	for (const auto& footprint : TransportLandscape::footprints(network,roads,world))
+	m_stationAprons.clear();
+	const auto registerSite = [&](auto& index, const ParcelGeometry::Quad& footprint, double margin)
 	{
 		Array<Vec2> outline{footprint.begin(),footprint.end()}; UrbanParcel::normalize(outline);
-		const Polygon site{outline}; const RectF bounds=site.boundingRect().stretched(32);
+		const Polygon site{outline}; const RectF bounds=site.boundingRect().stretched(margin);
 		const int left=static_cast<int>(Floor(bounds.x/CHUNK_SIZE)),right=static_cast<int>(Floor((bounds.x+bounds.w)/CHUNK_SIZE));
 		const int top=static_cast<int>(Floor(bounds.y/CHUNK_SIZE)),bottom=static_cast<int>(Floor((bounds.y+bounds.h)/CHUNK_SIZE));
 		for (int z=top;z<=bottom;++z) for (int x=left;x<=right;++x)
 		{
-			const Key key=chunkCoordToKey({x,z}); m_transportSites[key]<<site; changed.insert(key);
+			const Key key=chunkCoordToKey({x,z}); index[key]<<site; changed.insert(key);
+		}
+	};
+	for (const auto& footprint : TransportLandscape::footprints(network,roads,world)) { registerSite(m_transportSites,footprint,32); }
+	for (const auto& station : network.nodes())
+	{
+		if (!station.concourse || station.concourse->spans.isEmpty()) { continue; }
+		const auto frame=RailwaySite::stationFrame(network,station.id);
+		if (!frame) { continue; }
+		// 店舗の切れ目や高架下の交差道路の前後にも歩道と荷さばきの舗装をつなぐ。
+		const auto& site=*station.concourse;
+		double first=site.spans.front().x,last=site.spans.back().y;
+		for (const auto& yard : site.yards)
+		{
+			first=Min(first,yard.start); last=Max(last,yard.end);
+			registerSite(m_stationAprons,RailwaySite::rectangle(*frame,yard.left-2,yard.right+2,yard.start-2,yard.end+2),0);
+		}
+		constexpr double kWalk=6;
+		// 駅舎脇の歩道と直角駐車列の端数も、前後の舗装へつなげる。
+		const double apron=2.5+ParkingLayout::kBayDepth+GenerationSettings::get().parcels_roadMargin+1.2;
+		registerSite(m_stationAprons,RailwaySite::rectangle(*frame,site.left-apron,site.right+apron,first-3,last+3),0);
+		if (station.forecourt)
+		{
+			const auto& plaza=*station.forecourt;
+			const RailwaySite::Frame axes{plaza.origin,frame->along,frame->right};
+			registerSite(m_stationAprons,RailwaySite::rectangle(axes,4-plaza.size.x-kWalk,4+kWalk,-kWalk,plaza.size.y+kWalk),0);
 		}
 	}
 	for (const Key key : changed) { m_landscapeMeshCache.erase(key); m_buildingMeshCache.erase(key); m_residentialAccessEntries.erase(key); }

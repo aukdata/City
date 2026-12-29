@@ -125,6 +125,8 @@ private:
 	using Key = int64;
 	Array<TunnelGeometry::Opening> m_tunnelOpenings;
 	HashTable<Key,Array<s3d::Polygon>> m_transportSites;
+	/// @brief 駅ビルの足元と広場の外周。車道を切り抜いた後の地表に舗装を施す。
+	HashTable<Key,Array<s3d::Polygon>> m_stationAprons;
 	size_t m_railwayNodeCount=0,m_railwayEdgeCount=0,m_railwayDepotCount=0;
 	bool m_transportSitesDirty=true;
 
@@ -217,7 +219,8 @@ private:
 		const Array<Polygon>& sites, LandscapeBuildStats& stats, Array<TreeInstance>& trees, bool treesOnly, bool woodland = true, bool sourceWater = false);
 	/// @brief 道路の切り抜きが届くまで、河床と同じ高さ格子を共有頂点で描く。
 	static Array<TerrainMeshData> buildCoarseTerrainMeshData(const Chunk& chunk, const World& world);
-	static Array<TerrainMeshData> buildTerrainMeshData(const Chunk& chunk, const Array<TerrainSubtractionQuad>& quads);
+	static Array<TerrainMeshData> buildTerrainMeshData(const Chunk& chunk, const Array<TerrainSubtractionQuad>& quads,
+		const Array<s3d::Polygon>& stationAprons);
 
 	/// @brief チャンクを描画する（DynamicMesh キャッシュを利用）
 	void drawChunk(Chunk& chunk, const World& world, const RoadNetwork& network);
@@ -312,6 +315,7 @@ private:
 		Array<TerrainSubtractionQuad> quads;
 		RiverNetwork rivers;
 		Array<s3d::Polygon> sites;
+		Array<s3d::Polygon> stationAprons;
 		bool woodland = true;
 		bool sourceWater = false; ///< Routed-water banks share cached terrain surfaces.
 		/// @brief Assigned streets with covered gutters; residential entry ramps query only these copies.

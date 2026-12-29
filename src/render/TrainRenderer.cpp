@@ -2,6 +2,7 @@
 #include "../railway/TrainConsist.hpp"
 #include "BridgeStructure.hpp"
 #include "RailStructure.hpp"
+#include "ShaderAsset.hpp"
 #include <Siv3D/Profiler.hpp>
 
 namespace
@@ -273,6 +274,7 @@ void TrainRenderer::drawFacility(const FacilityDraw& draw,Vec3 eye,double distan
 		}
 		Optional<ScopedCustomShader3D> shader;
 		if (!shadow && (material==RailFacilities::Paving || material==RailFacilities::Concrete) && m_pavementShader) { shader.emplace(m_pavementShader); }
+		if (!shadow && material==RailFacilities::Asphalt && m_stationAsphalt) { shader.emplace(m_stationAsphalt); }
 		if (!shadow && material==RailFacilities::Greenery && m_foliageShader) { shader.emplace(m_foliageShader); }
 		mesh.draw(RailFacilities::color(material));
 	}
@@ -326,6 +328,7 @@ void TrainRenderer::drawTrainSilhouette(const Train& train, const TrainNetwork& 
 
 void TrainRenderer::preloadModels()
 {
+	m_stationAsphalt=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"StationAsphalt_PS");
 	for(const auto stem:{U"regional_cab",U"regional_trailer",U"urban_cab",U"urban_trailer"}) for(int level=0;level<3;++level)
 	{
 		const auto& model=ensureModel(stem,level);

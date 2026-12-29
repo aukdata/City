@@ -68,7 +68,7 @@ private:
 	void drawFacility(const FacilityDraw& draw,Vec3 eye,double distanceSq,bool shadow);
 	void drawInfrastructure(const TrainNetwork& network,const World& world,Vec3 eye,double shadowRadius);
 	uint64 m_geometryRevision = 0;
-	PixelShader m_foliageShader,m_pavementShader;
+	PixelShader m_foliageShader,m_pavementShader,m_stationAsphalt;
 	TreeInstanceRenderer m_stationTrees;
 	size_t m_facilityEdgeCount = 0;
 	HashTable<int,FacilityDraw> m_stations;
