@@ -186,7 +186,16 @@ float4 Shading_PS(s3d::PSInput input) : SV_TARGET
 
 float hash21(float2 p)
 {
-	return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+	// Keep fine foliage and paving noise stable even 60 km from the origin.
+	// A float sine of the unbounded grid coordinate loses neighbouring cells.
+	uint2 cell = asuint((int2)floor(p));
+	uint n = (cell.x * 0x9e3779b9u) ^ (cell.y * 0x85ebca6bu);
+	n ^= n >> 16;
+	n *= 0x7feb352du;
+	n ^= n >> 15;
+	n *= 0x846ca68bu;
+	n ^= n >> 16;
+	return float(n >> 8) * (1.0 / 16777216.0);
 }
 float valueNoise(float2 p)
 {
@@ -385,10 +394,6 @@ float4 Aggregate_PS(s3d::PSInput input) : SV_TARGET { return constructionSurface
 
 // Metre-space UVs follow each parcel's cultivation axis. Filter rows with screen
 // derivatives so subpixel crops turn into a stable average, without moire.
-float fieldNoise(float2 p)
-{
-	return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453);
-}
 float4 cultivatedSurface(s3d::PSInput input,bool paddy)
 {
 	// UV.x carries the parcel number in 1024 m spans, so neighbouring parcels differ in crop and growth.
@@ -406,7 +411,7 @@ float4 cultivatedSurface(s3d::PSInput input,bool paddy)
 	float crop=smoothstep(.45,.9,ridge);
 	float2 detailUv=uv/(paddy ? .3 : .18);
 	float detailWeight=1-smoothstep(.3,1.0,max(fwidth(detailUv.x),fwidth(detailUv.y)));
-	float variation=lerp(.5,fieldNoise(floor(detailUv)),detailWeight);
+	float variation=lerp(.5,hash21(floor(detailUv)),detailWeight);
 	float3 soil=g_hasTexture ? g_texture0.Sample(g_sampler0,uv*.21).rgb : float3(.35,.3,.2);
 	soil=lerp(float3(.085,.055,.032),float3(.17,.115,.066),saturate(dot(soil,float3(.3,.5,.2))*2));
 	soil*=lerp(1, .75+.32*(ridge*.5+.5),resolved);
@@ -454,7 +459,7 @@ float4 Foliage_PS(s3d::PSInput input) : SV_TARGET
 	float3 position=input.worldPosition*8;
 	float detail=1-smoothstep(1.0,3.5,length(fwidth(position)));
 	float2 plane=position.xz+position.y*float2(.54,-.77);
-	float leaf=fieldNoise(floor(plane));
+	float leaf=hash21(floor(plane));
 	float broad=sin(input.worldPosition.x*.73+sin(input.worldPosition.z*.91))*cos(input.worldPosition.y*1.37);
 	float3 color=g_diffuseColor.rgb*lerp(.80,1.10,saturate(.45+broad*.3))*lerp(1,.58+leaf*.84,detail);
 	if (input.uv.x >= 2)
@@ -552,10 +557,10 @@ float4 Pavement_PS(s3d::PSInput input) : SV_TARGET
 	float2 seams = 1 - smoothstep(.008,.008+footprint,edge);
 	float seam = max(seams.x,seams.y);
 	float resolved = 1-smoothstep(.2,1.0,max(footprint.x,footprint.y));
-	float tile = fieldNoise(floor(p));
+	float tile = hash21(floor(p));
 	float3 albedo = g_diffuseColor.rgb * lerp(.88,1.12,tile);
 	albedo *= 1-seam*.36*resolved;
-	float grain = fieldNoise(floor(input.worldPosition.xz*160));
+	float grain = hash21(floor(input.worldPosition.xz*160));
 	albedo *= lerp(1,.93+grain*.14,1-smoothstep(.08,.4,length(fwidth(input.worldPosition.xz))));
 	return shadeCity(input,float4(albedo,1));
 }
@@ -570,7 +575,7 @@ float4 Asphalt_PS(s3d::PSInput input) : SV_TARGET
 	albedo.rgb *= 1+variation*.085;
 	float2 cell = floor(p/19);
 	float2 within = frac(p/19);
-	float patch = step(.83,fieldNoise(cell)) * step(.23,within.x)*step(within.x,.39)*step(.2,within.y)*step(within.y,.66);
+	float patch = step(.83,hash21(cell)) * step(.23,within.x)*step(within.x,.39)*step(.2,within.y)*step(within.y,.66);
 	albedo.rgb *= 1-patch*.15;
 	float3 detail = g_earthNormal.Sample(g_sampler0,input.uv).xyz*2-1;
 	float strength = .10*(1-smoothstep(.15,1.0,length(fwidth(p))));
