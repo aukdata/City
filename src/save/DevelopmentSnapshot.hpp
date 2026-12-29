@@ -9,14 +9,14 @@ class World;
 /// heightCells/u16, zoneCells/u16, chunkCount/u32)。チャンクヘッダー17 bytes
 /// (cx/u16, cy/u16, urban/u8, zoneCount/u32, buildingCount/u32, patchCount/u32)。
 /// 続いて zoneCount 個の (cell/u16, zone/u8)、buildingCount 個の
-/// (cell/u16, type/u8, builtAt/f64, angle/f32, edgeId/i32, edgeT/f32, offsetX/f32, offsetZ/f32)、
+/// (cell/u16, type/u8, builtAt/f64, angle/f32, edgeId/i32, edgeT/f32, offsetX/f32, offsetZ/f32, widthDm/u8, depthDm/u8)、
 /// patchCount 個の (id/i32, type/u8, elevation/f32, material/u32, parcelKey/i64, vertexCount/u32,
 /// 頂点の x/f64, y/f64) をこの順に保持する。セル番号は行優先。
 class DevelopmentSnapshot
 {
 public:
 	static constexpr uint32 kMagic = 0x31564544u; ///< "DEV1"
-	static constexpr uint16 kVersion = 1;
+	static constexpr uint16 kVersion = 2;
 
 	/// @brief 全生成済みチャンクの開発状態を書き、再読込で内容を検証する。
 	[[nodiscard]] static bool write(const FilePath& path, const World& world);

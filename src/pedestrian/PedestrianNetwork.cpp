@@ -373,7 +373,7 @@ void PedestrianNetwork::rebuild(
 						const Vec3 entrance =
 							distance > .1
 								? center +
-									  toward * (Min(distance, buildingFootprintXZ(point.type) * .5 + .2) / distance)
+									  toward * (Min(distance, building.depth() * .5 + .2) / distance)
 								: center;
 						const int siteNode = addNode(entrance);
 						addLink({node, siteNode});
@@ -597,7 +597,7 @@ void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge,
 	int bay = 0;
 	for (const double side : {-1.,1.})
 	{
-		if (layout.single && side < 0) { continue; }
+		if (!layout.hasRow(side)) { continue; }
 		const Vec2 walkway = gate + layout.across * (side * (layout.approach>0 ? 1.4 : 2.25));
 		const int gateNode = addNode(ground(walkway));
 		addLink({gateNode,sidewalk});

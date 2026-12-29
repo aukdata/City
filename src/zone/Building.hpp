@@ -398,4 +398,8 @@ struct Building
 	float        edgeT    = 0.0f;             ///< 接道位置のパラメータ t (0..1)
 	float        offsetX  = 0.0f;             ///< ゾーンセル中心からの X オフセット [m]
 	float        offsetZ  = 0.0f;             ///< ゾーンセル中心からの Z オフセット [m]
+	uint8        widthDm  = 0;                ///< 敷地に合わせた間口 [dm]。0は標準幅。
+	uint8        depthDm  = 0;                ///< 敷地に合わせた奥行 [dm]。0は標準奥行。
+	float frontage() const { return widthDm ? widthDm * .1f : buildingFootprintXZ(type); }
+	float depth() const { return depthDm ? depthDm * .1f : buildingFootprintXZ(type); }
 };

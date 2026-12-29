@@ -101,7 +101,7 @@ namespace
 			const auto& building=chunk->buildingGrid[{x%ZONE_CELLS,z%ZONE_CELLS}];
 			if (building.type==BuildingType::None) { continue; }
 			const Vec2 center=ZoneGrid::cellCenterXZ(otherCoord,x%ZONE_CELLS,z%ZONE_CELLS)+Vec2{building.offsetX,building.offsetZ};
-			if (ParcelGeometry::overlaps(footprint,ParcelGeometry::footprint(center,buildingFootprintXZ(building.type)*.5+.35,building.angle))) { return true; }
+			if (ParcelGeometry::overlaps(footprint,ParcelGeometry::rectangle(center,building.frontage()*.5+.35,building.depth()*.5+.35,building.angle))) { return true; }
 		}
 		return false;
 	}
@@ -118,8 +118,8 @@ namespace
 		const float arc = building.edgeT * curve->totalLength;
 		const double outer = inward.dot(tangentToRight(curve->tangentAt(arc)).xz()) > 0 ? range.right : -range.left;
 		const double distance = (center - curve->positionAt(arc).xz()).dot(inward) - outer;
-		return distance > buildingFootprintXZ(building.type) * .5
-			&& SiteEntrance{ center, inward, distance, building.type }.containedIn(outline);
+		return distance > building.depth() * .5
+			&& SiteEntrance{ center, inward, distance, building }.containedIn(outline);
 	}
 
 	/// @brief 隣地全ての接道が維持できるときだけ分筆を確定する。
@@ -249,7 +249,7 @@ namespace
 				const auto footprint=ParcelGeometry::footprint(center,half+.25,angle);
 				const double distance=(center-road.position.xz()).dot(outward)-outer;
 				if (distance<half+.65) { continue; }
-				const auto path=SiteEntrance{center,outward,distance,site.building.type}.strip(.6,0);
+				const auto path=SiteEntrance{center,outward,distance,site.building}.strip(.6,0);
 				if (overlapsBuildings(world,coord,cell,footprint) || overlapsRoads(footprint,roads)
 					|| overlapsBuildings(world,coord,cell,path) || overlapsRoads(path,roads)
 					|| (railway && (railway->overlaps(footprint) || railway->overlaps(path)))) { continue; }
@@ -473,6 +473,7 @@ JSON ZoneManager::saveState(const World& world) const
 		item[U"building"]=static_cast<int>(building.type); item[U"builtAt"]=building.builtAt;
 		item[U"angle"]=building.angle; item[U"edge"]=building.edgeId; item[U"t"]=building.edgeT;
 		item[U"offsetX"]=building.offsetX; item[U"offsetZ"]=building.offsetZ;
+		item[U"widthDm"]=building.widthDm; item[U"depthDm"]=building.depthDm;
 		result[U"edited"][index++]=item;
 	}
 	return result;
@@ -500,6 +501,7 @@ void ZoneManager::restoreState(const JSON& snapshot, World& world, bool preserve
 			building.builtAt=item[U"builtAt"].getOr<double>(0); building.angle=item[U"angle"].getOr<float>(0);
 			building.edgeId=item[U"edge"].getOr<int>(-1); building.edgeT=item[U"t"].getOr<float>(0);
 			building.offsetX=item[U"offsetX"].getOr<float>(0); building.offsetZ=item[U"offsetZ"].getOr<float>(0);
+			building.widthDm=item[U"widthDm"].getOr<uint8>(0); building.depthDm=item[U"depthDm"].getOr<uint8>(0);
 			chunk->buildingGrid[cell]=building; chunk->markMeshDirty();
 			if (building.type==BuildingType::None)
 			{

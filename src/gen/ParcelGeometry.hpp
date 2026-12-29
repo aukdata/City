@@ -15,6 +15,14 @@ namespace ParcelGeometry
 		return { center - along - inward, center + along - inward,
 			center + along + inward, center - along + inward };
 	}
+	/// @brief 道路に沿った間口と直角方向の奥行が異なる建物の占有範囲。
+	inline Quad rectangle(Vec2 center, double halfWidth, double halfDepth, double angle)
+	{
+		const Vec2 axis{Cos(angle), Sin(angle)};
+		const Vec2 along = axis * halfWidth, inward = Vec2{-axis.y,axis.x} * halfDepth;
+		return { center - along - inward, center + along - inward,
+			center + along + inward, center - along + inward };
+	}
 	/// @brief Separating-axis test; touching edges are permitted.
 	inline bool overlaps(const Quad& a, const Quad& b)
 	{

@@ -102,8 +102,8 @@ namespace
 	{
 		float height=world.sampleHeight(x,z);
 		if (building.type==BuildingType::Parking) { return height; }
-		const float half=buildingFootprintXZ(building.type)*.5f;
-		const Vec2 along{Cos(building.angle)*half,Sin(building.angle)*half},across{-along.y,along.x};
+		const Vec2 axis{Cos(building.angle),Sin(building.angle)};
+		const Vec2 along=axis*(building.frontage()*.5),across=Vec2{-axis.y,axis.x}*(building.depth()*.5);
 		for (const int side : {-1,1})
 		{
 			for (const int end : {-1,1})
@@ -425,7 +425,6 @@ namespace
 	{
 		const Vec2 along = layout.along, across = layout.across, mouth = layout.mouth;
 		const double length = layout.length, width = layout.width;
-		const bool single = layout.single;
 		const int stalls = layout.count;
 		const double fenceOffset = width * .5 - .15;
 		const float angle = static_cast<float>(std::atan2(along.y, along.x));
@@ -467,7 +466,7 @@ namespace
 			const Vec2 front = mouth + along * .35;
 			fence(front + outer, back + outer, false);
 			if (layout.direct()) { continue; }
-			if (single && side < 0) { continue; }
+			if (!layout.hasRow(side)) { continue; }
 			fence(front + outer, front + across * (side * (layout.rowOffset - 2.55)), true);
 			for (int i = 0; i <= stalls; ++i)
 			{
@@ -838,6 +837,32 @@ namespace
 			buildingFootprintXZ(type) / static_cast<float>(localBounds.size.z) };
 	}
 
+	/// @brief 間口と奥行は町割りに合わせ、階高と看板の取り付け位置を維持する。
+	Float3 buildingInstanceScale(const Building& building, const Box& bounds, float scale, bool narrow)
+	{
+		Float3 result = buildingInstanceScale(building.type, bounds, scale, narrow);
+		if (building.widthDm && bounds.size.x > .001)
+		{
+			const float width = narrow ? (building.frontage() - pairedBuildingGap(building.type)) * .5f : building.frontage();
+			result.x = width / static_cast<float>(bounds.size.x);
+		}
+		if (building.depthDm && bounds.size.z > .001) { result.z = building.depth() / static_cast<float>(bounds.size.z); }
+		return result;
+	}
+
+	/// @brief 同じ敷地の2棟も、新しい間口の中心から左右へ振り分ける。
+	BuildingModelLayout fittedLayout(const Building& building, int gx, int gz)
+	{
+		auto layout = buildingModelLayout(building.type, gx, gz);
+		if (building.widthDm && layout.paired())
+		{
+			const float shift = (building.frontage() + pairedBuildingGap(building.type)) * .25f;
+			layout.items[0].lateral = -shift;
+			layout.items[1].lateral = shift;
+		}
+		return layout;
+	}
+
 	/// @brief 敷地の中心から、道路に沿ってずらした棟の中心。
 	Float3 placedModelPosition(const BuildingModelPlacement& item, float cx, float y, float cz, float angle)
 	{
@@ -891,6 +916,32 @@ namespace
 	{
 		const Polygon shape{patch.polygon};
 		const RectF bounds=shape.boundingRect();
+		// 狭い中庭は格子の間に落ちても中央に一本植える。壁と道路を越えない大きさに抑える。
+		if (patch.polygon.size()==4 && shape.area()<160.)
+		{
+			const Vec2 center=(patch.polygon[0]+patch.polygon[2])*.5;
+			const double width=Min({5.5,patch.polygon[0].distanceFrom(patch.polygon[1])*.72,
+				patch.polygon[0].distanceFrom(patch.polygon[3])*.72});
+			if (width>2.8 && shape.contains(center) && roadMasks.none([&](const auto& road)
+				{ return Circle{center,width*.6}.intersects(road.shape); }))
+			{
+				const Vec2 axis=(patch.polygon[1]-patch.polygon[0]).normalized();
+				const Vec2 side{-axis.y,axis.x};
+				const auto plant=[&](Vec2 pos,double crown,uint32 seed)
+				{
+					appendLandscapeTree(groups,pos,world.sampleHeight(static_cast<float>(pos.x),static_cast<float>(pos.y)),
+						seed,crown,crown*1.54,false);
+				};
+				const double sign=(patch.materialVariant&1) ? 1. : -1.;
+				plant(center+axis*(width*.17*sign),width*.85,patch.materialVariant);
+				if (width>4.5)
+				{
+					plant(center-axis*(width*.39*sign)+side*(width*.29),width*.58,patch.materialVariant+13);
+					plant(center-axis*(width*.42*sign)-side*(width*.37),width*.46,patch.materialVariant+5);
+				}
+				return;
+			}
+		}
 		const double step=GenerationSettings::get().urbanFabric_newTownParkTreeSpacing;
 		const double clearance=GenerationSettings::get().urbanFabric_newTownParkTreeClearance;
 		for (double z=Ceil(bounds.y/step)*step;z<bounds.y+bounds.h;z+=step)
@@ -1153,7 +1204,7 @@ namespace
 			chunk.coord.y * CHUNK_SIZE + (row + 0.5) * 16 + building.offsetZ };
 		const Vec2 inward{ -Sin(building.angle), Cos(building.angle) };
 		const Vec2 along{ inward.y, -inward.x };
-		const double half = buildingFootprintXZ(building.type) * 0.5;
+		const double half = building.depth() * 0.5;
 		Array<Vec2> outline = patch.polygon;
 		UrbanParcel::normalize(outline);
 		const Polygon shape{ outline };
@@ -1191,7 +1242,7 @@ namespace
 			Optional<ParcelAccessGeometry::Connection> connection;
 			const bool pairedShops=buildingModelLayout(building.type,chunk.coord.x*ZONE_CELLS+col,chunk.coord.y*ZONE_CELLS+row).paired();
 			// 2棟が並ぶ敷地は、両方の入口が道路へ届くよう前面をすべて舗装する。
-			const double width=isResidentialBuildingType(building.type) || building.type==BuildingType::UrbanHousePair ? 1.4 : (pairedShops ? half*2-.3 : 2.2);
+			const double width=isResidentialBuildingType(building.type) || building.type==BuildingType::UrbanHousePair ? 1.4 : (pairedShops ? building.frontage()-.3 : 2.2);
 			for (const auto* road : adjacentRoads)
 			{
 				if (road->facility || Abs(road->roadHeight-world.sampleHeight(static_cast<float>(facade.x),static_cast<float>(facade.y)))>4) { continue; }
@@ -1480,7 +1531,7 @@ namespace
 						const auto& building=source->buildingGrid[{col,row}];
 						if (building.type==BuildingType::None || building.type==BuildingType::Farmland) { continue; }
 						const Vec2 center{x*CHUNK_SIZE+(col+.5)*16+building.offsetX,z*CHUNK_SIZE+(row+.5)*16+building.offsetZ};
-						const auto footprint=ParcelGeometry::footprint(center,buildingFootprintXZ(building.type)*.5+.1,building.angle);
+						const auto footprint=ParcelGeometry::rectangle(center,building.frontage()*.5+.1,building.depth()*.5+.1,building.angle);
 						add(ZoneGrid::zoneCellKey({x,z},col,row),Array<Vec2>{footprint.begin(),footprint.end()});
 					}
 				}
@@ -1948,9 +1999,9 @@ Optional<OrientedBox> WorldRenderer::buildingHitBox(const Chunk& chunk, const Wo
 		const float gy = buildingBaseHeight(world,b,cx,cz);
 		const int gx = chunk.coord.x * ZONE_CELLS + col;
 		const int gz = chunk.coord.y * ZONE_CELLS + row;
-		const auto layout = buildingModelLayout(b.type, gx, gz);
+		const auto layout = fittedLayout(b, gx, gz);
 		const float yaw = -b.angle;
-		if (layout.paired())
+		if (layout.paired() || b.widthDm || b.depthDm)
 		{
 			// 2棟をまとめて1つの建物として選択できるよう、敷地幅と高い方の棟で囲む。
 			double height = 0;
@@ -1958,10 +2009,10 @@ Optional<OrientedBox> WorldRenderer::buildingHitBox(const Chunk& chunk, const Wo
 			{
 				const BuildingModelAsset& asset = getBuildingModelAsset(b.type, item.variant);
 				const Box& lb = asset.model.boundingBox();
-				height = Max(height, lb.size.y * buildingInstanceScale(b.type, lb, asset.scale, item.narrow).y);
+				height = Max(height, lb.size.y * buildingInstanceScale(b, lb, asset.scale, item.narrow).y);
 			}
 			if (height <= 0.0) return none;
-			return OrientedBox{ Vec3{ cx, gy + height * 0.5, cz }, Vec3{ footprint, height, footprint }, Quaternion::RotateY(yaw) };
+			return OrientedBox{ Vec3{ cx, gy + height * 0.5, cz }, Vec3{ b.frontage(), height, b.depth() }, Quaternion::RotateY(yaw) };
 		}
 		BuildingModelAsset& asset = getBuildingModelAsset(b.type, layout.items[0].variant);
 		if (asset.model.isEmpty()) return none;
@@ -2009,12 +2060,12 @@ void WorldRenderer::drawBuildingSilhouette(const Chunk& chunk, const World& worl
 		const float gy = buildingBaseHeight(world,b,cx,cz);
 		const int gx = chunk.coord.x * ZONE_CELLS + col;
 		const int gz = chunk.coord.y * ZONE_CELLS + row;
-		for (const auto& item : buildingModelLayout(b.type, gx, gz))
+		for (const auto& item : fittedLayout(b, gx, gz))
 		{
 			BuildingModelAsset& asset = getBuildingModelAsset(b.type, item.variant);
 			if (asset.model.isEmpty()) { continue; }
 			drawModelSilhouette(asset.model,
-			                    (Mat4x4::Scale(buildingInstanceScale(b.type, asset.model.boundingBox(), asset.scale, item.narrow))
+			                    (Mat4x4::Scale(buildingInstanceScale(b, asset.model.boundingBox(), asset.scale, item.narrow))
 			                   * Mat4x4::RotateY(buildingModelYaw(b.angle))).translated(placedModelPosition(item, cx, gy, cz, b.angle)),
 			                    color);
 		}
@@ -2197,10 +2248,10 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 			{
 				const float gy = buildingBaseHeight(world,b,cx,cz);
 				const float ground=world.sampleHeight(cx,cz);
-				if (gy-ground>.07f && b.type!=BuildingType::Parking)
+				if (gy-ground>.07f)
 				{
-					const float width=buildingFootprintXZ(b.type)+.12f,height=(gy-ground)*2+.12f;
-					appendRotatedBox(groups[117],cx,gy-height*.5f,cz,width,height,width,b.angle);
+					const float width=b.frontage()+.12f,height=(gy-ground)*2+.12f;
+					appendRotatedBox(groups[117],cx,gy-height*.5f,cz,width,height,b.depth()+.12f,b.angle);
 				}
 				if (b.type==BuildingType::Detached || b.type==BuildingType::LowApartment)
 				{
@@ -2208,7 +2259,7 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 				}
 				const int gx = chunk.coord.x * ZONE_CELLS + col;
 				const int gz = chunk.coord.y * ZONE_CELLS + row;
-				const auto layout = buildingModelLayout(b.type, gx, gz);
+				const auto layout = fittedLayout(b, gx, gz);
 				const uint8 variant = layout.items[0].variant;
 				const auto& asset = models.at((static_cast<uint32>(b.type) << 8) | variant);
 				const float modelScale = normalizedObjScale(b.type, asset.bounds, asset.scale);
@@ -2229,7 +2280,7 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 					{
 						BuildingSignage::Site site;
 						site.type = b.type == BuildingType::NarrowShop ? BuildingType::Shop : b.type;
-						site.scale = buildingInstanceScale(b.type, itemAsset.bounds, itemAsset.scale, item.narrow);
+						site.scale = buildingInstanceScale(b, itemAsset.bounds, itemAsset.scale, item.narrow);
 						site.width = static_cast<float>(itemAsset.bounds.size.x) * site.scale.x;
 						site.front = itemAsset.frontWall.value_or(0.0f) * site.scale.z;
 						site.hash = buildingLayoutHash(gx * 2 + static_cast<int>(side), gz);
@@ -2245,7 +2296,7 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 						item.variant,
 						placedModelPosition(item, cx, gy, cz, b.angle),
 						b.angle,
-						buildingInstanceScale(b.type, itemAsset.bounds, itemAsset.scale, item.narrow),
+						buildingInstanceScale(b, itemAsset.bounds, itemAsset.scale, item.narrow),
 						static_cast<uint8>((frontageHash + side * (1u + (frontageHash >> 8) % 5u)) % 6u),
 						item.narrow
 					});
@@ -2849,14 +2900,14 @@ WorldRenderer::ProxyGeometry WorldRenderer::buildProxyGeometry(const Chunk& chun
 		const float ground = buildingBaseHeight(world,b,x,z);
 		if (isObjBuildingType(b.type))
 		{
-			const auto layout = buildingModelLayout(b.type,chunk.coord.x * ZONE_CELLS + col,chunk.coord.y * ZONE_CELLS + row);
+			const auto layout = fittedLayout(b,chunk.coord.x * ZONE_CELLS + col,chunk.coord.y * ZONE_CELLS + row);
 			const bool landmark = b.type == BuildingType::OfficeTower || b.type == BuildingType::CityHall
 				|| b.type == BuildingType::ShoppingMall || b.type == BuildingType::Hospital || b.type == BuildingType::School;
 			for (const auto& item : layout)
 			{
 				const uint32 itemId = (static_cast<uint32>(b.type) << 8) | item.variant;
 				const auto& itemAsset = m_cpuBuildingAssets->at(itemId);
-				const Float3 itemScale = buildingInstanceScale(b.type,itemAsset.bounds,itemAsset.scale,item.narrow);
+				const Float3 itemScale = buildingInstanceScale(b,itemAsset.bounds,itemAsset.scale,item.narrow);
 				const Float3 position = placedModelPosition(item,x,ground,z,b.angle);
 				const float tint = static_cast<float>(buildingTintVariant(b.type, position));
 				// 駅前で目立つ中高層は遠景用の窓・屋上を残す。間口の狭い棟も本体と同じ配置にする。

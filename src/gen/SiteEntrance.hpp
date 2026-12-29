@@ -6,10 +6,10 @@ struct SiteEntrance
 {
 	Vec2 curb, facade, halfWidth;
 
-	SiteEntrance(Vec2 center, Vec2 inward, double distanceToCurb, BuildingType type)
+	SiteEntrance(Vec2 center, Vec2 inward, double distanceToCurb, const Building& building)
 		: curb{ center - inward * distanceToCurb }
-		, facade{ center - inward * (buildingFootprintXZ(type) * .5) }
-		, halfWidth{ Vec2{ inward.y, -inward.x } * (type == BuildingType::Parking ? 1.8 : 1.2) } {}
+		, facade{ center - inward * (building.depth() * .5) }
+		, halfWidth{ Vec2{ inward.y, -inward.x } * (building.type == BuildingType::Parking ? 1.8 : 1.2) } {}
 
 	/// @brief 敷地と結合するときは正面に少し食い込ませ、障害物検査では道路と自棟の縁を除く。
 	ParcelGeometry::Quad strip(double start, double end) const

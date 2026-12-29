@@ -59,8 +59,8 @@ namespace UrbanParcel
 		for (Vec2 normal : {ownerAxis, ownerSide, neighborAxis, neighborSide})
 		{
 			if (normal.dot(neighbor-center) < 0) { normal = -normal; }
-			const double ownerReach = buildingFootprintXZ(owner.type)*.5*(Abs(normal.dot(ownerAxis))+Abs(normal.dot(ownerSide)));
-			const double neighborReach = buildingFootprintXZ(adjacent.type)*.5*(Abs(normal.dot(neighborAxis))+Abs(normal.dot(neighborSide)));
+			const double ownerReach = (owner.frontage()*Abs(normal.dot(ownerAxis))+owner.depth()*Abs(normal.dot(ownerSide)))*.5;
+			const double neighborReach = (adjacent.frontage()*Abs(normal.dot(neighborAxis))+adjacent.depth()*Abs(normal.dot(neighborSide)))*.5;
 			const double gap = normal.dot(neighbor-center)-ownerReach-neighborReach;
 			if (gap > bestGap)
 			{
@@ -88,7 +88,7 @@ namespace UrbanParcel
 		const int globalCol = coord.x * ZONE_CELLS + col;
 		const int globalRow = coord.y * ZONE_CELLS + row;
 		const Building& owner = world.getChunk(coord)->buildingGrid[{col, row}];
-		const int range=Max(5,static_cast<int>(Ceil((buildingFootprintXZ(owner.type)+maximumBuildingFootprint())/kCellSize))+2);
+		const int range=Max(5,static_cast<int>(Ceil((Max(owner.frontage(),owner.depth())+maximumBuildingFootprint())/kCellSize))+2);
 		for (int dz = -range; dz <= range; ++dz)
 		{
 			for (int dx = -range; dx <= range; ++dx)

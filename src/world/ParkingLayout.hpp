@@ -27,6 +27,7 @@ struct ParkingLayout
 			if (depth < 5. || span < 10.) { return none; }
 			ParkingLayout layout{(p[2]+p[5])*.5,(p[3]-p[2])/depth,depth,span};
 			layout.approach = p[0].distanceFrom(p[1]);
+			layout.aisle = ((p[1]+p[6])*.5 - layout.mouth).dot(layout.across);
 			return layout;
 		}
 		if (patch.type == LandPatchType::OpenParking && patch.polygon.size() == 4)
@@ -49,6 +50,7 @@ struct ParkingLayout
 
 	/// @brief 小間口は通路を設けず、道路に面した各車室から直接出入りする。
 	bool direct() const { return width < 10.; }
+	bool hasRow(double side) const { return !single || side * aisle < 0; }
 	Vec2 bayMouth(int i) const { return mouth + across * ((i + .5) * pitch - width * .5); }
 	/// @brief 片側だけに車室のある駐車場は入口を空いている側に寄せる。
 	Vec2 gate() const { return mouth + across * aisle - along * approach; }
