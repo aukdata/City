@@ -8,6 +8,7 @@
 #include "UrbanPocketGreen.hpp"
 #include "ParcelGeometry.hpp"
 #include "FrontSetback.hpp"
+#include "StationAccess.hpp"
 #include "UrbanParcel.hpp"
 #include "ParcelRoadIndex.hpp"
 #include "../road/RoadGeometry.hpp"
@@ -678,6 +679,141 @@ namespace
 		return bez && projectPointToCurveXZ(*bez, point, out);
 	}
 
+	/// @brief 広場の接道位置、地下駅の入口、地上駅の順で駅の代表点を決め、路上の位置に投影する。
+	StationAccess stationAccess(const RoadNetwork& roads, const TrainNetwork& trains)
+	{
+		Array<StationAccess::Entrance> entrances;
+		for (const auto& station : trains.nodes())
+		{
+			if (!station.isValid() || !station.isPassengerStation()) { continue; }
+			const Vec3 entrance = station.forecourt ? station.forecourt->streetAccess : station.entrance.value_or(station.position);
+			const Vec2 at{ entrance.x, entrance.z };
+			StationAccess::Entrance best{ -1, 0, 90 };
+			for (const auto& edge : roads.edges())
+			{
+				if (!StationAccess::isStreet(edge) || edge.useElevation || edge.tunnel) { continue; }
+				if (!roads.getControlBounds(edge).stretched(best.distance).contains(at)) { continue; }
+				const auto curve = roads.getBezier(edge.id);
+				EdgeProjection projection;
+				if (!curve || !projectPointToCurveXZ(*curve, at, projection) || projection.distance >= best.distance) { continue; }
+				best = { edge.id, edge.length * projection.edgeT, projection.distance };
+			}
+			if (best.edgeId >= 0) { entrances << best; }
+		}
+		DBG_LOG(U"[StationAccess] entrances={}"_fmt(entrances.size()));
+		return StationAccess{ roads, entrances };
+	}
+
+	/// @brief 実際に接する通りごとの土地利用。駅前から商店街、集合住宅、低層の路地へ移る。
+	enum class StreetUse { Shopping, Avenue, Lane, Default };
+
+	/// @brief 周囲の拠点の強さを残しながら、駅までの道のりと街路の幅で表通りと裏通りを分ける。
+	StreetUse streetUse(const UrbanMorphology::Plan& plan, Vec2 local, const RoadEdge& edge, double metres)
+	{
+		using namespace UrbanMorphology;
+		if (plan.structure == UrbanStructure::Type::None || !inCore(plan, local)) { return StreetUse::Default; }
+		const auto district = sample(plan, local).district;
+		const bool downtown = district == District::Station || district == District::OldTown;
+		if (!downtown && district != District::Housing) { return StreetUse::Default; }
+		const double width = edge.totalWidth();
+		const double strength = downtownIntensity(plan, local);
+		const bool main = width >= 14;
+		const bool collector = edge.roadType == RoadType::Arterial || width >= 9;
+		if (collector && (downtown || metres < 220 + 300 * strength || (main && strength > .32)))
+		{
+			return StreetUse::Shopping;
+		}
+		if (collector && (main || metres < 800 || strength > .24)) { return StreetUse::Avenue; }
+		if (downtown && metres < 240) { return StreetUse::Shopping; }
+		return StreetUse::Lane;
+	}
+
+	/// @brief 同じ通りでは数軒を一つのまとまりにし、駅前の大通りに高い建物を寄せる。
+	bool applyStreetUse(Building& building, const MapGenerator::Settlement& settlement, Vec2 position,
+		const RoadEdge& road, StreetUse street, uint32 hash)
+	{
+		const auto& plan = settlement.plan;
+		if (street == StreetUse::Default || plan.structure == UrbanStructure::Type::None)
+		{
+			return InitialBuilding::applyRoadsideTrade(building, settlement, position, road, hash);
+		}
+		// 駅・公共施設の用地、工業地や緑地は通りの用途で上書きしない。
+		switch (building.type)
+		{
+		case BuildingType::Detached:
+		case BuildingType::UrbanHousePair:
+		case BuildingType::LowApartment:
+		case BuildingType::MidApartment:
+		case BuildingType::HighApartment:
+		case BuildingType::Shop:
+		case BuildingType::Office: break;
+		default: return false;
+		}
+		const Vec2 local = planLocal(settlement, position);
+		const auto& profile = UrbanStructure::profile(plan.structure);
+		const double density = UrbanStructure::intensity(plan, local);
+		const double block = UrbanMorphology::patchValue(plan, local, profile.corePatchSize, 0x4D41434849ULL);
+		const double choice = (hash % 1000u) < profile.mixedPlotShare * 1000 ? (hash / 1000u) % 1000u / 1000.0 : block;
+		const double width = road.totalWidth();
+		if (street == StreetUse::Shopping)
+		{
+			// 高層住宅は中心性が強く、十分な幅の道に面した敷地へ集める。
+			const double high = profile.coreHighShare * density * Clamp((width - 8) / 6, 0.0, 1.0);
+			const double office = high + profile.coreOfficeShare * density * (width >= 14 ? 1.35 : .75);
+			building.type = choice < high ? BuildingType::HighApartment : choice < office ? BuildingType::Office
+				: choice < office + profile.coreMidShare * density ? BuildingType::MidApartment : BuildingType::Shop;
+		}
+		else if (street == StreetUse::Avenue)
+		{
+			// 外側の幹線は、沿道店舗や共同住宅の並びが途切れると元の住宅地に戻る。
+			if (choice < profile.housingMidShare * .75 + .18 * density) { building.type = BuildingType::MidApartment; }
+			else if (choice < .30) { building.type = BuildingType::LowApartment; }
+			else if (choice < .60 + .30 * density && (width >= 14 || density > .25)) { building.type = BuildingType::Shop; }
+		}
+		else if (building.type == BuildingType::MidApartment || building.type == BuildingType::Office || building.type == BuildingType::HighApartment)
+		{
+			if (density <= .6 && choice > density * .55)
+			{
+				building.type = choice < .65 ? BuildingType::UrbanHousePair : BuildingType::LowApartment;
+			}
+		}
+		return building.type == BuildingType::Shop || building.type == BuildingType::Office;
+	}
+
+	/// @brief 16mの格納セルが先に埋まった場合だけ、同じ街区側の近隣セルを探す。建物の位置は動かさない。
+	bool storeFrontage(World& world, Point coord, int col, int row, Vec2 position, Building building, bool commercial)
+	{
+		Chunk* chunk = world.getChunk(coord);
+		if (!chunk) { return false; }
+		Point storage{ col, row };
+		if (chunk->buildingGrid[storage].type != BuildingType::None)
+		{
+			const Vec2 inward{ -Sin(building.angle), Cos(building.angle) };
+			double nearest = Math::Inf;
+			for (int y = Max(0, row - 1); y <= Min(ZONE_CELLS - 1, row + 1); ++y)
+			{
+				for (int x = Max(0, col - 1); x <= Min(ZONE_CELLS - 1, col + 1); ++x)
+				{
+					const ZoneType zone = chunk->zoneMap[{ x, y }];
+					if (zone != ZoneType::Residential && zone != ZoneType::LowResidential && zone != ZoneType::Commercial) { continue; }
+					if (chunk->buildingGrid[{ x, y }].type != BuildingType::None) { continue; }
+					const Vec2 offset = cellCenterXZ(coord, x, y) - position;
+					if (offset.dot(inward) < -6 || offset.lengthSq() >= nearest) { continue; }
+					nearest = offset.lengthSq();
+					storage = { x, y };
+				}
+			}
+			if (nearest == Math::Inf) { return false; }
+		}
+		const Vec2 offset = position - cellCenterXZ(coord, storage.x, storage.y);
+		building.offsetX = static_cast<float>(offset.x);
+		building.offsetZ = static_cast<float>(offset.y);
+		chunk->buildingGrid[storage] = building;
+		if (commercial) { chunk->zoneMap[storage] = ZoneType::Commercial; }
+		chunk->markMeshDirty();
+		return true;
+	}
+
 	struct EdgeFacingSlot
 	{
 		Point chunkCoord;
@@ -692,6 +828,7 @@ namespace
 		Vec2  roadToCellDir{ 1.0f, 0.0f };
 		float centerDistSq = 0.0f;
 		Vec2 roadPosition{ 0, 0 };
+		StreetUse street = StreetUse::Default;
 		double urbanIntensity=0; ///< 敷地の後退距離に適用する中心街の密度。
 	};
 	/// @brief 建物の前面から道路までの距離。中心街は揃え、外へ行くほど実際の街と同じ幅でばらつかせる。
@@ -831,10 +968,44 @@ namespace
 			&& (distance > maximum + maximumBuildingFootprint() || !hasFrontLotOnSameEdge(world, center, building, coord, col, row));
 	}
 
+	/// @brief 直交する交差点では、交差道路の幅と隅切りから間口の始端を決める。
+	/// @details 車線描画の打ち切り位置は最も太い道に合わせてあり、細い横道が続く大通りで過大になる。
+	float frontageStart(const RoadNetwork& network, const RoadEdge& road, int nodeId, double width)
+	{
+		const bool atA = road.nodeA == nodeId;
+		const float cutoff = atA ? road.cutoffA : road.cutoffB;
+		const float half = static_cast<float>(width * .5);
+		const auto* node = network.getNode(nodeId);
+		if (!node || node->attachments.size() < 3) { return cutoff + half; }
+		const auto direction = [&](const RoadEdge& edge)
+		{
+			const Vec3 delta = (edge.nodeA == nodeId ? edge.ctrlA : edge.ctrlB) - node->position;
+			const Vec2 axis{ delta.x, delta.z };
+			return axis.lengthSq() > 1e-8 ? axis.normalized() : Vec2{ 0, 0 };
+		};
+		const Vec2 along = direction(road);
+		if (along.isZero()) { return cutoff + half; }
+		float crossWidth = 0;
+		for (const auto& link : node->attachments)
+		{
+			const auto* other = network.getEdge(link.edgeId);
+			if (!other || other->id == road.id) { continue; }
+			const Vec2 across = direction(*other);
+			if (across.isZero()) { return cutoff + half; }
+			const double cosine = along.dot(across);
+			if (cosine < -Cos(10_deg)) { continue; }
+			if (Abs(cosine) > Sin(10_deg)) { return cutoff + half; }
+			crossWidth = Max(crossWidth, RoadGeometry::structuralWidth(*other));
+		}
+		constexpr float kCornerClearance = 3;
+		return half + Min(cutoff, crossWidth * .5f + kCornerClearance);
+	}
+
 	Array<EdgeFacingSlot> collectEdgeFacingSlots(
 		const MapGenerator::Settlement& settlement,
 		const World& world,
-		const RoadNetwork& network)
+		const RoadNetwork& network,
+		const StationAccess& access)
 	{
 		const float halfBuilding = buildingFootprintXZ() * 0.5f;
 		const float offsetFromEdge = halfBuilding + GenerationSettings::get().development_defaultBuildingSetbackM;
@@ -843,6 +1014,7 @@ namespace
 		const double reach = UrbanMorphology::containmentRadius(settlement.plan, GenerationSettings::get().development_frontageCoverageMargin) + 1;
 
 		HashTable<int64, EdgeFacingSlot> bestByCell;
+		Array<EdgeFacingSlot> rows;
 
 		for (const auto& edge : network.edges())
 		{
@@ -866,10 +1038,17 @@ namespace
 					? settings.urbanFabric_downtownFrontagePitch : settings.urbanFabric_structuredCityFrontagePitch,downtown));
 			// Compact corners are still checked against every road polygon before placement.
 			const float cornerSetback=static_cast<float>(Math::Lerp(static_cast<double>(settings.development_cornerSetback),settings.urbanFabric_downtownCornerSetback,downtown));
-			const float startArc = edge.cutoffA + cornerSetback;
-			const float endArc = bez->totalLength - edge.cutoffB - cornerSetback;
+			// 交差点から次の交差点までをひとまとまりとし、両端に半間口を確保する。
+			const auto frontage = streetUse(settlement.plan, localMiddle, edge, access.metres(edge, edge.length * .5));
+			const bool row = frontage != StreetUse::Default && !edge.tunnel && !edge.useElevation && StationAccess::isStreet(edge);
+			const bool shopping = frontage == StreetUse::Shopping;
+			const double width = buildingFootprintXZ(shopping || frontage == StreetUse::Avenue
+				? BuildingType::Office : downtown > .35 ? BuildingType::UrbanHousePair : BuildingType::Detached);
+			const float startArc = row ? frontageStart(network, edge, edge.nodeA, width) : edge.cutoffA + cornerSetback;
+			const float endArc = bez->totalLength - (row ? frontageStart(network, edge, edge.nodeB, width) : edge.cutoffB + cornerSetback);
 			if (endArc < startArc) { continue; }
-			const int sampleCount = Max(1, static_cast<int>(Floor((endArc - startArc) / frontagePitch)) + 1);
+			const double pitch = row ? width + (shopping ? .85 : 1.5) : frontagePitch;
+			const int sampleCount = Max(1, static_cast<int>(Floor((endArc - startArc) / pitch)) + 1);
 
 			for (int i = 0; i < sampleCount; ++i)
 			{
@@ -927,6 +1106,16 @@ namespace
 					slot.roadPosition = projection.position;
 					slot.urbanIntensity=UrbanMorphology::downtownIntensity(settlement.plan,planLocal(settlement,slotPos));
 
+					if (row && (zone == ZoneType::Residential || zone == ZoneType::LowResidential || zone == ZoneType::Commercial))
+					{
+						slot.street = streetUse(settlement.plan, planLocal(settlement, slotPos), edge, access.metres(edge, arc));
+						if (slot.street != StreetUse::Default)
+						{
+							if (slot.street == StreetUse::Shopping) { slot.urbanIntensity = 1; }
+							rows << slot;
+							continue;
+						}
+					}
 					const int64 key = zoneCellKey(cc, gx, gz);
 					const auto it = bestByCell.find(key);
 					if (it == bestByCell.end()
@@ -939,11 +1128,19 @@ namespace
 			}
 		}
 
-		Array<EdgeFacingSlot> slots;
-		slots.reserve(bestByCell.size());
+		Array<EdgeFacingSlot> slots = std::move(rows);
+		slots.reserve(slots.size() + bestByCell.size());
 		for (const auto& [_, slot] : bestByCell) slots << slot;
 		slots.sort_by([](const EdgeFacingSlot& a, const EdgeFacingSlot& b)
 		{
+			// 角地では裏道から先に埋めてしまわず、表通りの並びを通す。
+			if (a.street != b.street) { return a.street < b.street; }
+			if (a.street != StreetUse::Default)
+			{
+				if (a.halfWidth != b.halfWidth) { return a.halfWidth > b.halfWidth; }
+				if (a.edgeId != b.edgeId) { return a.edgeId < b.edgeId; }
+				if (a.edgeT != b.edgeT) { return a.edgeT < b.edgeT; }
+			}
 			if (a.centerDistSq != b.centerDistSq) return a.centerDistSq < b.centerDistSq;
 			if (a.chunkCoord.x != b.chunkCoord.x) return a.chunkCoord.x < b.chunkCoord.x;
 			if (a.chunkCoord.y != b.chunkCoord.y) return a.chunkCoord.y < b.chunkCoord.y;
@@ -1007,6 +1204,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 		}
 		return true;
 	};
+	const auto access = stationAccess(m_network, m_trainNetwork);
 	HashTable<int64, EdgeFacingSlot> edgeFacingSlotsByCell;
 
 	// 道路沿いスロットを地区ごとに収集し、ゾーン・道路距離・重なり判定を満たす場所へ初期建物を置く。
@@ -1016,7 +1214,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 
 
 		const float radiusSq=static_cast<float>(Square(UrbanMorphology::coverageRadius(s.plan)+GenerationSettings::get().development_serviceCoverageMargin));
-		const Array<EdgeFacingSlot> slots = collectEdgeFacingSlots(s, m_world, m_network);
+		const Array<EdgeFacingSlot> slots = collectEdgeFacingSlots(s, m_world, m_network, access);
 		candidateSlots += static_cast<int>(slots.size());
 		// Large service plots are reserved before homes fill the roadside slots.
 		Array<Vec2> convenienceSites, fuelSites;
@@ -1066,7 +1264,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 		{
 			Chunk* chunk = m_world.getChunk(slot.chunkCoord);
 			if (!chunk) continue;
-			if (chunk->buildingGrid[{ slot.col, slot.row }].type != BuildingType::None) continue;
+			if (slot.street == StreetUse::Default && chunk->buildingGrid[{ slot.col, slot.row }].type != BuildingType::None) continue;
 
 			const ZoneType zone = chunk->zoneMap[{ slot.col, slot.row }];
 			if (zone == ZoneType::Unzoned) continue;
@@ -1095,7 +1293,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 			Building b = InitialBuilding::spawn(zone, s.kind, 0.0, cellHash);
 			InitialBuilding::applySettlementContext(b,s,centerPos,cellHash);
 			const RoadEdge* frontRoad=m_network.getEdge(slot.edgeId);
-			const bool shopRow=frontRoad && InitialBuilding::applyRoadsideTrade(b,s,centerPos,*frontRoad,cellHash);
+			const bool shopRow = frontRoad && applyStreetUse(b, s, centerPos, *frontRoad, slot.street, cellHash);
 
 			if (b.type == BuildingType::None) continue;
 
@@ -1138,10 +1336,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 					static_cast<float>(finalPos.x), static_cast<float>(finalPos.y), buildingFootprintXZ(b.type) * 0.5f, b.angle)) { ++rejectedNeighbor; continue; }
 			}
 
-			chunk->buildingGrid[{ slot.col, slot.row }] = b;
-			if (shopRow) { chunk->zoneMap[{ slot.col, slot.row }] = ZoneType::Commercial; }
-			chunk->markMeshDirty();
-			++placed;
+			if (storeFrontage(m_world, slot.chunkCoord, slot.col, slot.row, finalPos, b, shopRow)) { ++placed; }
 		}
 	}
 
@@ -1211,7 +1406,10 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 					if (const auto roadSlot = edgeFacingSlotsByCell.find(roadSlotKey); roadSlot != edgeFacingSlotsByCell.end())
 					{
 						const EdgeFacingSlot& slot = roadSlot->second;
-						if (const auto* frontRoad=m_network.getEdge(slot.edgeId)) { shopRow=InitialBuilding::applyRoadsideTrade(b,settlement,centerPos,*frontRoad,cellHash); }
+						if (const auto* frontRoad = m_network.getEdge(slot.edgeId))
+						{
+							shopRow = applyStreetUse(b, settlement, centerPos, *frontRoad, slot.street, cellHash);
+						}
 						const float setbackM = setbackFromRoadByModel(b.type, globalGX, globalGZ);
 						const Vec2 roadOffset = roadsideBuildingOffset(slot, b.type, globalGX, globalGZ);
 						b.offsetX = static_cast<float>(roadOffset.x);
@@ -1876,11 +2074,14 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 				const Vec2 local = planLocal(candidate, block.center);
 				if (Abs(local.x) <= candidate.plan.halfExtent.x && Abs(local.y) <= candidate.plan.halfExtent.y) { town = &candidate; break; }
 			}
-			if (!town || UrbanMorphology::downtownIntensity(town->plan, planLocal(*town, block.center)) < kMinimumIntensity) { continue; }
+			if (!town) { continue; }
+			const bool downtown = UrbanMorphology::downtownIntensity(town->plan, planLocal(*town, block.center)) >= kMinimumIntensity;
 			for (const int edgeId : block.edges)
 			{
 				const auto* edge = m_network.getEdge(edgeId); const auto curve = m_network.getBezier(edgeId);
 				if (!edge || !curve || !edge->isRoadbedBuilt() || edge->useElevation || edge->tunnel || edge->roadType == RoadType::Expressway) { continue; }
+				// 中心街以外でも、駅から徒歩圏内の通りは小さな間口を活用する。
+				if (!downtown && (town->plan.structure == UrbanStructure::Type::None || access.metres(*edge, edge->length * .5) >= 400)) { continue; }
 				const Vec2 span = StreetBlocks::frontageSpan(m_network, edgeId);
 				// 交差点の際まで間口として使う。角地の建物は、隅切りの歩道にかからないよう両方の道から離す。
 				for (float arc = kArcStep; arc < curve->totalLength; arc += kArcStep)
@@ -1894,12 +2095,19 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 						const double outer = side < 0 ? -range.left : range.right;
 						const uint32 hash = settlementCellHash(m_seed ^ 0x51D7A3C9ULL, edgeId, static_cast<int>(arc / kArcStep), side);
 						Building building = InitialBuilding::spawn(ZoneType::Commercial, town->kind, 0, hash);
-						InitialBuilding::applySettlementContext(building, *town, Vec2{ point.x, point.z } + direction * (outer + 8), hash);
+						const Vec2 site = Vec2{ point.x, point.z } + direction * (outer + 8);
+						const Vec2 local = planLocal(*town, site);
+						const StreetUse street = streetUse(town->plan, local, *edge, access.metres(*edge, arc));
+						if (!downtown && street == StreetUse::Default) { continue; }
+						InitialBuilding::applySettlementContext(building, *town, site, hash);
+						if (street != StreetUse::Default) { applyStreetUse(building, *town, site, *edge, street, hash); }
 						if (building.type == BuildingType::None || building.type == BuildingType::Farmland) { continue; }
 						if ((hash >> 11) % 100u < kParkingPercent) { building.type = BuildingType::Parking; }
 						// 間口が足りない区画には、一回り小さい建物を順に試す。
-						const bool housing = UrbanMorphology::sample(town->plan, planLocal(*town, Vec2{ point.x, point.z })).district == UrbanMorphology::District::Housing;
-						for (const BuildingType type : { building.type, BuildingType::Shop, BuildingType::UrbanHousePair })
+						const bool housing = street != StreetUse::Shopping && UrbanMorphology::sample(town->plan, local).district == UrbanMorphology::District::Housing;
+						const bool narrow = housing && street == StreetUse::Lane;
+						for (const BuildingType type : { building.type, narrow ? BuildingType::UrbanHousePair : BuildingType::Shop,
+							narrow ? BuildingType::Detached : BuildingType::UrbanHousePair })
 						{
 							// 駅前や商店街の間口には、戸建てを建てない。
 							if (!housing && (type == BuildingType::UrbanHousePair || type == BuildingType::Detached)) { continue; }

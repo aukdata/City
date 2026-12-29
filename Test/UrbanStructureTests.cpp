@@ -17,6 +17,7 @@
 #include "src/gen/StreetBlocks.hpp"
 #include "src/gen/RoadAlignment.hpp"
 #include "src/gen/UrbanMosaic.hpp"
+#include "src/gen/StationAccess.hpp"
 #include "src/gen/UrbanPocketGreen.hpp"
 #include "src/gen/RoadDesignLimits.hpp"
 #include "src/render/WorldRenderer.hpp"
@@ -53,6 +54,37 @@ void registerUrbanStructureTests(TestRunner& runner)
 {
 	using namespace UrbanStructure;
 	VillageGutterTests::registerTests(runner);
+	// 駅に近く見える対岸へは、橋を経由した場合だけ駅前の影響が届く。
+	runner.add(U"UrbanStructure.StationStreetDistance", [](TestContext& context)
+	{
+		RoadNetwork roads;
+		const auto street = [&](int a, int b)
+		{
+			const Vec3 from = roads.getNode(a)->position, to = roads.getNode(b)->position;
+			const int id = *roads.addEdge(a, b, from.lerp(to, 1.0 / 3), from.lerp(to, 2.0 / 3), RoadType::LocalRoad, 2);
+			GeneratedStreet::apply(*roads.getEdge(id), GeneratedStreet::describe(GeneratedStreet::Role::Local));
+			return id;
+		};
+		const int a = roads.addNode({ 100, 20, 100 }), b = roads.addNode({ 400, 20, 100 });
+		const int c = roads.addNode({ 100, 20, 160 }), d = roads.addNode({ 400, 20, 160 });
+		const int nearBank = street(a, b), farBank = street(c, d);
+		const int shortcut = street(a, c);
+		roads.getEdge(shortcut)->roadType = RoadType::Expressway;
+		const Array<StationAccess::Entrance> doors{ { nearBank, 40, 5 } };
+		const StationAccess isolated{ roads, doors };
+		context.expectNear(isolated.metres(*roads.getEdge(nearBank), 70), 35, .01, U"Same street has no detour to the end");
+		context.expect(!std::isfinite(isolated.metres(*roads.getEdge(farBank), 40)), U"No station access via motorway");
+		const int bridge = street(b, d);
+		roads.getEdge(bridge)->useElevation = true;
+		const StationAccess linked{ roads, doors };
+		context.expectNear(linked.metres(*roads.getEdge(farBank), 40), 585, .1, U"Walking across the bridge counts both riverbanks");
+		const StationAccess twoStations{ roads, { { nearBank, 40, 5 }, { farBank, 200, 10 } } };
+		context.expectNear(twoStations.metres(*roads.getEdge(farBank), 40), 170, .1, U"The nearest entrance wins");
+		const int beyond = street(d, roads.addNode({ 1100, 20, 160 }));
+		const StationAccess bounded{ roads, doors };
+		context.expect(!std::isfinite(bounded.metres(*roads.getEdge(beyond), 650)), U"Station influence is local");
+	});
+
 	runner.add(U"UrbanStructure.SelectionAndSettings", [](TestContext& context)
 	{
 		HashSet<int> selected;
@@ -1592,6 +1624,7 @@ void registerUrbanStructureTests(TestRunner& runner)
 					int buildings = 0, high = 0, mid = 0, detached = 0, pairedHomes = 0, offices = 0, railEdges = 0;
 					HashSet<int64> occupiedParcelKeys;
 					int centralBuildings = 0, centralDevelopableCells = 0, centralOccupiedCells = 0;
+					int mainFronts = 0, mainShops = 0, laneFronts = 0, laneShops = 0;
 					double area = 0, centralFootprintArea = 0;
 					const Vec2 centralLandmark = town.plan.centers.front().position;
 					for (int z = 30; z <= 33; ++z)
@@ -1635,8 +1668,11 @@ void registerUrbanStructureTests(TestRunner& runner)
 									detached += building.type == BuildingType::Detached;
 									pairedHomes += building.type == BuildingType::UrbanHousePair;
 									offices += building.type == BuildingType::Office;
-									context.expect(roads.getEdge(building.edgeId) != nullptr,
-										U"Every building retains real road frontage");
+									const auto* frontage = roads.getEdge(building.edgeId);
+									context.expect(frontage != nullptr, U"Every building retains real road frontage");
+									const bool shop = building.type == BuildingType::Shop || building.type == BuildingType::Office;
+									if (frontage && frontage->totalWidth() >= 14) { ++mainFronts; mainShops += shop; }
+									if (frontage && frontage->totalWidth() < 9) { ++laneFronts; laneShops += shop; }
 									for (const Vec2 corner : ParcelGeometry::footprint(
 											 point, buildingFootprintXZ(building.type) * .5, building.angle))
 									{
@@ -1687,6 +1723,10 @@ void registerUrbanStructureTests(TestRunner& runner)
 					report[U"seed"] = seed;
 					report[U"buildings"] = buildings;
 					report[U"high"] = high;
+					report[U"mainFronts"] = mainFronts;
+					report[U"mainShops"] = mainShops;
+					report[U"laneFronts"] = laneFronts;
+					report[U"laneShops"] = laneShops;
 					report[U"mid"] = mid;
 					report[U"detached"] = detached;
 					report[U"pairedHomes"] = pairedHomes;
@@ -1729,6 +1769,11 @@ void registerUrbanStructureTests(TestRunner& runner)
 					report[U"validation"] = validation.summary; report[U"unfilledBlocks"]=validation.unfilledBlocks; report[U"landscapedPockets"]=validation.landscapedPockets;
 					report[U"valid"] = validation.passed;
 					context.expect(buildings > 600, U"Each city type develops substantial occupied street frontage");
+					// 街路幅ごとの総延長は都市によって異なるため、店舗・事務所の棟数は沿道全体に対する比率で比較する。
+					if (mainFronts >= 50 && laneFronts >= 50)
+					{
+						context.expect(mainShops * laneFronts > laneShops * mainFronts, U"Commercial frontage favors main streets over narrow lanes");
+					}
 					context.expect(validation.passed, U"Production parcel and access constraints: " + validation.summary);
 					if (stationPositions(town.plan).size() > 1)
 					{
