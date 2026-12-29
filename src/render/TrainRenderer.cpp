@@ -32,6 +32,142 @@ namespace
 		dst.indices << TriangleIndex32{ base,     base + 1, base + 2 };
 		dst.indices << TriangleIndex32{ base + 2, base + 1, base + 3 };
 	}
+
+	/// @brief 線路の端からホームが何 m 続くか。分岐で打ち切り、隣の線路の駅を拾わない。
+	double platformLength(const TrainNetwork& network,const TrackEdge& first,int at)
+	{
+		if (first.depotTrack) { return 0; }
+		int previous=first.id;
+		double left=RailwaySite::kPlatformLength;
+		while (left>0)
+		{
+			const auto* node=network.getNode(at);
+			if (!node) { break; }
+			if (node->isPassengerStation()) { return left; }
+			if (node->edgeIds.size()!=2) { break; }
+			const auto* next=network.getEdge(node->edgeIds[0]==previous ? node->edgeIds[1] : node->edgeIds[0]);
+			if (!next || next->depotTrack || next->length<.01f || next->id==first.id) { break; }
+			left-=next->length;
+			previous=next->id;
+			at=next->nodeA==at ? next->nodeB : next->nodeA;
+		}
+		return 0;
+	}
+
+	/// @brief 高架の両外側に厚みを持つコンクリート高欄を立てる。ホームと分岐部を塞がない。
+	void parapets(MeshData& mesh,const TrainNetwork& network,const TrackEdge& edge,const CubicBezier& bez,bool distant)
+	{
+		if (!edge.useElevation || edge.tunnel || edge.hasRoadLanes() || edge.depotTrack) { return; }
+		const auto margin=[&](int at)
+		{
+			const auto* node=network.getNode(at);
+			return Max(platformLength(network,edge,at),node && node->edgeIds.size()>2 ? 12. : 0.);
+		};
+		const double start=margin(edge.nodeA),end=bez.totalLength-margin(edge.nodeB);
+		if (start+.1>=end) { return; }
+		const double half=edge.totalWidth()*.5;
+		const int count=Max(1,static_cast<int>(Ceil((end-start)/(distant ? 14. : 4.5))));
+		const auto arc=[&](int i) { return static_cast<float>(Math::Lerp(start,end,static_cast<double>(i)/count)); };
+		for (int i=0;i<count;++i)
+		{
+			const float a=arc(i),b=arc(i+1);
+			const Vec3 p=bez.positionAt(a),q=bez.positionAt(b);
+			const Vec3 r=tangentToRight(bez.tangentAt(a)),s=tangentToRight(bez.tangentAt(b));
+			for (const double side : {-1.,1.})
+			{
+				RailStructure::prism(mesh,p,q,r,s,side*(half-.065),.125,1.23,-.39);
+				if (distant) { continue; }
+				RailStructure::prism(mesh,p,q,r,s,side*(half-.065),.164,1.30,1.23);
+				RailStructure::prism(mesh,p,q,r,s,side*(half-.16),.29,.16,-.09);
+				const Vec3 t=(q-p).normalized()*.11;
+				RailStructure::prism(mesh,p,p+t,r,r,side*(half-.05),.17,1.23,.16);
+			}
+		}
+	}
+
+	/// @brief 電化区間の門形架線柱、吊架線、ハンガー、トロリ線。全体を線路ごとにバッチ化する。
+	Mesh contactSystem(const TrainNetwork& network,const TrackEdge& edge,const CubicBezier& curve)
+	{
+		MeshData mesh;
+		const Vec3 up{0,1,0};
+		// 細い鋼材は四角断面で連結部に端を埋める。ハンガーのような短い部材にも同じ断面を使う。
+		const auto beam=[&](Vec3 start,Vec3 end,double radius)
+		{
+			if (start.distanceFromSq(end)<1.e-6) { return; }
+			const Vec3 axis=(end-start).normalized();
+			const Vec3 x=(Abs(axis.y)<.97 ? up : Vec3{1,0,0}).cross(axis).normalized()*radius;
+			const Vec3 y=axis.cross(x);
+			const std::array<Vec3,4> corners{y-x,-y-x,x-y,x+y};
+			for (size_t i=0;i<4;++i)
+			{
+				const Vec3 p=corners[i],q=corners[(i+1)%4];
+				BridgeStructure::quad(mesh,start+p,start+q,end+q,end+p);
+			}
+		};
+		const double length=curve.totalLength;
+		const double fromA=platformLength(network,edge,edge.nodeA),fromB=platformLength(network,edge,edge.nodeB);
+		const int spans=Max(1,static_cast<int>(Round(length/46.)));
+		const Vec3 contact=up*(TransportCrossSection::railTop(edge)+5.1);
+		const auto position=[&](double t) { return curve.positionAt(static_cast<float>(length*t)); };
+		const auto right=[&](double t) { return tangentToRight(curve.tangentAt(static_cast<float>(length*t))); };
+		for (int span=0;span<spans;++span)
+		{
+			const double mid=(span+.5)/spans;
+			const Vec3 center=position(mid),across=right(mid);
+			// 短い接続片や分岐の中央には柱を増設しない。ホーム上の柱は点字ブロックの外へ寄せる。
+			const bool support=length>=18 && !edge.depotTrack;
+			if (support)
+			{
+				const bool platform=length*mid<fromA || length*(1.-mid)<fromB;
+				const double half=platform ? edge.totalWidth()*.5+2.87 : edge.totalWidth()*.5-.16;
+				for (const double side : {-1.,1.})
+				{
+					const Vec3 foot=center+across*(side*half);
+					beam(foot-up*.12,foot+up*7.43,.118);
+					beam(foot,foot+up*.52,.20);
+					beam(foot+up*6.08,foot+up*7.13-across*(side*1.14),.058);
+				}
+				for (const double height : {7.08,7.42})
+				{
+					beam(center+up*height-across*(half+.18),center+up*height+across*(half+.18),.066);
+				}
+				const int braces=Max(4,static_cast<int>(Round(half*2/.64)));
+				const auto joint=[&](int k){return center+up*(k%2 ? 7.42 : 7.08)+across*(half*(2.*k/braces-1));};
+				for (int k=0;k<braces;++k) { beam(joint(k),joint(k+1),.026); }
+			}
+			// 支持点で吊架線を上げ、次の柱との中間ではたるませる。辺境界の端点は両側で一致させる。
+			const int halfSteps=Max(1,static_cast<int>(Ceil(length/spans/10.)));
+			for (const auto& lane : edge.lanes)
+			{
+				if (lane.type!=LaneType::Rail) { continue; }
+				Vec3 lastWire{},lastCable{};
+				for (int k=-halfSteps;k<=halfSteps;++k)
+				{
+					const double u=static_cast<double>(k)/halfSteps;
+					const double t=mid+u*.5/spans;
+					const Vec3 wire=position(t)+right(t)*lane.centerAt(static_cast<float>(t))+contact;
+					const Vec3 cable=wire+up*(.68+.54*Square(1.-Abs(u)));
+					if (k>-halfSteps)
+					{
+						beam(lastWire,wire,.021);
+						beam(lastCable,cable,.017);
+					}
+					if (k<halfSteps && length/spans>10) { beam(wire,cable,.014); }
+					if (k==0 && support)
+					{
+						beam(cable,wire-contact+up*7.1,.036);
+						for (int disk=0;disk<4;++disk) { beam(cable+up*(.16+.10*disk),cable+up*(.21+.10*disk),.103); }
+						const double side=lane.centerAt(static_cast<float>(t))<0 ? -1. : 1.;
+						beam(wire,wire+across*(side*.91)+up*.21,.035);
+						beam(wire+across*(side*.91)+up*.21,wire-contact+across*(side*.91)+up*7.1,.039);
+					}
+					lastWire=wire;
+					lastCable=cable;
+				}
+			}
+		}
+		return mesh.indices.isEmpty() ? Mesh{} : Mesh{mesh};
+	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -118,9 +254,11 @@ MeshData TrainRenderer::trackGeometry(const TrackEdge& edge, const CubicBezier& 
 	return mesh;
 }
 
-Mesh TrainRenderer::buildTrackMesh(const TrackEdge& edge, const CubicBezier& bez, bool distant)
+Mesh TrainRenderer::buildTrackMesh(const TrainNetwork& network,const TrackEdge& edge, const CubicBezier& bez, bool distant)
 {
-	return Mesh{trackGeometry(edge, bez, distant)};
+	MeshData mesh=trackGeometry(edge,bez,distant);
+	parapets(mesh,network,edge,bez,distant);
+	return Mesh{mesh};
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -158,9 +296,14 @@ void TrainRenderer::drawInfrastructure(const TrainNetwork& network,const World& 
 		// キャッシュになければ構築する
 		const bool distant = center.distanceFromSq(eye) > Square(650.0 + edge.length * .5);
 		auto& trackCache = distant ? m_distantTracks : m_trackMeshCache;
-		if (!trackCache.contains(edge.id)) { trackCache.emplace(edge.id, buildTrackMesh(edge, *bez, distant)); }
+		if (!trackCache.contains(edge.id)) { trackCache.emplace(edge.id, buildTrackMesh(network,edge, *bez, distant)); }
 
 		trackCache[edge.id].draw(railColor);
+		if (!distant && edge.electrified && !edge.tunnel && !edge.hasRoadLanes() && bez->totalLength>.01f)
+		{
+			if (!m_catenaries.contains(edge.id)) { m_catenaries.emplace(edge.id,contactSystem(network,edge,*bez)); }
+			if (const auto& wires=m_catenaries[edge.id]) { wires.draw(ColorF{.36,.38,.37}.removeSRGBCurve()); }
+		}
 	}
 
 	if (m_facilityEdgeCount != network.edges().size())
@@ -215,6 +358,7 @@ void TrainRenderer::invalidateTrackCache(int edgeId)
 	++m_geometryRevision;
 	m_trackMeshCache.erase(edgeId);
 	m_distantTracks.erase(edgeId);
+	m_catenaries.erase(edgeId);
 }
 
 Model& TrainRenderer::ensureModel(const String& stem, int level)
@@ -338,10 +482,11 @@ void TrainRenderer::preloadModels()
 
 void TrainRenderer::preloadGeometry(const TrainNetwork& network,const World& world)
 {
+	m_catenaries.clear();
 	for(const auto& edge:network.edges())
 	{
 		if(!edge.isValid() || !edge.isRoadbedBuilt() || (edge.edgeState!=EdgeState::Open && edge.edgeState!=EdgeState::Existing)) { continue; }
-		if(const auto curve=network.getBezier(edge.id)) { m_trackMeshCache[edge.id]=buildTrackMesh(edge,*curve,false);m_distantTracks[edge.id]=buildTrackMesh(edge,*curve,true); }
+		if(const auto curve=network.getBezier(edge.id)) { m_trackMeshCache[edge.id]=buildTrackMesh(network,edge,*curve,false);m_distantTracks[edge.id]=buildTrackMesh(network,edge,*curve,true); }
 	}
 	m_facilityEdgeCount=network.edges().size();m_parkedTrains=RailFacilities::parkedTrains(network);
 	for(const auto& node:network.nodes()) { if(node.isPassengerStation()) { m_stations[node.id]=buildFacility(RailFacilities::station(network,world,node.id)); } }

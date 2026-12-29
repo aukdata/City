@@ -50,13 +50,13 @@ public:
 	void clearTrackCache()
 	{
 		++m_geometryRevision;
-		m_trackMeshCache.clear(); m_distantTracks.clear(); m_stations.clear(); m_depots.clear();
+		m_trackMeshCache.clear(); m_distantTracks.clear(); m_catenaries.clear(); m_stations.clear(); m_depots.clear();
 		m_facilityEdgeCount = std::numeric_limits<size_t>::max();
 	}
 
 private:
 	/// @brief エッジの線路メッシュを構築する
-	static Mesh buildTrackMesh(const TrackEdge& edge, const CubicBezier& bez, bool distant = false);
+	static Mesh buildTrackMesh(const TrainNetwork& network,const TrackEdge& edge, const CubicBezier& bez, bool distant = false);
 
 	struct FacilityDraw
 	{
@@ -79,5 +79,6 @@ private:
 	HashTable<String, ModelLod> m_models;
 	Array<Train> m_parkedTrains;
 	HashTable<int, Mesh> m_distantTracks;
+	HashTable<int, Mesh> m_catenaries; ///< 電化線を近くで見るときだけ組み立てる架線と支持柱。
 	HashTable<int, Mesh> m_trackMeshCache;  ///< エッジ ID → 線路メッシュ
 };
