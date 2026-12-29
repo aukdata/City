@@ -33,6 +33,30 @@ namespace
 		BridgeStructure::quad(mesh,a,b,c,d);BridgeStructure::quad(mesh,d,c,b,a);
 	}
 
+	/// @brief 法面に埋め込む、面取りしたコンクリート梁。断面を法面の法線方向に立ち上げる。
+	void concreteBeam(MeshData& mesh,Vec3 a,Vec3 b,Vec3 outward,double width,double depth)
+	{
+		if (a.distanceFromSq(b)<.001) { return; }
+		const Vec3 axis=(b-a).normalized();
+		const Vec3 across=axis.cross(outward).normalized();
+		const Vec3 up=across.cross(axis);
+		const double half=width*.5, bevel=Min(.035,width*.15);
+		const std::array<Vec2,6> profile{{{-half,-.07},{half,-.07},{half,depth-bevel},
+			{half-bevel,depth},{-half+bevel,depth},{-half,depth-bevel}}};
+		const auto at=[&](Vec3 base,size_t i) { return base+across*profile[i].x+up*profile[i].y; };
+		// 梁の交点と地中の継ぎ目をわずかに重ね、斜面の勾配が変わる場所にも隙間を残さない。
+		a-=axis*.045; b+=axis*.045;
+		for (size_t i=0;i<profile.size();++i)
+		{
+			const size_t j=(i+1)%profile.size();
+			BridgeStructure::quad(mesh,at(a,i),at(b,i),at(b,j),at(a,j));
+		}
+		BridgeStructure::quad(mesh,at(a,0),at(a,1),at(a,2),at(a,5));
+		BridgeStructure::quad(mesh,at(a,5),at(a,2),at(a,3),at(a,4));
+		BridgeStructure::quad(mesh,at(b,5),at(b,2),at(b,1),at(b,0));
+		BridgeStructure::quad(mesh,at(b,4),at(b,3),at(b,2),at(b,5));
+	}
+
 	/// @brief 柵を別に持つ道（高速道路など）と農道には置かない。
 	bool railEligible(const RoadEdge& edge)
 	{
@@ -276,11 +300,14 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 					const double cover=.12+Max(0.,groundPosition(world,midpoint).y-midpoint.y);
 					nextA.y+=cover;nextB.y+=cover;
 					doubleQuad(result.shotcrete,previousA,previousB,nextB,nextA);
-					// 梁の天端に幅を持たせ、道路側と上空の両方から格子が読めるようにする。
-					const Vec3 lift{0,.135,0};
-					doubleQuad(result.frame,nextA+lift,nextB+lift,nextB.lerp(previousB,.12)+lift,nextA.lerp(previousA,.12)+lift);
-					const double beam = Min(.16,.22/Max(.5,previousA.distanceFrom(previousB)));
-					doubleQuad(result.frame,previousA+lift,nextA+lift,nextA.lerp(nextB,beam)+lift,previousA.lerp(previousB,beam)+lift);
+					Vec3 normal=(previousB-previousA).cross(nextA-previousA);
+					if (normal.lengthSq()<.0001) { break; }
+					normal.normalize();
+					if (normal.y<0) { normal=-normal; }
+					concreteBeam(result.frame,nextA,nextB,normal,.22,.18);
+					concreteBeam(result.frame,previousA,nextA,normal,.24,.20);
+					if (row==1) { concreteBeam(result.frame,topA,topB,normal,.32,.22); }
+					if (station+1==segments && !rail.end) { concreteBeam(result.frame,previousB,nextB,normal,.24,.20); }
 					previousA=nextA;previousB=nextB;
 				}
 			}
