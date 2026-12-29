@@ -226,12 +226,83 @@ namespace RailFacilities
 				for (const double side : {-1.1,1.1}) { furniture(Steel,{shelterX + .5,.29,z + side},{.08,.40,.08}); }
 				geometry.signs << Sign{surface.point(shelterX,ground(shelterX,z - 3.45) + 2.35,z - 3.45),surface.right,U"{} バスのりば"_fmt(stop + 1),2.3};
 			}
-			// 駅舎の階段から乗り場まで、雨にぬれずに歩ける屋根をかける。
-			constexpr double kCanopyDepth = 3.2;
-			const double canopyZ = 3.0, canopyLeft = shelterX + 1.6, canopyRight = 2.0;
-			furniture(Roof,{(canopyLeft + canopyRight) * .5,3.3,canopyZ},{canopyRight - canopyLeft,.16,kCanopyDepth});
-			for (double x = canopyLeft + .4; x < canopyRight; x += 5) { furniture(Steel,{x,1.65,canopyZ + 1.3},{.14,3.3,.14}); furniture(Light,{x + 1.5,3.18,canopyZ},{1.2,.08,.18}); }
-			region(Tactile,{canopyLeft,canopyZ - .15,canopyRight - canopyLeft,.3},.135);
+			// 改札から各乗り場まで上屋を連ねる。勾配に沿って柱脚を下ろし、軒先の高さは継ぎ目で合わせる。
+			const double aisle=walkLeft+4.65,canopyZ=3.,canopyRight=2.;
+			const double canopyLeft=aisle-1.65;
+			const double last=rotary.bayZ(stops-1)+3.55;
+			const auto shelter=[&](bool across,double first,double finish)
+			{
+				const auto at=[&](double s,double offset){ return across ? Vec2{s,canopyZ+offset} : Vec2{aisle+offset,s}; };
+				const auto size=[&](double length,double height,double width){return across ? Vec3{length,height,width} : Vec3{width,height,length};};
+				const int spans=Max(1,static_cast<int>(Ceil((finish-first)/5.2)));
+				const double pitch=(finish-first)/spans;
+				const auto height=[&](double distance)
+				{
+					const Vec2 q=at(distance,0);
+					return ground(q.x,q.y)+3.45;
+				};
+				for (int i=0;i<spans;++i)
+				{
+					const double s=first+i*pitch,t=s+pitch;
+					const Vec2 a=at(s,0),b=at(t,0);
+					const Vec3 normal=across ? -surface.along : surface.right;
+					const auto beam=[&](Material material,double offset,double width,double y,double h)
+					{
+						RailStructure::prism(geometry.parts[material],surface.point(a.x,height(s),a.y),surface.point(b.x,height(t),b.y),
+							normal,normal,offset,width*.5,y+h*.5,y-h*.5);
+					};
+					beam(Roof,0,3.30,0,.14);
+					beam(Sash,0,.76,.095,.065);
+					for (const double side : {-1.,1.})
+					{
+						beam(Steel,side*1.62,.09,-.015,.27);
+						beam(Steel,side*.43,.045,.12,.055);
+					}
+					for (int joint=0;joint<4;++joint)
+					{
+						const double where=s+joint*pitch*.25;
+						const auto q=at(where,0);
+						fixture(geometry,Steel,surface,{q.x,Math::Lerp(height(s),height(t),joint*.25)+.14,q.y},size(.055,.06,3.23));
+					}
+					const auto lamp=at((s+t)*.5,0);
+					furniture(Light,{lamp.x,3.30,lamp.y},size(1.55,.08,.15));
+					const auto post=at(s+.24,1.33);
+					furniture(Steel,{post.x,1.73,post.y},{.14,3.46,.14});
+					furniture(Concrete,{post.x,.27,post.y},{.36,.48,.36});
+					const auto joist=at(s+.24,0);
+					furniture(Steel,{joist.x,3.24,joist.y},size(.15,.22,3.12));
+				}
+			};
+			shelter(true,canopyLeft,canopyRight);
+			shelter(false,4.65,last);
+			// 視覚障害者誘導用ブロック。分岐で点状に広げ、ベンチの切れ目から乗車位置に導く。
+			region(Tactile,{aisle,canopyZ-.15,canopyRight-aisle,.30},.157);
+			region(Tactile,{aisle-.15,canopyZ,.30,last-canopyZ},.16);
+			region(Tactile,{aisle-.31,canopyZ-.31,.62,.62},.167);
+			for (int i=0;i<stops;++i)
+			{
+				const double at=rotary.bayZ(i)-3.91;
+				region(Tactile,{walkLeft+.55,at-.15,aisle-walkLeft-.55,.30},.152);
+				region(Tactile,{aisle-.31,at-.31,.62,.62},.168);
+				region(Tactile,{walkLeft+.36,at-.6,.6,1.2},.163);
+			}
+			// 歩行者が集まる駅舎前には案内板を設ける。乗り場側と駅側の両方から読める向き。
+			if (right-walkLeft>26.)
+			{
+				const double x=aisle+3.55,z=6.9;
+				for (const double dx : {-1.55,1.55}) { furniture(Steel,{x+dx,1.4,z},{.13,2.8,.13}); }
+				furniture(Sash,{x,1.58,z},{3.05,1.9,.23});
+				furniture(WhiteLine,{x,1.5,z},{2.82,1.42,.25});
+				furniture(Roof,{x,2.78,z},{3.55,.15,1.05});
+				for (int i=0;i<4;++i)
+				{
+					furniture(i==0 ? Greenery : Concrete,{x-1.+i*.67,1.5,z},{.56,1.23,.27});
+				}
+				for (const double side : {-1.,1.})
+				{
+					geometry.signs << Sign{surface.point(x,ground(x,z)+2.42,z+.13*side),surface.right*side,U"駅周辺案内図",2.72};
+				}
+			}
 			// 歩行者の広場。植え込みと高木、腰掛け、駐輪場、時計、照明。
 			const double middle = (walkLeft + 5.0 + right) * .5;
 			// 広い広場では、木と腰掛けの列を2列にする。
@@ -244,7 +315,8 @@ namespace RailFacilities
 				for (const double dx : {-.75,0.,.75}) { plant(row+dx,z+side*.96,.68,.80,true); }
 				for (const double side : {-1.0,1.0}) { furniture(Timber,{row + side * 1.95,.48,z},{.5,.10,2.8}); furniture(Steel,{row + side * 1.95,.26,z},{.1,.36,2.2}); }
 			}
-			furniture(Steel,{walkLeft + 6.0,2.4,7.0},{.16,4.8,.16}); furniture(Light,{walkLeft + 6.0,4.6,7.0},{1.1,1.1,.22});
+			const double clockX=right-3.;
+			furniture(Steel,{clockX,2.4,7.0},{.16,4.8,.16}); furniture(Light,{clockX,4.6,7.0},{1.1,1.1,.22});
 			const double cycleZ = depth - 3.4;
 			for (const double x : {middle - 3.2,middle + 3.2})
 			{

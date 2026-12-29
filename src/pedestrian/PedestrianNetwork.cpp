@@ -515,7 +515,59 @@ void PedestrianNetwork::rebuild(
 				const int shelter=waypoint(left+RailwaySite::kTransitCircleWidth+4.,1.);
 				const int gate=waypoint(0,2.75);
 				addLink({*street,curb}); addLink({curb,sideWalk}); addLink({sideWalk,corner});
-				addLink({corner,shelter}); addLink({shelter,gate}); addLink({gate,doorway});
+				addLink({corner,shelter}); addLink({gate,doorway});
+				// ロータリーの反対側にも街路が接していれば、軒下と駅舎前を歩いて抜けられる。
+				// 道路の歩道上にある既存ノードだけに接続し、裏庭や建物の玄関には近道を作らない。
+				const double width=forecourt.size.x-RailwaySite::kTransitCircleWidth;
+				if (width>=26.)
+				{
+					const auto port=[&](double x,bool far)
+					{
+						const double end=far ? forecourt.size.y : 0.;
+						const Vec3 anchor=surface.point(x,0,end);
+						const Point origin=spatialCell(anchor);
+						double best=Square(7.5);
+						int id=-1;
+						for (const Point offsetCell : step(Point{-1,-1},Size{3,3}))
+						{
+							const auto found=m_spatial.find(origin+offsetCell);
+							if (found==m_spatial.end()) { continue; }
+							for (const int candidate : found->second)
+							{
+								const auto& foot=m_nodes[candidate];
+								const Vec3 d=foot.position-anchor;
+								const double gap=d.dot(surface.along)*(far ? 1. : -1.);
+								if (gap<-.25 || gap>4.2 || d.lengthSq()>=best || Abs(d.y)>1.4) { continue; }
+								if (!foot.links.any([&](int link){return m_links[link].roadShape>=0;})) { continue; }
+								id=candidate;
+								best=d.lengthSq();
+							}
+						}
+						return id;
+					};
+					const double aisle=left+RailwaySite::kTransitCircleWidth+4.65;
+					const int branch=waypoint(aisle,3.);
+					addLink({shelter,branch}); addLink({branch,gate});
+					for (const bool far : {false,true})
+					{
+						for (const double x : {aisle,.35})
+						{
+							const int outside=port(x,far);
+							if (outside<0) { continue; }
+							int previous=x==aisle ? branch : gate;
+							const double end=far ? forecourt.size.y-.55 : .55;
+							const int n=Max(1,static_cast<int>(Ceil(Abs(end-3.)/5.)));
+							for (int i=1;i<=n;++i)
+							{
+								const int next=waypoint(x,Math::Lerp(3.,end,static_cast<double>(i)/n));
+								addLink({previous,next});
+								previous=next;
+							}
+							addLink({previous,outside});
+						}
+					}
+				}
+				else { addLink({shelter,gate}); }
 			}
 			else
 			{
