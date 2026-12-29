@@ -12,6 +12,7 @@ namespace MountainRoadGeometry
 	{
 		bool atEnd=false;
 		int side=0;
+		int pathLength=26; ///< 舗装終端から安全に辿れる管理道の長さ。
 		double shoulder(float arc,float length,int direction) const
 		{
 			if (direction!=side) { return 0; }

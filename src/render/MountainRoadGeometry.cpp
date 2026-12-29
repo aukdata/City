@@ -92,8 +92,8 @@ namespace
 Optional<MountainRoadGeometry::Trailhead> MountainRoadGeometry::trailhead(const RoadNetwork& roads,const World& world,
 	const RoadEdge& edge,const CubicBezier& curve)
 {
-	if (edge.roadType!=RoadType::Arterial || edge.routeIds.isEmpty() || edge.useElevation || edge.tunnel
-		|| edge.totalWidth()>9 || curve.totalLength<20 || !railEligible(edge)) { return none; }
+	if (edge.roadType!=RoadType::Arterial || (edge.routeIds.isEmpty() && !edge.designGrade) || edge.useElevation || edge.tunnel
+		|| edge.totalWidth()>9 || curve.totalLength<5 || !railEligible(edge)) { return none; }
 	for (const bool atEnd : {true,false})
 	{
 		const auto* node=roads.getNode(atEnd ? edge.nodeB : edge.nodeA);
@@ -101,12 +101,26 @@ Optional<MountainRoadGeometry::Trailhead> MountainRoadGeometry::trailhead(const 
 		const Vec3 tip=node->position;
 		if (Min({tip.x,tip.z,WORLD_SIZE-tip.x,WORLD_SIZE-tip.z})<70 || tip.y<90) { continue; }
 		const auto river=world.rivers().nearest(tip.xz(),100.);
-		if (river.reach<0 || river.distance-river.halfWidth<13 || RiverNetwork::leveed(world.rivers().reaches[river.reach])) { continue; }
+		if (river.reach<0 || RiverNetwork::leveed(world.rivers().reaches[river.reach])) { continue; }
 		// 切土を増やさず擁壁で受けられる側だけ広げる。水面・住宅地や急な崖へは張り出さない。
 		const Vec3 across=tangentToRight(curve.tangentAt(atEnd ? curve.totalLength : 0.f));
 		const double left=groundPosition(world,tip-across*8).y,right=groundPosition(world,tip+across*8).y;
-		if (Abs(left-right)<1.) { continue; }
-		const Trailhead result{atEnd,left<right ? -1 : 1};
+		// 行き止まりの遮断棒は拡幅の可否と独立。川や急斜面に突き当たるときは轍を手前で止める。
+		const Vec3 forward=Vec3{-across.z,0,across.x}*(atEnd ? 1. : -1.);
+		Trailhead result{atEnd,0,0};
+		double last=groundPosition(world,tip).y;
+		for (int i=1;i<=26;++i)
+		{
+			const Vec3 point=groundPosition(world,tip+forward*i);
+			const auto* chunk=world.getChunk({static_cast<int>(point.x/CHUNK_SIZE),static_cast<int>(point.z/CHUNK_SIZE)});
+			const Point cell{static_cast<int>(point.x/16)%ZONE_CELLS,static_cast<int>(point.z/16)%ZONE_CELLS};
+			if (Abs(point.y-last)>.48 || (chunk && chunk->buildingGrid[cell].type!=BuildingType::None)
+				|| point.y<world.waterPlanningHeight(point.x,point.z)+.6) { break; }
+			result.pathLength=i;
+			last=point.y;
+		}
+		if (curve.totalLength<20 || Abs(left-right)<1. || river.distance-river.halfWidth<13) { return result; }
+		result.side=left<right ? -1 : 1;
 		bool safe=true;
 		for (int i=0;i<=20 && safe;i+=2)
 		{
@@ -122,7 +136,8 @@ Optional<MountainRoadGeometry::Trailhead> MountainRoadGeometry::trailhead(const 
 				&& (!chunk || chunk->buildingGrid[cell].type==BuildingType::None);
 		}
 		// 待避帯を造れない急崖でも、路肩の内側にゲートを設ける。
-		return safe ? result : Trailhead{atEnd,0};
+		if (!safe) { result.side=0; }
+		return result;
 	}
 	return none;
 }
@@ -286,7 +301,7 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 		// 一般車はここまで。上流の林内に続く細い管理道と、両開きの遮断棒を置く。
 		const double half=edge.totalWidth()*.5;
 		Vec3 lastA=center-across*half,lastB=center+across*half;
-		for (int i=1;i<=26;++i)
+		for (int i=1;i<=rail.terminal->pathLength;++i)
 		{
 			const double t=Clamp((i-4.)/12.,0.,1.);
 			const double width=Math::Lerp(half,1.08,Clamp(i/7.,0.,1.));

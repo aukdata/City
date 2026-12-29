@@ -8,7 +8,7 @@ Array<ParcelGeometry::Quad> TransportLandscape::footprints(const TrainNetwork& r
 	auto result=RailwaySite::landscapeFootprints(railway,world);
 	for (const auto& edge : roads.edges())
 	{
-		if (edge.id>=0 && !edge.routeIds.isEmpty() && !edge.useElevation && !edge.tunnel)
+		if (edge.id>=0 && (!edge.routeIds.isEmpty() || edge.designGrade) && !edge.useElevation && !edge.tunnel)
 		{
 			if (const auto curve=roads.getBezier(edge.id))
 			{
@@ -19,7 +19,7 @@ Array<ParcelGeometry::Quad> TransportLandscape::footprints(const TrainNetwork& r
 					const RailwaySite::Frame frame{curve->positionAt(arc),{-across.z,0,across.x},across};
 					const double outer=site->side*(site->atEnd ? 1. : -1.)*(edge.totalWidth()*.5+5.);
 					if (site->side) { result << RailwaySite::rectangle(frame,Min(0.,outer),Max(0.,outer),-21,2); }
-					result << RailwaySite::rectangle(frame,-3,3,0,26);
+					if (site->pathLength>0) { result << RailwaySite::rectangle(frame,-3,3,0,site->pathLength); }
 				}
 			}
 		}
