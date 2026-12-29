@@ -107,6 +107,10 @@ void GameScene::recordPlaytestFrame()
 		state[U"pedestrians"][U"retrieved"]=residents.retrieved;
 		state[U"pedestrians"][U"population"]=residents.population;
 		state[U"pedestrians"][U"walking"]=residents.walking;
+		state[U"pedestrians"][U"waitingBus"]=residents.waitingBus;
+		state[U"pedestrians"][U"ridingBus"]=residents.ridingBus;
+		state[U"pedestrians"][U"boardedBuses"]=residents.boardedBuses;
+		state[U"pedestrians"][U"alightedBuses"]=residents.alightedBuses;
 		state[U"pedestrians"][U"waitingTrain"]=residents.waitingTrain;
 		state[U"pedestrians"][U"ridingTrain"]=residents.ridingTrain;
 		state[U"pedestrians"][U"waitingCar"]=residents.waitingCar;

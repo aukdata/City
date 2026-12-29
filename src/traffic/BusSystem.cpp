@@ -295,7 +295,9 @@ void BusSystem::prepareStations(const TrainNetwork& rail,const World& world,cons
 		const RailwaySite::Frame frame{site.origin,base->along,base->right};
 		const auto layout=RailwaySite::transitCircle(frame,site);
 		const auto& road=layout.pavement;
-		if (layout.street.x>=road.x || road.h<44.) { continue; }
+		// 両端で前後の張り出しを含む旋回余裕を取り、中央に出入口と停車用の直線を残す。
+		constexpr double turnInset=12.8;
+		if (layout.street.x>=road.x || road.h<2.*turnInset+2.*RailwaySite::kTransitApproachWidth) { continue; }
 		const auto gate=streetGate(frame,site,roads,graph);
 		const auto stop=gate ? neighborhoodStop(*gate,roads,graph,vehicles.buildingAccess()) : none;
 		if (!stop)
@@ -322,7 +324,7 @@ void BusSystem::prepareStations(const TrainNetwork& rail,const World& world,cons
 		};
 		// 白線内に収まるよう島の両端で大きく回り、駅側の直線部で停車する。
 		const double cx=road.center().x+1.15,radius=9.35,west=cx-radius,east=cx+radius;
-		const double farZ=road.y+road.h-12.8,nearZ=road.y+12.8;
+		const double farZ=road.y+road.h-turnInset,nearZ=road.y+turnInset;
 		const double gateZ=Clamp(layout.gateZ,nearZ+2.5,farZ-2.5);
 		const auto approach=[&](bool inbound)
 		{

@@ -3,6 +3,8 @@
 #include "../traffic/VehicleManager.hpp"
 #include "../railway/TrainManager.hpp"
 
+class BusSystem;
+
 /// @brief 住民の移動手段。見た目のLODを切り替えても乗換の状態は共通。
 enum class PedestrianTripMode : uint8
 {
@@ -10,6 +12,7 @@ enum class PedestrianTripMode : uint8
 	Train,
 	Car,
 	ParkAndRide,
+	Bus,
 	DriveAndWalk ///< 街なかの車室に駐車して目的の建物まで歩き、同じ車で戻る。
 };
 enum class PedestrianState : uint8
@@ -22,7 +25,9 @@ enum class PedestrianState : uint8
 	WaitingCar,
 	RidingCar,
 	Parking,
-	LeavingParking
+	LeavingParking,
+	WaitingBus,
+	RidingBus
 };
 struct Pedestrian
 {
@@ -42,6 +47,7 @@ struct Pedestrian
 	VehicleType parkedType=VehicleType::PassengerCar;
 	double parkingDistance=0;
 	bool returning=false;
+	int bus=-1, fromStop=0; ///< 往復に用いる便と乗車側。0 は駅、1 は沿線。
 };
 /// @brief 敷地間の移動、駅・駐車場の乗換、距離別の更新予算を管理する。
 class PedestrianManager
@@ -51,6 +57,7 @@ public:
 	struct Stats
 	{
 		int population = 0, walking = 0, waitingTrain = 0, ridingTrain = 0, waitingCar = 0, ridingCar = 0;
+		int waitingBus=0, ridingBus=0, boardedBuses=0, alightedBuses=0;
 		int planned = 0, nearUpdates = 0, farUpdates = 0, expansions = 0;
 		int completed = 0, boardedTrains = 0, boardedCars = 0, failedRoutes = 0;
 		int parked=0, parkingArrivals=0, transfersToRail=0, retrieved=0;
@@ -63,11 +70,14 @@ public:
 	/// @brief 車道を離れた構内走行中・駐車中の車を道路上の車両と一緒に描画する。
 	void appendParkingCars(Array<Vehicle>& visible) const;
 	void update(double dt, Vec3 camera, const World& world, const RoadNetwork& roads, const SimGraph& graph,
-		VehicleManager& vehicles, TrainNetwork& network, TrainManager& trains);
+		VehicleManager& vehicles, TrainNetwork& network, TrainManager& trains, const BusSystem* buses=nullptr);
 	/// @brief 明示的な目的地変更。通常生成とテストは同じ乗換計画を使う。
 	bool beginTrip(int personId, int64 destination, PedestrianTripMode mode);
 	[[nodiscard]] const Array<Pedestrian>& people() const { return m_people; }
 	[[nodiscard]] const PedestrianNetwork& network() const { return m_walk; }
+	/// @brief 乗降用の歩道と同じ座標系で標柱を描く。
+	struct BusSign { Vec3 point,back; };
+	[[nodiscard]] const Array<BusSign>& busSigns() const { return m_busSigns; }
 	[[nodiscard]] const Stats& stats() const { return m_stats; }
 	[[nodiscard]] double now() const { return m_now; }
 
@@ -77,6 +87,28 @@ private:
 	{
 		int available = 0, reserved = 0;
 	};
+	/// @brief 駅側と住宅地側の徒歩圏・待機列。同じ車両が両端間を往復する。
+	struct BusEnd
+	{
+		int node=-1;
+		Vec3 back{0,0,0};
+		Array<size_t> sites;
+		Array<int> queue;
+	};
+	struct BusLine
+	{
+		std::array<BusEnd,2> stops;
+		Array<int> passengers;
+		double nextDoor=0;
+	};
+	HashTable<int,BusLine> m_busLines;
+	Array<BusSign> m_busSigns;
+	bool m_busDirty=true;
+	void indexBuses(const BusSystem& buses,const RoadNetwork& roads);
+	void updateBuses(const BusSystem& buses,const RoadNetwork& roads,const VehicleManager& vehicles);
+	bool chooseBusTrip(Pedestrian& person);
+	void joinBusQueue(Pedestrian& person);
+	void arrangeBusQueue(const BusEnd& stop,bool station);
 	PedestrianNetwork m_walk;
 	HashTable<int64,int> m_spaceOwners;
 	HashTable<int,Array<int64>> m_stationSpaces;

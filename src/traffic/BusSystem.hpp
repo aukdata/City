@@ -31,7 +31,6 @@ public:
 	const Array<BusRoute>& routes() const { return m_routes; }
 	int activeRouteCount() const { return static_cast<int>(m_routes.size()+m_shuttles.size()); }
 
-private:
 	/// @brief 住宅地の停留所と駅前広場を往復する1台。公道上は VehicleManager が保有する。
 	struct Shuttle
 	{
@@ -43,6 +42,10 @@ private:
 		bool merging=false;
 		bool onRoad=false, suspended=false;
 	};
+	/// @brief 乗降判定で運行中の便と停車中の車両を直接参照する。
+	[[nodiscard]] const Array<Shuttle>& shuttles() const { return m_shuttles; }
+
+private:
 	Array<Shuttle> m_shuttles;
 	Array<BusStop> m_stops;
 	Array<BusRoute> m_routes;

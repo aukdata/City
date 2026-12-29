@@ -15,7 +15,7 @@ public:
 	/// @brief Prepare instance geometry and shaders while the loading screen is active.
 	void preload();
 	void render(const Array<Pedestrian>& people, double now, const BasicCamera3D& camera,
-		const std::function<bool(Vec3)>& visible = {});
+		const std::function<bool(Vec3)>& visible = {},const Array<PedestrianManager::BusSign>& signs = {});
 	[[nodiscard]] const Stats& stats() const { return m_stats; }
 
 private:
@@ -26,7 +26,8 @@ private:
 		VehicleInstanceBatch batch;
 	};
 	std::array<std::array<Part, kParts>, kPoses> m_near;
-	Part m_far;
+	Part m_far, m_bag, m_coat;
+	std::array<Part,3> m_sign;
 	bool m_ready = false;
 	Stats m_stats;
 	void prepare();

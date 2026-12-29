@@ -391,7 +391,7 @@ void PedestrianNetwork::rebuild(
 						addLink({node, siteNode});
 						m_siteIndices[point.buildingKey] = m_sites.size();
 						m_sites << PedestrianSite{
-							point.buildingKey, siteNode, entrance, point, parkingSite(point.type)};
+							point.buildingKey, siteNode, entrance, point, parkingSite(point.type), node};
 					}
 				}
 				if (stop.crosswalk >= 0)
@@ -494,6 +494,7 @@ void PedestrianNetwork::rebuild(
 			continue;
 		}
 		const int doorway = addNode(entrance), wait = addNode(platform);
+		int busNode=-1;
 		if (station.forecourt)
 		{
 			const auto& forecourt = *station.forecourt;
@@ -519,6 +520,14 @@ void PedestrianNetwork::rebuild(
 				// ロータリーの反対側にも街路が接していれば、軒下と駅舎前を歩いて抜けられる。
 				// 道路の歩道上にある既存ノードだけに接続し、裏庭や建物の玄関には近道を作らない。
 				const double width=forecourt.size.x-RailwaySite::kTransitCircleWidth;
+				const double aisle=left+RailwaySite::kTransitCircleWidth+4.65;
+				const int branch=waypoint(aisle,3.);
+				addLink({shelter,branch}); addLink({branch,gate});
+				const auto circle=RailwaySite::transitCircle(surface,forecourt);
+				const double stopZ=circle.bayZ(circle.stops/2)-3.91;
+				const int turn=waypoint(aisle,stopZ);
+				busNode=waypoint(circle.pavement.x+circle.pavement.w+1.,stopZ);
+				addLink({branch,turn}); addLink({turn,busNode});
 				if (width>=26.)
 				{
 					const auto port=[&](double x,bool far)
@@ -545,21 +554,20 @@ void PedestrianNetwork::rebuild(
 						}
 						return id;
 					};
-					const double aisle=left+RailwaySite::kTransitCircleWidth+4.65;
-					const int branch=waypoint(aisle,3.);
-					addLink({shelter,branch}); addLink({branch,gate});
 					for (const bool far : {false,true})
 					{
 						for (const double x : {aisle,.35})
 						{
 							const int outside=port(x,far);
 							if (outside<0) { continue; }
-							int previous=x==aisle ? branch : gate;
+							const bool viaStop=x==aisle && far;
+							const double startZ=viaStop ? stopZ : 3.;
+							int previous=viaStop ? turn : x==aisle ? branch : gate;
 							const double end=far ? forecourt.size.y-.55 : .55;
-							const int n=Max(1,static_cast<int>(Ceil(Abs(end-3.)/5.)));
+							const int n=Max(1,static_cast<int>(Ceil(Abs(end-startZ)/5.)));
 							for (int i=1;i<=n;++i)
 							{
-								const int next=waypoint(x,Math::Lerp(3.,end,static_cast<double>(i)/n));
+								const int next=waypoint(x,Math::Lerp(startZ,end,static_cast<double>(i)/n));
 								addLink({previous,next});
 								previous=next;
 							}
@@ -567,7 +575,6 @@ void PedestrianNetwork::rebuild(
 						}
 					}
 				}
-				else { addLink({shelter,gate}); }
 			}
 			else
 			{
@@ -579,7 +586,7 @@ void PedestrianNetwork::rebuild(
 		else { addLink({*street, doorway}); }
 		addLink({doorway, wait});
 		m_stationIndices[station.id] = m_stations.size();
-		m_stations << PedestrianStation{station.id, wait, platform};
+		m_stations << PedestrianStation{station.id, wait, platform, {}, busNode, frame->along};
 		// ホームの線形に沿う歩行経路。外側のベンチ・柱と、内側の点字ブロックの間を使う。
 		auto& bays=m_stations.back().boarding;
 		for (const auto& path : RailwaySite::stationPaths(trains,station.id))

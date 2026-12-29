@@ -18,6 +18,7 @@ void PedestrianManager::rebuild(
 	const World& world, const RoadNetwork& roads, const BuildingAccessIndex& access, const TrainNetwork& trains)
 {
 	m_walk.rebuild(world, roads, access, trains);
+	m_busDirty=true;
 	m_components.clear();
 	m_stationSites.clear();
 	m_accessRevision = access.revision();
@@ -103,7 +104,8 @@ void PedestrianManager::rebuild(
 			releaseSpace(person);
 			if (person.state==PedestrianState::Parking || person.state==PedestrianState::LeavingParking) { person.finalWalk=true; }
 		}
-		if (person.state == PedestrianState::RidingCar || person.state == PedestrianState::RidingTrain
+		if (person.state == PedestrianState::RidingBus || person.state == PedestrianState::WaitingBus
+			|| person.state == PedestrianState::RidingCar || person.state == PedestrianState::RidingTrain
 			|| ((person.state==PedestrianState::Parking || person.state==PedestrianState::LeavingParking) && person.space>=0))
 		{
 			continue;
@@ -166,6 +168,8 @@ void PedestrianManager::initialize(const World& world, const RoadNetwork& roads,
 	m_parking.clear();
 	m_spaceOwners.clear();
 	m_trainPassengers.clear();
+	m_busLines.clear();
+	m_busSigns.clear();
 	m_stats = {};
 	m_now = 0;
 	m_planCursor = 0;
@@ -416,6 +420,7 @@ void PedestrianManager::chooseTrip(Pedestrian& person)
 		}
 		releaseSpace(person);
 	}
+	if (!m_busLines.empty() && chooseBusTrip(person)) { return; }
 	const int component = m_walk.nodes()[person.node].component;
 	const auto& local = m_components.at(component);
 	if (local.size() < 2)
@@ -476,7 +481,7 @@ void PedestrianManager::chooseTrip(Pedestrian& person)
 	}
 }
 void PedestrianManager::update(double dt, Vec3 camera, const World& world, const RoadNetwork& roads,
-	const SimGraph& graph, VehicleManager& vehicles, TrainNetwork& network, TrainManager& trains)
+	const SimGraph& graph, VehicleManager& vehicles, TrainNetwork& network, TrainManager& trains, const BusSystem* buses)
 {
 	if (dt <= 0)
 	{
@@ -501,6 +506,7 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 	{
 		populate();
 	}
+	if (buses) { updateBuses(*buses,roads,vehicles); }
 	transfers(vehicles, graph, roads, trains);
 	updateParking(vehicles,graph,roads);
 	m_busyCrossings.clear();
@@ -588,10 +594,13 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 		}
 	}
 	m_stats.population = static_cast<int>(m_people.size());
+	m_stats.waitingBus=m_stats.ridingBus=0;
 	m_stats.walking = m_stats.waitingTrain = m_stats.ridingTrain = m_stats.waitingCar = m_stats.ridingCar = 0;
 	for (const auto& person : m_people)
 	{
 		m_stats.walking += person.state == PedestrianState::Walking;
+		m_stats.waitingBus += person.state==PedestrianState::WaitingBus;
+		m_stats.ridingBus += person.state==PedestrianState::RidingBus;
 		m_stats.waitingTrain += person.state == PedestrianState::WaitingTrain;
 		m_stats.ridingTrain += person.state == PedestrianState::RidingTrain;
 		m_stats.waitingCar += person.state == PedestrianState::WaitingCar;

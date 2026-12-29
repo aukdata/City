@@ -1,7 +1,218 @@
 ﻿#include "PedestrianManager.hpp"
 #include "../gen/GenerationSettings.hpp"
 #include "../railway/TrainConsist.hpp"
+#include "../traffic/BusSystem.hpp"
 #include "../debug/DebugLog.hpp"
+
+/// @brief 停留所と同じ側の歩道、ロータリーの乗り場、それぞれの徒歩圏の建物を結ぶ。
+void PedestrianManager::indexBuses(const BusSystem& buses,const RoadNetwork& roads)
+{
+	m_busDirty=false;
+	m_busLines.clear();
+	m_busSigns.clear();
+	for (const auto& shuttle : buses.shuttles())
+	{
+		const auto& door=shuttle.trip.stop;
+		const auto station=m_walk.stationIndex(shuttle.station), site=m_walk.siteIndex(door.buildingKey);
+		if (shuttle.suspended || !station || !site) { continue; }
+		const auto& plaza=m_walk.stations()[*station];
+		const auto& curb=m_walk.sites()[*site];
+		const auto curve=roads.getBezier(door.edgeId);
+		if (plaza.busNode<0 || curb.sidewalk<0 || !curve || curb.vehicle.edgeId!=door.edgeId
+			|| curb.vehicle.lane!=door.lane || Abs(curb.vehicle.arc-door.arc)>1.5f) { continue; }
+		const Vec3 onWalk=m_walk.nodes()[curb.sidewalk].position;
+		const Vec3 lateral=onWalk-curve->positionAt(door.arc);
+		Vec3 along=curve->tangentAt(door.arc);
+		along.y=0;
+		if (along.lengthSq()<.01) { continue; }
+		along.normalize();
+		const double side=Vec3{along.z,0,-along.x}.dot(lateral);
+		if (Abs(side)<.5) { continue; }
+		auto& line=m_busLines[shuttle.id];
+		line.stops[0].node=plaza.busNode;
+		line.stops[0].back=plaza.queueDirection;
+		line.stops[1].node=curb.sidewalk;
+		line.stops[1].back=side>0 ? along : -along;
+		const Vec3 back=line.stops[1].back;
+		const Vec3 towardLane{-back.z,0,back.x};
+		const Vec3 post=onWalk-back*3.55+towardLane*.29;
+		m_busSigns << BusSign{post,back};
+		for (auto& stop : line.stops)
+		{
+			const auto& node=m_walk.nodes()[stop.node];
+			const auto buildings=m_components.find(node.component);
+			if (buildings==m_components.end()) { continue; }
+			for (const auto index : buildings->second)
+			{
+				const auto& target=m_walk.sites()[index];
+				if (target.parking || target.entrance.distanceFromSq(node.position)>Square(148.)) { continue; }
+				const auto kind=target.vehicle.type;
+				if (kind==BuildingType::Shop || kind==BuildingType::NarrowShop || kind==BuildingType::Office
+					|| kind==BuildingType::OfficeTower || kind==BuildingType::UrbanConvenience) { stop.sites << index; }
+			}
+		}
+	}
+	// 道路の編集後は同じ便と乗客を引き継ぎ、停留所がなくなれば近くの歩道から徒歩に切り替える。
+	for (auto& person : m_people)
+	{
+		if (person.bus<0) { continue; }
+		const auto found=m_busLines.find(person.bus);
+		if (found==m_busLines.end())
+		{
+			person.bus=-1;
+			person.home=-1;
+			person.mode=PedestrianTripMode::Walk;
+			if (person.state==PedestrianState::WaitingBus || person.state==PedestrianState::RidingBus)
+			{
+				if (const auto node=m_walk.nearestNode(person.position)) { startFinalWalk(person,*node); }
+				else { person.state=PedestrianState::Inside; person.carrier=-1; }
+			}
+			continue;
+		}
+		auto& line=found->second;
+		if (person.state==PedestrianState::RidingBus) { line.passengers << person.id; }
+		if (person.state==PedestrianState::WaitingBus)
+		{
+			person.node=line.stops[person.fromStop].node;
+			line.stops[person.fromStop].queue << person.id;
+		}
+	}
+	for (auto& [id,line] : m_busLines)
+	{
+		for (auto& stop : line.stops)
+		{
+			stop.queue.sort_by([&](int a,int b){ return m_people[a].waitingSince<m_people[b].waitingSince; });
+			arrangeBusQueue(stop,stop.node==line.stops[0].node);
+		}
+	}
+}
+
+/// @brief 駅周辺と沿線の商店・勤務先への移動。用事の後は反対側から乗って出発地へ戻る。
+bool PedestrianManager::chooseBusTrip(Pedestrian& person)
+{
+	if (person.bus>=0 && m_busLines.contains(person.bus) && m_walk.siteIndex(person.home))
+	{
+		person.fromStop=1-person.fromStop;
+		person.destination=person.home;
+		resumeWalk(person,person.node,false);
+		return true;
+	}
+	for (const auto& [id,line] : m_busLines)
+	{
+		for (int i=0;i<2;++i)
+		{
+			const auto& start=line.stops[i];
+			const auto& end=line.stops[1-i];
+			const auto& boarding=m_walk.nodes()[start.node];
+			if (start.queue.size()>=10 || end.sites.isEmpty() || m_walk.nodes()[person.node].component!=boarding.component) { continue; }
+			const double access=person.position.distanceFrom(boarding.position);
+			if (access>175. || random()%100>=48) { continue; }
+			for (int trial=0;trial<6;++trial)
+			{
+				const auto& dest=m_walk.sites()[end.sites[random()%end.sites.size()]];
+				const double walk=access+dest.entrance.distanceFrom(m_walk.nodes()[end.node].position);
+				if (walk+105.>dest.entrance.distanceFrom(person.position)) { continue; }
+				if (!beginTrip(person.id,dest.key,PedestrianTripMode::Bus)) { continue; }
+				person.home=person.origin;
+				person.bus=id;
+				person.fromStop=i;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+/// @brief 広場は上屋内で二列、歩道は縁石に沿って一列に並ぶ。前扉付近は降車用に空ける。
+void PedestrianManager::arrangeBusQueue(const BusEnd& stop,bool station)
+{
+	const Vec3 face{-stop.back.z,0,stop.back.x};
+	for (size_t i=0;i<stop.queue.size();++i)
+	{
+		auto& person=m_people[stop.queue[i]];
+		const double distance=station ? 1.05+.78*(i/2) : .74*i-2.55;
+		const double side=(station ? -.72*(i%2) : 0.)+(person.id%7-3)*.049;
+		person.position=m_walk.nodes()[stop.node].position+stop.back*(distance+.026*(person.id%5-2))+face*side;
+		const Vec3 view=face*(.36+(person.id%9)*.17)-stop.back*(i>0 ? .92 : -.34);
+		person.heading=static_cast<float>(Math::Atan2(view.x,view.z)+(person.id%11-5)*.087);
+	}
+}
+
+void PedestrianManager::joinBusQueue(Pedestrian& person)
+{
+	const auto it=m_busLines.find(person.bus);
+	if (it==m_busLines.end() || it->second.stops[person.fromStop].queue.size()>=12)
+	{
+		person.bus=-1;
+		person.home=-1;
+		startFinalWalk(person,person.node);
+		return;
+	}
+	auto& stop=it->second.stops[person.fromStop];
+	person.state=PedestrianState::WaitingBus;
+	stop.queue << person.id;
+	arrangeBusQueue(stop,person.fromStop==0);
+}
+
+/// @brief 住宅地では車両の停車中、駅ではロータリーに戻り停車してから乗降する。
+void PedestrianManager::updateBuses(const BusSystem& buses,const RoadNetwork& roads,const VehicleManager& vehicles)
+{
+	if (m_busDirty || buses.shuttles().any([&](const auto& bus){return bus.suspended && m_busLines.contains(bus.id);}))
+	{
+		indexBuses(buses,roads);
+	}
+	for (const auto& bus : buses.shuttles())
+	{
+		auto it=m_busLines.find(bus.id);
+		if (it==m_busLines.end()) { continue; }
+		auto& line=it->second;
+		for (int i=0;i<2;++i)
+		{
+			auto& stop=line.stops[i];
+			auto& queue=stop.queue;
+			const bool here=i==0 ? !bus.onRoad && bus.wait>0 && bus.arc>=bus.bay : vehicles.atBusStop(bus.id);
+			if (!here)
+			{
+				if (queue.isEmpty() || m_now-m_people[queue.front()].waitingSince<540.) { continue; }
+				auto& walker=m_people[queue.front()];
+				walker.bus=-1;
+				walker.home=-1;
+				startFinalWalk(walker,stop.node);
+				queue.pop_front();
+				arrangeBusQueue(stop,i==0);
+				continue;
+			}
+			if (m_now<line.nextDoor) { continue; }
+			// 前後の扉は独立。到着前から乗っていた人だけを降ろす。
+			auto& riders=line.passengers;
+			if (!riders.isEmpty() && m_people[riders.front()].fromStop!=i)
+			{
+				auto& rider=m_people[riders.front()];
+				riders.pop_front();
+				startFinalWalk(rider,stop.node);
+				line.nextDoor=m_now+.47;
+				if (++m_stats.alightedBuses<=36)
+				{
+					DBG_LOG(U"[BusRide] alight person={} bus={} station={} end={} position={} time={:.1f}"_fmt(
+						rider.id,bus.id,bus.station,i,rider.position,m_now));
+				}
+			}
+			if (queue.isEmpty() || riders.size()>=55) { continue; }
+			auto& rider=m_people[queue.front()];
+			queue.pop_front();
+			arrangeBusQueue(stop,i==0);
+			rider.state=PedestrianState::RidingBus;
+			rider.carrier=bus.id;
+			riders << rider.id;
+			line.nextDoor=m_now+.47;
+			if (++m_stats.boardedBuses<=36)
+			{
+				DBG_LOG(U"[BusRide] board person={} bus={} station={} end={} position={} time={:.1f}"_fmt(
+					rider.id,bus.id,bus.station,i,rider.position,m_now));
+			}
+		}
+	}
+}
 
 void PedestrianManager::boardTrain(const Train& train, int station)
 {

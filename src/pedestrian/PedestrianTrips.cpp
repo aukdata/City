@@ -10,7 +10,8 @@ bool PedestrianManager::beginTrip(int id, int64 destination, PedestrianTripMode 
 	auto& person = m_people[id];
 	const auto from = m_walk.siteIndex(person.origin), to = m_walk.siteIndex(destination);
 	if (!from || !to || person.origin == destination || person.state == PedestrianState::RidingCar ||
-		person.state == PedestrianState::RidingTrain || person.space>=0)
+		person.state == PedestrianState::RidingTrain || person.state == PedestrianState::RidingBus ||
+		person.state == PedestrianState::WaitingBus || person.space>=0)
 	{
 		return false;
 	}
@@ -19,6 +20,7 @@ bool PedestrianManager::beginTrip(int id, int64 destination, PedestrianTripMode 
 	{
 		mode = PedestrianTripMode::Walk;
 	}
+	if (person.bus>=0) { person.bus=-1; person.home=-1; }
 	person.destination = destination;
 	person.mode = mode;
 	person.finalWalk = false;
@@ -137,6 +139,12 @@ bool PedestrianManager::plan(Pedestrian& person)
 		return false;
 	}
 	int target = m_walk.sites()[*destination].node;
+	if (!person.finalWalk && person.mode==PedestrianTripMode::Bus)
+	{
+		const auto line=m_busLines.find(person.bus);
+		if (line==m_busLines.end()) { person.finalWalk=true; }
+		else { target=line->second.stops[person.fromStop].node; }
+	}
 	if (!person.finalWalk && person.mode == PedestrianTripMode::Train)
 	{
 		const auto station = m_walk.stationIndex(person.fromStation);
@@ -172,6 +180,7 @@ bool PedestrianManager::plan(Pedestrian& person)
 	if (!route)
 	{
 		++m_stats.failedRoutes;
+		if (person.bus>=0) { person.bus=-1; person.home=-1; }
 		// 駅の改築などで車室まで歩けなくなったときは往復の予約も解く。
 		if (person.space>=0) { releaseSpace(person); }
 		person.state = PedestrianState::Inside;
@@ -199,13 +208,18 @@ void PedestrianManager::finish(Pedestrian& person)
 		person.position = m_walk.sites()[*destination].entrance;
 		++m_stats.completed;
 	}
+	if (person.bus>=0 && (person.origin==person.home || !destination))
+	{
+		person.bus=-1;
+		person.home=-1;
+	}
 	person.destination = -1;
 	person.carrier = -1;
 	person.route = {};
 	person.state = PedestrianState::Inside;
 	// 買い物中は車を置いたまま滞在し、帰りに同じ車を取りに戻る。
 	const bool shopping = person.mode == PedestrianTripMode::DriveAndWalk && person.space >= 0;
-	person.readyAt = m_now + (shopping ? 240. + random() % 660
+	person.readyAt = m_now + (person.bus>=0 ? 90. + random()%180 : shopping ? 240. + random() % 660
 		: GenerationSettings::get().pedestrians_destinationRestSeconds * (.5 + (random() % 100) * .01));
 }
 void PedestrianManager::arriveOnFoot(Pedestrian& person)
@@ -226,6 +240,10 @@ void PedestrianManager::arriveOnFoot(Pedestrian& person)
 	if (person.finalWalk || person.mode == PedestrianTripMode::Walk)
 	{
 		finish(person);
+	}
+	else if (person.mode==PedestrianTripMode::Bus)
+	{
+		joinBusQueue(person);
 	}
 	else if (person.mode == PedestrianTripMode::Train)
 	{

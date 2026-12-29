@@ -421,6 +421,7 @@ void VehicleManager::updateActiveVehicle(Vehicle& v, double dt,
 		if (v.busWaitRemaining <= 0.0f)
 		{
 			v.busWaitRemaining = 0.0f;
+			if (auto it=m_busReturns.find(v.id); it!=m_busReturns.end()) { it->second.atStop=false; }
 			v.state = VehicleState::Moving;
 			// 到着処理で設定済みの次の停留所へ進む。ここでは停留所番号を再度進めない。
 		}
@@ -712,7 +713,8 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 			v.speed = 0;
 			if (v.type==VehicleType::Bus && v.busNextStopIdx==0 && m_busReturns.contains(v.id))
 			{
-				const auto& route=m_busReturns.at(v.id);
+				auto& route=m_busReturns.at(v.id);
+				route.atStop=true;
 				const auto& station=route.entry;
 				DBG_LOG(U"[StationBus] curb line={} bus={} edge={} arc={:.1f} time={:.1f}"_fmt(
 					v.busRouteId,v.id,v.currentEdge,v.arcPos,m_lastGameNow));

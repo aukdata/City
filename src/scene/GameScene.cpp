@@ -296,7 +296,7 @@ void GameScene::update()
 		{
 			// 乗物の到着を確定してから、降車・徒歩・次の乗車へ進める。
 			m_pedestrianManager.update(simulationDt, m_camera.eyePosition(), m_world, m_network,
-				*m_simGraph, m_vehicleManager, m_trainNetwork, m_trainManager);
+				*m_simGraph, m_vehicleManager, m_trainNetwork, m_trainManager, &m_busSystem);
 		}
 		m_eventSystem.update(m_clock.now);
 		for (auto& event : m_eventSystem.popNewNotifications())

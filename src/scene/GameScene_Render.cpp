@@ -344,7 +344,7 @@ void GameScene::renderWorld()
 			[&](Vec3 position) { return !m_underground || SubsurfaceView::below(position, m_world); });
 		lap(m_renderTimings.train);
 		m_pedestrianRenderer.render(m_pedestrianManager.people(), m_pedestrianManager.now(), m_camera.camera3D(),
-			[&](Vec3 position) { return !m_underground || SubsurfaceView::below(position, m_world); });
+			[&](Vec3 position) { return !m_underground || SubsurfaceView::below(position, m_world); },m_pedestrianManager.busSigns());
 		lap(m_renderTimings.pedestrian);
 
 		if (!getData().captureCityRenders)

@@ -118,7 +118,14 @@ public:
 	{
 		BuildingAccessPoint exit{},stop{},entry{};
 		Array<RouteWaypoint> outward,inward;
+		bool atStop=false;
 	};
+	/// @brief 同じ車両が公道上の指定停留所で扉を開いている間だけ乗降できる。
+	[[nodiscard]] bool atBusStop(int id) const
+	{
+		const auto it=m_busReturns.find(id);
+		return it!=m_busReturns.end() && it->second.atStop;
+	}
 	/// @brief 住宅地までの停車位置と接続車線の確定した路線で運行を開始する。
 	bool dispatchStationBus(int id,int line,const StationTrip& trip,const SimGraph& graph,const RoadNetwork& roads);
 	struct BusArrival { int id; bool arrived; };
