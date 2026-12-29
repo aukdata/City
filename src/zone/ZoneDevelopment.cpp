@@ -2,6 +2,7 @@
 #include "../world/ZoneGrid.hpp"
 #include "../gen/ParcelGeometry.hpp"
 #include "../gen/UrbanParcel.hpp"
+#include "../gen/SiteEntrance.hpp"
 #include "../road/RoadGeometry.hpp"
 
 namespace
@@ -104,8 +105,28 @@ namespace
 		}
 		return false;
 	}
-	void trimNeighborParcels(World& world, Point coord, Point cell, Vec2 center, const Building& building)
+	/// @brief 区画の分割後も、接道先から建物まで通路が残るかを確かめる。
+	bool keepsEntrance(const RoadNetwork& network, Vec2 center, const Building& building, const Array<Vec2>& outline)
 	{
+		if (building.type == BuildingType::Farmland) { return true; }
+		const auto* edge = network.getEdge(building.edgeId);
+		const auto curve = network.getBezier(building.edgeId);
+		if (!edge || !curve || !edge->hasRoadLanes() || edge->tunnel || edge->useElevation) { return false; }
+		const auto range = RoadGeometry::structuralRangeAt(*edge, building.edgeT);
+		if (!range.valid) { return false; }
+		const Vec2 inward{ -Sin(building.angle), Cos(building.angle) };
+		const float arc = building.edgeT * curve->totalLength;
+		const double outer = inward.dot(tangentToRight(curve->tangentAt(arc)).xz()) > 0 ? range.right : -range.left;
+		const double distance = (center - curve->positionAt(arc).xz()).dot(inward) - outer;
+		return distance > buildingFootprintXZ(building.type) * .5
+			&& SiteEntrance{ center, inward, distance, building.type }.containedIn(outline);
+	}
+
+	/// @brief 隣地全ての接道が維持できるときだけ分筆を確定する。
+	bool trimNeighborParcels(World& world, const RoadNetwork& network, Point coord, Point cell, Vec2 center, const Building& building)
+	{
+		struct Change { Chunk* chunk; LandPatch* parcel; Array<Vec2> outline; };
+		Array<Change> changes;
 		const int gx=coord.x*ZONE_CELLS+cell.x, gz=coord.y*ZONE_CELLS+cell.y;
 		for (int z=Max(0,gz-5); z<=gz+5; ++z) for (int x=Max(0,gx-5); x<=gx+5; ++x)
 		{
@@ -123,10 +144,19 @@ namespace
 				UrbanParcel::normalize(clipped);
 				if (clipped!=parcel.polygon)
 				{
-					parcel.polygon=std::move(clipped); chunk->markMeshDirty();
+					// 道路が既に撤去された隣地は、既存の通路を新たに塞ぐ場合だけ保留する。
+					if (clipped.size()<3 || (!keepsEntrance(network,neighborCenter,neighbor,clipped)
+						&& keepsEntrance(network,neighborCenter,neighbor,parcel.polygon))) { return false; }
+					changes << Change{chunk,&parcel,std::move(clipped)};
 				}
 			}
 		}
+		for (auto& change : changes)
+		{
+			change.parcel->polygon=std::move(change.outline);
+			change.chunk->markMeshDirty();
+		}
+		return true;
 	}
 	/// @brief 田畑の外形を、宅地の辺のうち田畑側を向く1辺の外側だけに切り詰める。残りが小さすぎる場合は空を返す。
 	Array<Vec2> trimFieldBehindLot(const Array<Vec2>& field,const Array<Vec2>& lot)
@@ -195,7 +225,7 @@ namespace
 		for (const auto& road : roads)
 		{
 			if ((road.edge->edgeState!=EdgeState::Open && road.edge->edgeState!=EdgeState::Existing)
-				|| road.edge->tunnel || road.edge->useElevation
+				|| !road.edge->hasRoadLanes() || road.edge->tunnel || road.edge->useElevation
 				|| road.edge->roadType==RoadType::Expressway || road.edge->roadType==RoadType::Highway) { continue; }
 			const double lateral=(cellCenter-road.position.xz()).dot(road.right.xz());
 			const Vec2 outward=road.right.xz()*(lateral>=0 ? 1 : -1);
@@ -217,8 +247,12 @@ namespace
 				const double arc=road.arc+(center-cellCenter).dot(Vec2{tangent.x,tangent.z}.normalized());
 				if (arc<half+3 || arc>road.curve.totalLength-half-3) { continue; }
 				const auto footprint=ParcelGeometry::footprint(center,half+.25,angle);
+				const double distance=(center-road.position.xz()).dot(outward)-outer;
+				if (distance<half+.65) { continue; }
+				const auto path=SiteEntrance{center,outward,distance,site.building.type}.strip(.6,0);
 				if (overlapsBuildings(world,coord,cell,footprint) || overlapsRoads(footprint,roads)
-					|| (railway && railway->overlaps(footprint))) { continue; }
+					|| overlapsBuildings(world,coord,cell,path) || overlapsRoads(path,roads)
+					|| (railway && (railway->overlaps(footprint) || railway->overlaps(path)))) { continue; }
 				site.state=ZoneDevelopmentState::UnsuitableTerrain;
 				double lowest=Math::Inf, highest=-Math::Inf;
 				bool dry=true;
@@ -236,7 +270,7 @@ namespace
 				if (!dry || highest-lowest>1.2 || Abs((highest+lowest)*.5-roadHeight)>1.5) { continue; }
 				site.state=ZoneDevelopmentState::Developing;
 				site.building.angle=static_cast<float>(angle); site.building.edgeId=road.edge->id;
-				site.building.edgeT=road.parameter;
+				site.building.edgeT=static_cast<float>(arc/road.curve.totalLength);
 				site.building.offsetX=static_cast<float>(center.x-cellCenter.x); site.building.offsetZ=static_cast<float>(center.y-cellCenter.y);
 				const double back=(center-road.position.xz()).dot(outward)+half+1;
 				const Vec2 frontCenter=road.position.xz()+outward*(outer+.06)+along*slide;
@@ -321,8 +355,14 @@ ZoneDevelopmentResult ZoneManager::updateDevelopment(World& world, const RoadNet
 		patch.type=plot.zone==ZoneType::Agriculture ? LandPatchType::FarmField : isResidentialBuildingType(building.type) ? LandPatchType::GardenSoil : LandPatchType::ParcelGravel;
 		patch.elevationOffset=.012f; patch.materialVariant=plotHash(plot.chunk,plot.cell);
 		const Vec2 center=ZoneGrid::cellCenterXZ(plot.chunk,plot.cell.x,plot.cell.y)+Vec2{building.offsetX,building.offsetZ};
-		patch.polygon=UrbanParcel::partition(world,plot.chunk,plot.cell.x,plot.cell.y,center,site.parcel);
-		trimNeighborParcels(world,plot.chunk,plot.cell,center,building);
+		patch.polygon=UrbanParcel::partition(world,plot.chunk,plot.cell.x,plot.cell.y,center,site.parcel,true,true);
+		if (!keepsEntrance(network,center,building,patch.polygon)
+			|| !trimNeighborParcels(world,network,plot.chunk,plot.cell,center,building))
+		{
+			chunk->buildingGrid[plot.cell]=Building{};
+			plot.state=ZoneDevelopmentState::NeedsSpace;
+			continue;
+		}
 		if (plot.zone!=ZoneType::Agriculture && patch.polygon.size()>=3)
 		{
 			// 宅地化した敷地に重なる田畑は、その敷地の分だけ転用して残りの田を耕作し続ける。
@@ -333,7 +373,7 @@ ZoneDevelopmentResult ZoneManager::updateDevelopment(World& world, const RoadNet
 				bool changed=false;
 				for (auto& field:neighbor->landPatches)
 				{
-					// 平面駐車場は、建物が建つ所の1組を丸ごと取り除く。
+					// 車路の途中が塞がる平面駐車場は敷地ごと取り除く。
 					if (field.type==LandPatchType::OpenParking && field.polygon.size()>=3 && Polygon{field.polygon}.intersects(lot)) { field.polygon.clear();changed=true;continue; }
 					if ((field.type!=LandPatchType::PaddyField && field.type!=LandPatchType::FarmField) || field.polygon.size()<3 || !Polygon{field.polygon}.intersects(lot)) { continue; }
 					field.polygon=trimFieldBehindLot(field.polygon,patch.polygon);changed=true;
