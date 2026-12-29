@@ -91,6 +91,8 @@ private:
 	void indexStationParking();
 	/// @brief 駅へ向かう車の出発地。住宅に割り当てた車はその敷地からだけ発車する。
 	int parkRideOrigin(size_t source) const;
+	int boardingNode(const Pedestrian& person,const PedestrianStation& station) const;
+	void joinTrainQueue(Pedestrian& person);
 	bool chooseRailTrip(Pedestrian& person,size_t source);
 	void releaseSpace(Pedestrian& person);
 	void updateParking(VehicleManager& vehicles,const SimGraph& graph,const RoadNetwork& roads);

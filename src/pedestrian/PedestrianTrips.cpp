@@ -75,6 +75,59 @@ bool PedestrianManager::beginTrip(int id, int64 destination, PedestrianTripMode 
 	person.distance = 0;
 	return true;
 }
+/// @brief 行先の方角に列車が走る側で、同じ駅の利用者が複数の乗車口へ分かれて歩く。
+int PedestrianManager::boardingNode(const Pedestrian& person,const PedestrianStation& station) const
+{
+	const auto dest=m_walk.stationIndex(person.toStation);
+	if (!dest || station.boarding.isEmpty()) { return station.node; }
+	const Vec3 target=m_walk.stations()[*dest].platform-station.platform;
+	if (target.lengthSq()<.01) { return station.node; }
+	const Vec3 direction=target.normalized();
+	double best=-Math::Inf;
+	int node=station.node;
+	for (const auto& bay : station.boarding)
+	{
+		// 抽選結果は住民と乗車口に固定し、再探索や画面移動で場所を変えない。
+		uint32 value=static_cast<uint32>(bay.node)*0x9E3779B9u ^ static_cast<uint32>(person.id)*0x7FEB352Du;
+		value^=value>>16; value*=0x846CA68Bu; value^=value>>16;
+		const double score=2.*direction.dot(bay.along)+static_cast<double>(value%1024)/1024.;
+		if (score>best) { best=score; node=bay.node; }
+	}
+	return node;
+}
+
+/// @brief 到着した人を乗車口ごとの列に並べ、改札に戻るまで同じ位置を保つ。
+void PedestrianManager::joinTrainQueue(Pedestrian& person)
+{
+	auto& queue=m_stationQueues[person.fromStation];
+	const auto index=m_walk.stationIndex(person.fromStation);
+	if (index)
+	{
+		for (const auto& bay : m_walk.stations()[*index].boarding)
+		{
+			if (bay.node!=person.node) { continue; }
+			const Vec3 at=m_walk.nodes()[bay.node].position;
+			const Vec3 right{bay.along.z,0,-bay.along.x};
+			constexpr std::array<double,5> offsets{0.,-.68,.68,-1.36,1.36};
+			bool placed=false;
+			for (const double row : {.67,.0,-.67})
+			{
+				for (const double offset : offsets)
+				{
+					const Vec3 position=at+right*row+bay.along*offset;
+					if (queue.any([&](int id){return m_people[id].position.distanceFromSq(position)<.34;})) { continue; }
+					person.position=position;
+					placed=true;
+					break;
+				}
+				if (placed) { break; }
+			}
+			person.heading=static_cast<float>(Math::Atan2(right.x,right.z)+(person.id%9-4)*.044);
+			break;
+		}
+	}
+	queue << person.id;
+}
 bool PedestrianManager::plan(Pedestrian& person)
 {
 	const auto destination = m_walk.siteIndex(person.destination);
@@ -89,7 +142,7 @@ bool PedestrianManager::plan(Pedestrian& person)
 		const auto station = m_walk.stationIndex(person.fromStation);
 		if (station)
 		{
-			target = m_walk.stations()[*station].node;
+			target = boardingNode(person,m_walk.stations()[*station]);
 		}
 		else
 		{
@@ -177,7 +230,7 @@ void PedestrianManager::arriveOnFoot(Pedestrian& person)
 	else if (person.mode == PedestrianTripMode::Train)
 	{
 		person.state = PedestrianState::WaitingTrain;
-		m_stationQueues[person.fromStation] << person.id;
+		joinTrainQueue(person);
 	}
 	else
 	{

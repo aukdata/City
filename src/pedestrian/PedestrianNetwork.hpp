@@ -15,6 +15,9 @@ struct PedestrianStation
 {
 	int stationId = -1, node = -1;
 	Vec3 platform;
+	/// @brief ホーム上の乗車位置と列車の進行方向。
+	struct Boarding { int node=-1; Vec3 along; };
+	Array<Boarding> boarding;
 };
 /// @brief 駅と街なかの駐車1台分。車線からの進入経路と、降車後の歩道への接続を共有する。
 struct ParkingSpace

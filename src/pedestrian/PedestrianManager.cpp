@@ -127,9 +127,9 @@ void PedestrianManager::rebuild(
 			const auto station = m_walk.stationIndex(person.fromStation);
 			if (station)
 			{
-				person.node = m_walk.stations()[*station].node;
+				person.node = boardingNode(person,m_walk.stations()[*station]);
 				person.position = m_walk.nodes()[person.node].position;
-				m_stationQueues[person.fromStation] << person.id;
+				joinTrainQueue(person);
 				continue;
 			}
 		}
@@ -364,7 +364,17 @@ bool PedestrianManager::chooseRailTrip(Pedestrian& person,size_t source)
 	if (m_parking[m_walk.sites()[parking].key].available<=0 || m_stationSpaces.at(station).none(
 		[&](int64 key) { return !m_spaceOwners.contains(key); })) { return false; }
 	const auto& lines=m_railDestinations.at(station);
-	const int stop=lines[random()%lines.size()];
+	// 近距離の駅を優先しつつ、直通列車で通う住民も残す。
+	int stop=lines[random()%lines.size()];
+	const auto distance=[&](int dest)
+	{
+		return m_walk.stations()[dest].platform.distanceFromSq(m_walk.stations()[station].platform);
+	};
+	for (int i=0;i<2;++i)
+	{
+		const int other=lines[random()%lines.size()];
+		if (distance(other)<distance(stop)) { stop=other; }
+	}
 	const auto& candidates=m_stationSites.at(stop);
 	const auto& destination=m_walk.sites()[candidates[random()%candidates.size()]];
 	return beginTrip(person.id,destination.key,PedestrianTripMode::ParkAndRide);

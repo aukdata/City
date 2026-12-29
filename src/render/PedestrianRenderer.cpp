@@ -99,8 +99,8 @@ void PedestrianRenderer::render(
 		}
 		// 個体ごとの小さな横ずれだけを描画に加え、共通の移動経路は変えない。
 		const Vec3 right{Cos(person.heading), 0, -Sin(person.heading)};
-		position += right * ((person.id % 7 - 3) * .07);
-		if (!walking)
+		if (walking) { position += right * ((person.id % 7 - 3) * .07); }
+		else if (person.state!=PedestrianState::WaitingTrain)
 		{
 			position += Vec3{(person.id % 7 - 3) * .32, 0, ((person.id / 7) % 7 - 3) * .32};
 		}

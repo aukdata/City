@@ -2807,6 +2807,27 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 			}
 		}
 	}
+	const auto storeCycles=[&](const ParcelGeometry::Quad& quad,int origin)
+	{
+		if (!available(quad) || !dryLot(quad,origin<0 ? 1.35 : .65)) { return false; }
+		const Vec2 center=(quad[0]+quad[2])*.5;
+		Point coord; int col,row;
+		worldToZoneCell(static_cast<float>(center.x),static_cast<float>(center.y),coord,col,row);
+		auto* target=m_world.getChunk(coord);
+		if (!target) { return false; }
+		LandPatch patch;
+		patch.type=LandPatchType::CycleParking;
+		patch.polygon.assign(quad.begin(),quad.end());
+		patch.elevationOffset=.04f;
+		patch.materialVariant=settlementCellHash(m_seed,origin,col,row);
+		for (const auto& existing : target->landPatches) { patch.id=Max(patch.id,existing.id); }
+		++patch.id;
+		target->landPatches << std::move(patch);
+		target->markMeshDirty();
+		occupied.add(quad);
+		DBG_LOG(U"[CycleParking] origin={} position={} width={:.1f} depth={:.1f}"_fmt(origin,center,quad[0].distanceFrom(quad[1]),quad[0].distanceFrom(quad[3])));
+		return true;
+	};
 	// 自動車の出入口を確保できなかった駅脇の残地は、広場から直接押し歩いて入る駐輪場にする。
 	// 広場に接する辺を必ず先頭にする。駅舎・ホーム・線路・堤防や既存の車路は侵さない。
 	for (const auto& station : m_trainNetwork.nodes())
@@ -2814,27 +2835,6 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 		if (!station.isPassengerStation() || !station.forecourt) { continue; }
 		const auto frame=RailwaySite::stationFrame(m_trainNetwork,station.id);
 		if (!frame) { continue; }
-		const auto storeCycles=[&](const ParcelGeometry::Quad& quad)
-		{
-			if (!available(quad) || !dryLot(quad,.65)) { return false; }
-			const Vec2 center=(quad[0]+quad[2])*.5;
-			Point coord; int col,row;
-			worldToZoneCell(static_cast<float>(center.x),static_cast<float>(center.y),coord,col,row);
-			auto* target=m_world.getChunk(coord);
-			if (!target) { return false; }
-			LandPatch patch;
-			patch.type=LandPatchType::CycleParking;
-			patch.polygon.assign(quad.begin(),quad.end());
-			patch.elevationOffset=.04f;
-			patch.materialVariant=settlementCellHash(m_seed,station.id,col,row);
-			for (const auto& existing : target->landPatches) { patch.id=Max(patch.id,existing.id); }
-			++patch.id;
-			target->landPatches << std::move(patch);
-			target->markMeshDirty();
-			occupied.add(quad);
-			DBG_LOG(U"[CycleParking] station={} position={} width={:.1f} depth={:.1f}"_fmt(station.id,center,quad[0].distanceFrom(quad[1]),quad[0].distanceFrom(quad[3])));
-			return true;
-		};
 		const auto& plaza=*station.forecourt;
 		const RailwaySite::Frame base{plaza.origin,frame->along,frame->right};
 		for (const double sign : {-1.,1.})
@@ -2850,7 +2850,7 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 					const double left=right-7.6;
 					const ParcelGeometry::Quad quad{flat(sign>0 ? left : right,0),flat(sign>0 ? right : left,0),
 						flat(sign>0 ? right : left,depth),flat(sign>0 ? left : right,depth)};
-					if (!storeCycles(quad)) { continue; }
+					if (!storeCycles(quad,station.id)) { continue; }
 					++count;
 					right-=7.;
 					break;
@@ -2871,12 +2871,68 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 				if (end>hall.spans.back().y || !hall.spans.any([&](Vec2 span)
 					{ return Min(end,span.y)-Max(from,span.x)>=1.5; })) { continue; }
 				const auto quad=RailwaySite::rectangle(*frame,inner,inner+4.6,from,end);
-				if (!storeCycles(quad)) { continue; }
+				if (!storeCycles(quad,station.id)) { continue; }
 				from=end;
 				break;
 			}
 		}
 	}
+	// 向かい合う丁字路の正面には自動車の出入口を置けない。両側の歩道へ抜けられる帯は駐輪通路にする。
+	struct End
+	{
+		Vec2 center,away;
+		double inset;
+		int node;
+	};
+	Array<End> ends;
+	for (const auto& node : m_network.nodes())
+	{
+		if (node.id<0 || node.attachments.size()!=3) { continue; }
+		Vec2 sum{};
+		double width=0;
+		bool near=false;
+		int branches=0;
+		for (const auto& attachment : node.attachments)
+		{
+			const auto* edge=m_network.getEdge(attachment.edgeId);
+			if (!edge || !StationAccess::isStreet(*edge) || edge->useElevation || edge->tunnel) { break; }
+			const float arc=edge->nodeA==node.id ? 0.f : edge->length;
+			near|=access.metres(*edge,arc)<460.;
+			const auto curve=m_network.getBezier(edge->id);
+			if (!curve) { break; }
+			const Vec2 axis=curve->tangentAt(arc).xz();
+			if (axis.lengthSq()<.01) { break; }
+			sum+=axis.normalized()*(edge->nodeA==node.id ? 1. : -1.);
+			width=Max(width,edge->totalWidth()*.5);
+			++branches;
+		}
+		if (branches==3 && near && sum.lengthSq()>.52) { ends << End{node.position.xz(),-sum.normalized(),width+1.65,node.id}; }
+	}
+	int passages=0;
+	for (size_t i=0;i<ends.size();++i)
+	for (size_t j=i+1;j<ends.size();++j)
+	{
+		const auto& a=ends[i]; const auto& b=ends[j];
+		const Vec2 delta=b.center-a.center;
+		if (delta.lengthSq()>Square(78.) || delta.lengthSq()<Square(32.+a.inset+b.inset)) { continue; }
+		const Vec2 axis=delta.normalized(),side{axis.y,-axis.x};
+		if (axis.dot(a.away)<.93 || axis.dot(b.away)>-.93) { continue; }
+		const Vec2 front=a.center+axis*a.inset,back=b.center-axis*b.inset;
+		bool placed=false;
+		for (const double width : {7.6,5.2})
+		{
+			for (const double offset : {0.,-.8,.8,-1.6,1.6,-2.4,2.4})
+			{
+				const Vec2 l=side*(offset-width*.5),r=side*(offset+width*.5);
+				if (!storeCycles({front+l,front+r,back+r,back+l},-a.node-1)) { continue; }
+				++passages;
+				placed=true;
+				break;
+			}
+			if (placed) { break; }
+		}
+	}
+	DBG_LOG(U"[CyclePassage] junctions={} paths={}"_fmt(ends.size(),passages));
 	// 車が到達できない商業街区の内側には中庭を設ける。既存の車路・入口・敷地を横切らない。
 	int courts=0;
 	for (const Point coord : step(Size{WORLD_CHUNKS,WORLD_CHUNKS}))

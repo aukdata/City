@@ -145,6 +145,7 @@ void PedestrianNetwork::rebuild(
 		}
 	}
 	// 白線のある敷地を実際の入口で街路に投影し、同じ側の歩道にのみ降車点を接続する。
+	Array<std::array<Vec2,2>> passages;
 	struct Driveway { ParkingLayout layout; int64 key; float arc; int side; };
 	HashTable<int, Array<Driveway>> driveways;
 	// 全駐車場ごとの全路線探索を避ける。地上街路だけの近傍索引を再構築につき一度用意する。
@@ -163,6 +164,17 @@ void PedestrianNetwork::rebuild(
 		if (!chunk) { continue; }
 		for (const auto& patch : chunk->landPatches)
 		{
+			if (patch.type==LandPatchType::CycleParking && patch.polygon.size()==4)
+			{
+				const auto& p=patch.polygon;
+				const double width=p[0].distanceFrom(p[1]);
+				if (width>4.5 && p[0].distanceFrom(p[3])>=31.9)
+				{
+					const double middle=width<7.5 ? .5-1.2/width : .5;
+					passages << std::array<Vec2,2>{p[0].lerp(p[1],middle),p[3].lerp(p[2],middle)};
+				}
+				continue;
+			}
 			const auto layout = ParkingLayout::from(*chunk, patch);
 			if (!layout) { continue; }
 			int edgeId;
@@ -425,6 +437,43 @@ void PedestrianNetwork::rebuild(
 			addLink({a.walkNode, b.walkNode, -1, crossing ? node : -1, crossing ? a.edge : -1});
 		}
 	}
+	// 長い駐輪場は両端が丁字路の歩道に達する場合だけ抜け道として使う。
+	for (const auto& passage : passages)
+	{
+		const Vec2 along=(passage[1]-passage[0]).normalized();
+		const auto port=[&](Vec2 end,Vec2 inward)
+		{
+			int found=-1;
+			double best=Square(15.);
+			for (const auto& [id,ports] : junctions)
+			{
+				const auto* street=roads.getNode(id);
+				if (!street || street->attachments.size()!=3) { continue; }
+				const Vec2 delta=end-street->position.xz();
+				if (delta.lengthSq()>Square(14.) || delta.dot(inward)<2. || Abs(delta.cross(inward))>4.) { continue; }
+				for (const auto& side : ports)
+				{
+					const Vec2 foot=m_nodes[side.walkNode].position.xz();
+					if ((foot-street->position.xz()).dot(inward)<.5) { continue; }
+					const double distance=foot.distanceFromSq(end);
+					if (distance<best) { found=side.walkNode; best=distance; }
+				}
+			}
+			return found;
+		};
+		const int a=port(passage[0],along),b=port(passage[1],-along);
+		if (a<0 || b<0 || a==b) { continue; }
+		int previous=a;
+		const int steps=static_cast<int>(Ceil(passage[0].distanceFrom(passage[1])/5.));
+		for (int i=0;i<=steps;++i)
+		{
+			const Vec2 p=passage[0].lerp(passage[1],static_cast<double>(i)/steps);
+			const int next=addNode({p.x,world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y))+.055,p.y});
+			addLink({previous,next});
+			previous=next;
+		}
+		addLink({previous,b});
+	}
 	for (const auto& station : trains.nodes())
 	{
 		if (!station.isPassengerStation() || station.edgeIds.isEmpty())
@@ -449,15 +498,59 @@ void PedestrianNetwork::rebuild(
 		{
 			const auto& forecourt = *station.forecourt;
 			const RailwaySite::Frame surface{forecourt.origin,frame->along,frame->right};
-			Vec3 center = surface.point(4 - forecourt.size.x * .5,0,forecourt.size.y * .5);
-			center.y = world.sampleHeight(static_cast<float>(center.x),static_cast<float>(center.z)) + .03;
-			const int plaza = addNode(center), accessNode = addNode(forecourt.streetAccess + Vec3{0,.03,0});
-			addLink({*street,accessNode}); addLink({accessNode,plaza}); addLink({plaza,doorway});
+			const auto waypoint=[&](double x,double z)
+			{
+				Vec3 p=surface.point(x,0,z);
+				p.y=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z))+.14;
+				return addNode(p);
+			};
+			const Vec3 offset=forecourt.streetAccess-forecourt.origin;
+			const double left=4.-forecourt.size.x;
+			if (RailwaySite::hasTransitCircle(forecourt) && offset.dot(surface.right)<left+2.4)
+			{
+				// 回転広場を横断せず、進入路の駅舎側の歩道を通り、屋根付きの通路から改札へ。
+				const auto z=Clamp(offset.dot(surface.along)-4.55,1.,forecourt.size.y-1.);
+				const int curb=waypoint(offset.dot(surface.right),z);
+				const int sideWalk=waypoint(left+1.,z),corner=waypoint(left+1.,1.);
+				const int shelter=waypoint(left+RailwaySite::kTransitCircleWidth+4.,1.);
+				const int gate=waypoint(0,2.75);
+				addLink({*street,curb}); addLink({curb,sideWalk}); addLink({sideWalk,corner});
+				addLink({corner,shelter}); addLink({shelter,gate}); addLink({gate,doorway});
+			}
+			else
+			{
+				const int plaza=waypoint(4.-forecourt.size.x*.5,forecourt.size.y*.5);
+				const int curb=addNode(forecourt.streetAccess+Vec3{0,.13,0});
+				addLink({*street,curb}); addLink({curb,plaza}); addLink({plaza,doorway});
+			}
 		}
 		else { addLink({*street, doorway}); }
 		addLink({doorway, wait});
 		m_stationIndices[station.id] = m_stations.size();
 		m_stations << PedestrianStation{station.id, wait, platform};
+		// ホームの線形に沿う歩行経路。外側のベンチ・柱と、内側の点字ブロックの間を使う。
+		auto& bays=m_stations.back().boarding;
+		for (const auto& path : RailwaySite::stationPaths(trains,station.id))
+		{
+			if (path.size()<2) { continue; }
+			const bool reverse=path.back().distanceFromSq(station.position)<path.front().distanceFromSq(station.position);
+			int previous=doorway;
+			double distance=0;
+			for (size_t k=1;k<path.size();++k)
+			{
+				const size_t i=reverse ? path.size()-k : k;
+				const Vec3 delta=path[i]-path[i-1];
+				if (delta.xz().lengthSq()<.01) { continue; }
+				const Vec3 right=tangentToRight(delta);
+				const Vec3 at=(path[i-1]+path[i])*.5-right*3.63+Vec3{0,1.08,0};
+				distance+=delta.length();
+				if (distance<4. || delta.length()<2.4) { continue; }
+				const int node=addNode(at);
+				addLink({previous,node});
+				previous=node;
+				bays << PedestrianStation::Boarding{node,{-right.z,0,right.x}};
+			}
+		}
 		// 車路は道路端から横断通路を経由し、車室の手前で曲がる。歩行者は車室脇から歩道へ戻る。
 		if (!station.concourse) { continue; }
 		const auto ground=[&](Vec2 local)
