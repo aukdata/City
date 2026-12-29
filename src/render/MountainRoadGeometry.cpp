@@ -265,12 +265,53 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 			{
 				const auto toe = [&](Vec3 rim, Vec3 right, double drop)
 				{
-					const Vec3 foot = rim + right * (side * Clamp(drop * .55, .15, 2.4));
+					const Vec3 foot = rim + right * (side * Clamp(drop * .31, .15, 2.4));
 					return Vec3{foot.x, Min(rim.y,groundPosition(world,foot).y)-.25, foot.z};
 				};
 				const Vec3 rimA = a + rightA * (offsetA - side * .04) - Vec3{0,.025,0};
 				const Vec3 rimB = b + rightB * (offsetB - side * .04) - Vec3{0,.025,0};
-				doubleQuad(result.moss, rimA, rimB, toe(last,rightB,dropB), toe(first,rightA,dropA));
+				const Vec3 footA=toe(first,rightA,dropA),footB=toe(last,rightB,dropB);
+				if (Max(dropA,dropB)<.65)
+				{
+					doubleQuad(result.moss,rimA,rimB,footB,footA);
+				}
+				else
+				{
+					// 急な谷側では天端を路肩の直下に置き、根元ほど川側へ張り出す擁壁で盛土を受ける。
+					const Vec3 up{0,1,0};
+					concreteBeam(result.frame,rimA-up*.12,rimB-up*.12,up,.34,.105);
+					doubleQuad(result.shotcrete,rimA,rimB,footB,footA);
+					const double heightA=rimA.y-footA.y,heightB=rimB.y-footB.y;
+					const auto course=[](Vec3 rim,Vec3 foot,double height,double depth)
+					{
+						return rim.lerp(foot,Min(1.,depth/height));
+					};
+					// 天端から一定の高さで目地を通し、谷底の凹凸に沿って最下段を切り詰める。
+					const Vec3 outA=rightA*(side*.035),outB=rightB*(side*.035);
+					const double maxDepth=Min(24.,Max(heightA,heightB));
+					for (double depth=.16;depth<maxDepth;depth+=.65)
+					{
+						const Vec3 left=course(rimA,footA,heightA,depth)+outA;
+						const Vec3 right=course(rimB,footB,heightB,depth)+outB;
+						const Vec3 bottomA=course(rimA,footA,heightA,depth+.61)+outA;
+						const Vec3 bottomB=course(rimB,footB,heightB,depth+.61)+outB;
+						const double inset=station%3==0 ? .015 : 0.;
+						if (left.distanceFromSq(bottomA)>.0001 && right.distanceFromSq(bottomB)>.0001)
+						{
+							doubleQuad(result.wall,left.lerp(right,inset),right,bottomB,bottomA.lerp(bottomB,inset));
+							doubleQuad(result.wall,left-outA,right-outB,right,left);
+						}
+					}
+					// 橋へ切り替わる端で盛土の中が見えないように小口を床版まで巻き込む。
+					const auto closeEnd=[&](Vec3 center,Vec3 rim,Vec3 foot)
+					{
+						const Vec3 inner=center-up*.08;
+						const Vec3 bottom{inner.x,Min(foot.y,groundPosition(world,center).y-.25),inner.z};
+						doubleQuad(result.wall,rim,inner,bottom,foot);
+					};
+					if (station==0 && dropA>.65) { closeEnd(a,rimA,footA); }
+					if (station+1==segments && dropB>.65) { closeEnd(b,rimB,footB); }
+				}
 			}
 			topA.y=Max(first.y,topA.y)+.03;topB.y=Max(last.y,topB.y)+.03;
 			// 路肩が平らな切通しでも、その奥で山が立ち上がる区間には法枠を付ける。
@@ -297,7 +338,7 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 					if (Min(nextA.y-previousA.y,nextB.y-previousB.y)<-.5) { break; }
 					// 斜面が途中で折れた場合も、吹付面が地中に潜らないよう区間中央の高さを使う。
 					const Vec3 midpoint=(nextA+nextB)*.5;
-					const double cover=.12+Max(0.,groundPosition(world,midpoint).y-midpoint.y);
+					const double cover=.18+Max(0.,groundPosition(world,midpoint).y-midpoint.y);
 					nextA.y+=cover;nextB.y+=cover;
 					doubleQuad(result.shotcrete,previousA,previousB,nextB,nextA);
 					Vec3 normal=(previousB-previousA).cross(nextA-previousA);
@@ -313,8 +354,9 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 			}
 			for (int patch=0;patch<5;++patch)
 			{
-				const double fraction=(patch+.25)/5;
 				const double seed=station*13.0+patch*7.0+edge.id;
+				if (Sin(seed*3.713)<.22) { continue; }
+				const double fraction=(patch+.4+.3*Sin(seed*2.74))/5;
 				const double bottom=.01+height*(.035+.05*(1+Sin(seed)));
 				const double rise=Min(height-bottom,.09+height*(.035+.035*(1+Cos(seed*.7))));
 				if (rise<=.05) { continue; }
