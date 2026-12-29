@@ -180,14 +180,36 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 					}
 					pieces=std::move(next);continue;
 				}
-				// The replacement soil must also remain below the actual sampled terrain,
-				// since node Bezier heights and the rendered terrain can differ.
-				const float floorY = Min(quad.bedBottomY,
+				// 設計高の山道では、谷側の地面を三角形の最低点まで押し下げると路肩に穴が開く。
+				// 地形追従の道路と交差点だけ、曲線と実際の地形の差を見込んで削る。
+				const float floorY = quad.designGrade ? quad.bedBottomY : Min(quad.bedBottomY,
 					static_cast<float>(Min(Min(a.pos.y, b.pos.y), c.pos.y)) - 0.04f);
 
 				Array<Array<TerrainClipVertex>> nextPieces;
 				for (const auto& piece : pieces)
 				{
+					// 先の道路で切り分けた土地の大半は次の道路敷の外にある。
+					// 道路の辺を延ばしただけの線で分割を繰り返すと、密集した農道の間で破片が急増する。
+					bool separated = false;
+					for (size_t i = 0; i < quad.footprint.size(); ++i)
+					{
+						const Vec2 a2 = quad.footprint[i];
+						const Vec2 edge = quad.footprint[(i+1) % quad.footprint.size()] - a2;
+						if (edge.lengthSq() < 1e-12) { continue; }
+						if (!piece.any([&](const TerrainClipVertex& vertex)
+						{
+							return edge.x * (vertex.pos.z - a2.y) - edge.y * (vertex.pos.x - a2.x) > kTerrainClipEpsilon;
+						}))
+						{
+							separated = true;
+							break;
+						}
+					}
+					if (separated || piece.all([&](const TerrainClipVertex& v) { return v.pos.y <= floorY; }))
+					{
+						nextPieces << piece;
+						continue;
+					}
 					Array<TerrainClipVertex> below = clipPolygonByHeight(piece, floorY, true);
 					if (below.size() >= 3) nextPieces << std::move(below);
 
@@ -257,11 +279,33 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 
 	(void)candidateTests;
 	(void)buildTimer;
+	// 切土で分割された地面も元の斜面の法線を共有する。斜めの谷に16mごとの明暗を残さない。
+	Grid<Float3> normals(HEIGHT_CELLS+1, HEIGHT_CELLS+1);
+	for (int z = 0; z <= HEIGHT_CELLS; ++z) for (int x = 0; x <= HEIGHT_CELLS; ++x)
+	{
+		const int left = Max(0,x-1), right = Min(HEIGHT_CELLS,x+1);
+		const int back = Max(0,z-1), front = Min(HEIGHT_CELLS,z+1);
+		const auto& h = chunk.heightMap;
+		const double dx = (h[{left,z}] - h[{right,z}]) / ((right-left)*kTerrainCellSize);
+		const double dz = (h[{x,back}] - h[{x,front}]) / ((front-back)*kTerrainCellSize);
+		normals[{x,z}] = Float3{Vec3{dx,1,dz}.normalized()};
+	}
 	Array<TerrainMeshData> result;
 	result.reserve(groups.size());
 	for (auto& [materialKey, meshData] : groups)
 	{
 		if (meshData.vertices.isEmpty()) continue;
+		for (auto& vertex : meshData.vertices)
+		{
+			if (vertex.normal.y < .35f) { continue; } // 崖・垂直な擁壁の角は残す。
+			const double u = Clamp((vertex.pos.x-worldOrigin.x)/kTerrainCellSize, 0., double(HEIGHT_CELLS));
+			const double v = Clamp((vertex.pos.z-worldOrigin.z)/kTerrainCellSize, 0., double(HEIGHT_CELLS));
+			const int x = Min(static_cast<int>(u), HEIGHT_CELLS-1), z = Min(static_cast<int>(v), HEIGHT_CELLS-1);
+			const float tx = static_cast<float>(u-x), tz = static_cast<float>(v-z);
+			const auto a = normals[{x,z}].lerp(normals[{x+1,z}],tx);
+			const auto b = normals[{x,z+1}].lerp(normals[{x+1,z+1}],tx);
+			vertex.normal = a.lerp(b,tz).normalized();
+		}
 		result << TerrainMeshData{ materialKey, std::move(meshData) };
 	}
 	return result;
@@ -295,6 +339,7 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 		quad.footprint = std::move(footprint);
 		quad.bounds = bounds;
 		quad.bedBottomY = bedBottomY;
+		quad.designGrade = edge->designGrade && !edge->useElevation && !edge->tunnel;
 		subtractor.quads << quad;
 
 		const int chunkX0 = Clamp(static_cast<int>(Math::Floor(bounds.x / kChunkSizeF)), 0, WORLD_CHUNKS - 1);
@@ -334,7 +379,8 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 	const float startArc = edge->edgeState == EdgeState::UnderConstruction ? 0.0f : Max(0.0f, edge->cutoffA - 0.1f);
 	const float endArc = edge->edgeState == EdgeState::UnderConstruction ? bez.totalLength : Min(bez.totalLength, bez.totalLength - edge->cutoffB + 0.1f);
 	const float visibleLength = Max(0.0f, endArc - startArc);
-	const int sampleCount = Max(2, static_cast<int>(Math::Ceil(visibleLength / kRoadTerrainQuadStep)) + 1);
+	const float step = edge->designGrade ? 6.f : kRoadTerrainQuadStep;
+	const int sampleCount = Max(2, static_cast<int>(Math::Ceil(visibleLength / step)) + 1);
 
 	struct EdgeSample
 	{
@@ -416,6 +462,8 @@ Optional<WorldRenderer::TerrainNodeSubtractor> WorldRenderer::makeTerrainNodeSub
 	bool underground=true;
 	for (const auto& attachment : node->attachments) { const auto* edge=network.getEdge(attachment.edgeId); underground &= edge && edge->tunnel; }
 	if (underground) { return none; }
+	const auto layout = JunctionGeometry::build(network, nodeId);
+	if (layout.elevated && !layout.groundConnected) { return none; }
 	TerrainNodeSubtractor subtractor;
 	subtractor.nodeId = nodeId;
 	std::unordered_set<Key> touchedChunkSet;
@@ -433,6 +481,8 @@ Optional<WorldRenderer::TerrainNodeSubtractor> WorldRenderer::makeTerrainNodeSub
 		quad.footprint = std::move(footprint);
 		quad.bounds = bounds;
 		quad.bedBottomY = bedBottomY;
+		// 設計高の区間をつなぐ節点も路肩の下の斜面を残す。
+		quad.designGrade = layout.elevated;
 		subtractor.quads << quad;
 
 		const int chunkX0 = Clamp(static_cast<int>(Math::Floor(bounds.x / kChunkSizeF)), 0, WORLD_CHUNKS - 1);
@@ -444,8 +494,6 @@ Optional<WorldRenderer::TerrainNodeSubtractor> WorldRenderer::makeTerrainNodeSub
 				touchedChunkSet.insert(chunkCoordToKey(Point{ cx, cz }));
 	};
 
-	const auto layout = JunctionGeometry::build(network, nodeId);
-	if (layout.elevated && !layout.groundConnected) { return none; }
 	const MeshData footprint = JunctionGeometry::terrainFootprint(layout);
 	// Merge only adjacent triangles whose union remains convex. This preserves the
 	// concave kerb exactly while avoiding hundreds of repeated cuts in one terrain cell.

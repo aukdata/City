@@ -170,6 +170,7 @@ private:
 		RectF       bounds;
 		float       bedBottomY = 0.0f;
 		Array<MeshBoolean::HalfSpace> cutPlanes;
+		bool designGrade = false; ///< 設計高の道路では路床より下の斜面を削らない。
 	};
 
 	struct TerrainMeshData

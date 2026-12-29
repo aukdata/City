@@ -283,7 +283,7 @@ SourceWater::Sample SourceWater::sample(double x,double z,double terrainHeight) 
 		}
 		// Extrapolate the hydraulic head through the dry bank, rather than lowering dry vertices
 		// to ground minus 5 cm. Signed terrain/width clipping keeps the outside bank dry.
-		return {state.head,std::min(state.head-terrainHeight,state.bankClip),false};
+		return {state.head,std::min(state.head-terrainHeight,state.bankClip),false,state.bankClip};
 	}
 	const int firstX = static_cast<int>(std::floor(gx-0.5)), firstZ = static_cast<int>(std::floor(gz-0.5));
 	double sum = 0.0, weight = 0.0;
@@ -353,7 +353,7 @@ SourceWater::Sample SourceWater::sampleCandidates(double x,double z,double terra
 	if (ocean(static_cast<int>(gx),static_cast<int>(gz))) { return {0.0,-terrainHeight,true}; }
 	ChannelHead state{terrainHeight};
 	for (auto it=first;it!=last;++it) { applyChannel(*it,state); }
-	return {state.head,std::min(state.head-terrainHeight,state.bankClip),false};
+	return {state.head,std::min(state.head-terrainHeight,state.bankClip),false,state.bankClip};
 }
 
 bool SourceWater::hasLandWater(double x,double z,double width,double height) const

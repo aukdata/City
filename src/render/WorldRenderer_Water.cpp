@@ -59,6 +59,7 @@ namespace SourceWaterGeometry
 			cache->owner=&water;cache->side=side;
 			cache->reach.assign(nodes,-2);cache->first.assign(nodes,0);cache->count.assign(nodes,0);cache->candidates.clear();
 		}
+		const double bankSlope = GenerationSettings::get().rivers_bankSlope;
 		const auto vertexAt=[&](double wx,double wz,int hx,int hz)
 		{
 			const double bed=world.waterBedHeight(wx,wz);
@@ -79,7 +80,10 @@ namespace SourceWaterGeometry
 				: water.sample(wx,wz,bed);
 			Vertex3D vertex;
 			vertex.pos={static_cast<float>(wx),static_cast<float>(sample.head+0.01),static_cast<float>(wz)};
-			vertex.normal={0,1,0};vertex.tex={static_cast<float>(sample.depth),0};
+			// 水際の水平距離を河岸の勾配で水深に換算する。陸側だけ大きな負値だと
+			// 三角形ごとに浅瀬の補間が偏り、斜めの川に鋸歯状の切れ込みができる。
+			const double depth = Min(sample.head - bed, sample.bankDistance * bankSlope);
+			vertex.normal={0,1,0};vertex.tex={static_cast<float>(depth),0};
 			if (mode==2 && !water.channels().empty())
 			{
 				const RiverNetwork::Sample river=cached ? RiverNetwork::Sample{.reach=cache->reach[node]} : world.rivers().nearest({wx,wz});
@@ -117,30 +121,26 @@ namespace SourceWaterGeometry
 				const float minimum=Min({data.vertices[a].tex.x,data.vertices[b].tex.x,data.vertices[c].tex.x,data.vertices[d].tex.x});
 				const float maximum=Max({data.vertices[a].tex.x,data.vertices[b].tex.x,data.vertices[c].tex.x,data.vertices[d].tex.x});
 				// 細い沢は16mの四隅がすべて陸でも升の中を横切る。中心から水際までの距離で拾う。
-				int divisions = 1;
-				if (mode == 2 && step == 16.0 && !water.channels().empty() && minimum <= .002f)
+				const bool shore = mode == 2 && step == 16.0 && !water.channels().empty() && minimum <= .002f;
+				if (shore && maximum <= .002f)
 				{
 					constexpr double kNarrow = 9.; // 半幅 [m]。
 					const double radius = step * Math::Sqrt2 * .5;
 					const auto river = world.rivers().nearest({wx,wz}, radius + kNarrow * .5);
-					if (river.reach >= 0 && river.halfWidth < kNarrow && river.distance <= river.halfWidth * 1.5 + radius)
-					{
-						divisions = 4;
-					}
-					else if (maximum > .002f) { divisions = 2; }
+					if (river.reach < 0 || river.halfWidth >= kNarrow || river.distance > river.halfWidth * 1.5 + radius) { continue; }
 				}
-				if (divisions == 1)
+				if (!shore)
 				{
 					if (mode != 2 || maximum > .002f) { data.indices << TriangleIndex32{a,c,b} << TriangleIndex32{b,c,d}; }
 					continue;
 				}
-				// 沢は4m、広い河道の岸は8m。隣の升との境界には同じ頂点を使う。
+				// 沢と広い河道の岸は4m。隣の升との境界には同じ頂点を使う。
 				if (refined.isEmpty()) { refined.assign(static_cast<size_t>(side) * side, 0); }
 				std::array<uint32, 25> ids{};
-				const int stride = divisions + 1, jump = 4 / divisions;
+				constexpr int divisions = 4, stride = divisions + 1;
 				for (int row = 0; row <= divisions; ++row) for (int col = 0; col <= divisions; ++col)
 				{
-					const int u = 4*x + col*jump, v = 4*z + row*jump;
+					const int u = 4*x + col, v = 4*z + row;
 					auto& id = ids[row*stride + col];
 					if (u%4 == 0 && v%4 == 0) { id = static_cast<uint32>((v/4)*corners + u/4); continue; }
 					auto& stored = refined[v*side + u];

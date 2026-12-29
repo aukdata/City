@@ -116,8 +116,18 @@ namespace RoadTerrainFit
 			}
 			for (int z=firstLine;z<=lastLine;++z) { for (int x=left;x<=right;++x)
 			{
-				const auto& cell=cells[static_cast<size_t>(z-firstLine)*width+(x-left)];
+				auto& cell=cells[static_cast<size_t>(z-firstLine)*width+(x-left)];
 				if (cell.distance>=1e30 || Abs(cell.height-cell.terrain)<.001) { continue; }
+				// 山道の盛土を水際まで一律に延ばすと、最後の一列だけが川を塞ぎ、斜めの沢に鋸歯状の岸ができる。
+				// 水際に接する格子の盛土を避け、次の格子で計画高に戻す。切土と堤防道路は計画高を保つ。
+				constexpr double transition = 2 * spacing;
+				const auto river = world.rivers().nearest({x*spacing,z*spacing},transition);
+				if (cell.height > cell.terrain && river.reach >= 0 && !RiverNetwork::leveed(world.rivers().reaches[river.reach]))
+				{
+					const double t = Clamp((river.distance - river.halfWidth - spacing) / spacing, 0., 1.);
+					cell.height = Math::Lerp(cell.terrain, cell.height, t*t*(3-2*t));
+					if (Abs(cell.height-cell.terrain)<.001) { continue; }
+				}
 				bandExtents[band].cut=Max(bandExtents[band].cut,cell.terrain-cell.height);bandExtents[band].fill=Max(bandExtents[band].fill,cell.height-cell.terrain);
 				bandHeights[band] << World::GridHeight{x,z,static_cast<float>(cell.height)};
 			} }

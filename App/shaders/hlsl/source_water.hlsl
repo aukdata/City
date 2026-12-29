@@ -56,6 +56,13 @@ float4 WaterPS(PSInput input):SV_TARGET
     // Visible riverbed warms the shallows; deeper water settles into subdued blue-green.
     float3 transmittance=exp(-float3(0.90,0.65,0.48)*depth);
     float3 waterColor=lerp(float3(0.025,0.12,0.15),float3(0.30,0.34,0.23),transmittance);
+    if(river>0.5)
+    {
+        // Deeper channels absorb the warm bed colour. Broad variations follow the current.
+        float pool=streamDetail(p*.026,flow*.42).x;
+        float3 deep=lerp(float3(.012,.054,.062),float3(.023,.091,.108),pool);
+        waterColor=lerp(waterColor,deep,smoothstep(.02,1.25,depth)*.91);
+    }
     float3 sun=normalize(sunDirection);
     float3 h=normalize(v+sun);
     float specular=pow(max(dot(n,h),0.0),64.0)*lerp(0.12,0.075,river);

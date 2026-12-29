@@ -17,7 +17,13 @@ class SourceWater
 {
 public:
 	struct Source { double x = 0.0, z = 0.0, rate = 64.0; }; ///< Point inlet, m and m³/s.
-	struct Sample { double head = 0.0, depth = -0.05; bool ocean = false; }; ///< Signed bank clipping.
+	/// @brief 水位と地形・河道の両方で切った水深。岸までの水平距離は描画の補間用。
+	struct Sample
+	{
+		double head = 0.0, depth = -0.05;
+		bool ocean = false;
+		double bankDistance = std::numeric_limits<double>::infinity(); ///< 河道内を正とする [m]。
+	};
 	using Height = std::function<double(double,double)>;
 	using Marine = std::function<bool(double,double)>;
 	/// @brief Construct one persistent coarse map; camera movement never closes its boundaries.

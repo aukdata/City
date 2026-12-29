@@ -227,6 +227,19 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 			const Vec3 first=a+rightA*(offsetA+side*kWallOffset),last=b+rightB*(offsetB+side*kWallOffset);
 			if (edge.useElevation) { continue; }
 			Vec3 topA=groundPosition(world,first),topB=groundPosition(world,last);
+			// 谷側は盛土の法面で路肩から地表までを閉じる。橋桁の下は空けたままにする。
+			const double dropA = first.y - topA.y, dropB = last.y - topB.y;
+			if (Max(dropA,dropB) > .12)
+			{
+				const auto toe = [&](Vec3 rim, Vec3 right, double drop)
+				{
+					const Vec3 foot = rim + right * (side * Clamp(drop * .55, .15, 2.4));
+					return Vec3{foot.x, Min(rim.y,groundPosition(world,foot).y)-.25, foot.z};
+				};
+				const Vec3 rimA = a + rightA * (offsetA - side * .04) - Vec3{0,.025,0};
+				const Vec3 rimB = b + rightB * (offsetB - side * .04) - Vec3{0,.025,0};
+				doubleQuad(result.moss, rimA, rimB, toe(last,rightB,dropB), toe(first,rightA,dropA));
+			}
 			topA.y=Max(first.y,topA.y)+.03;topB.y=Max(last.y,topB.y)+.03;
 			if (Max(topA.y-first.y,topB.y-last.y)<kWallRelief) { continue; }
 			// 切土の垂直面を閉じる。舗装上に土色の大きな面を重ねない。

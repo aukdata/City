@@ -82,8 +82,13 @@ public:
 			// 谷に挟まれた川: 水際から `gravelBarWidth` の河原を緩く上げ、その先は谷壁の勾配 `valleySideSlope` で元の斜面と交わる。
 			// 地形より低い所だけを削るので、削り残しの段差や垂直の崖を作らない。
 			const auto& config=GenerationSettings::get();
+			// 16m格子を斜めに横切る沢は三角形の対岸の高さが水際まで補間される。
+			// 河原の内側を低く平らに保つ。川幅は流量で決め、河原の外側で元の谷壁へ戻す。
 			const double shelf=Min(bank,config.rivers_gravelBarWidth);
-			const double envelope=sample.surface-config.rivers_bedDepth-reach.incision+shelf*config.rivers_bankSlope+Max(0.0,bank-config.rivers_gravelBarWidth)*config.rivers_valleySideSlope;
+			const double narrow=Clamp((24.-sample.halfWidth)/12.,0.,1.);
+			const double apron=Min(12.,config.rivers_gravelBarWidth*.6)*narrow;
+			const double rise=(shelf-Min(apron,shelf)*.9)*config.rivers_bankSlope;
+			const double envelope=sample.surface-config.rivers_bedDepth-reach.incision+rise+Max(0.0,bank-config.rivers_gravelBarWidth)*config.rivers_valleySideSlope;
 			// 支谷同士の中間で遠い沢が尾根を切り落とさないよう、谷壁の外側で元の斜面へ戻す。
 			const double reachOut = Min(extent, 105. + sample.halfWidth * 9.);
 			const double t = Clamp((bank / reachOut - .35) / .65, 0., 1.);
@@ -99,7 +104,10 @@ public:
 		{
 			const double crest=bank<kLeveeCrestInner ? Clamp((bank-kLeveeInnerToe)/(kLeveeCrestInner-kLeveeInnerToe),0.0,1.0)
 				: bank<=kLeveeCrestOuter ? 1 : Clamp((kLeveeOuterToe-bank)/(kLeveeOuterToe-kLeveeCrestOuter),0.0,1.0);
-			return Max(carved,sample.surface+.25+crest*GenerationSettings::get().rivers_leveeHeight);
+			// 堤防の川側は法尻まで河床から連続して上げる。水際の一列だけを一律に
+			// 水面より上へ持ち上げると、斜めの岸に地形格子と同じ周期の段差が残る。
+			const double apron = Max(0., kLeveeInnerToe - bank) * GenerationSettings::get().rivers_bankSlope;
+			return Max(carved,sample.surface+.25-apron+crest*GenerationSettings::get().rivers_leveeHeight);
 		}
 		return carved;
 	}
