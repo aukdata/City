@@ -461,6 +461,16 @@ namespace
 				}
 				if (building.type==BuildingType::HighApartment || building.type==BuildingType::OfficeTower) { building.type=BuildingType::LowApartment; }
 				if (building.type==BuildingType::Office && !stationLandmark) { building.type=BuildingType::Shop; }
+				// 小さな町の商店は中心部と短い沿道に集め、田畑に面する外側までビルの列を延ばさない。
+				if (building.type == BuildingType::Shop && !stationLandmark)
+				{
+					const double radius = UrbanMorphology::radialRatio(settlement.plan,local);
+					const double block = UrbanMorphology::patchValue(settlement.plan,local,72.,0x544F574EULL);
+					const double core = Clamp(1. - radius * 1.4, 0., 1.);
+					const double station = use.district == UrbanMorphology::District::Station ? .28 : 0.;
+					const double shopShare = Min(1., .10 + .40 * core + .24 * block + station);
+					if ((hash / 313u) % 1000u >= 1000 * shopShare) { building.type = BuildingType::Detached; }
+				}
 			}
 			// 農村集落に中高層の建物は建たない。集合住宅はあっても2階建てまで。
 			if (settlement.plan.scale==2 && (building.type==BuildingType::MidApartment || building.type==BuildingType::HighApartment
@@ -2377,7 +2387,7 @@ void SettlementDevelopment::generateLandPatches(bool preserveExisting)
 		}
 		if (buildingType == BuildingType::Office || buildingType == BuildingType::MidApartment || buildingType == BuildingType::HighApartment) { return LandPatchType::ParcelAsphalt; }
 		if (buildingType == BuildingType::Parking) { return LandPatchType::ParcelAsphalt; }
-		if (buildingType == BuildingType::Shop || zone == ZoneType::Commercial)
+		if (buildingType == BuildingType::Shop || (zone == ZoneType::Commercial && !isResidentialBuildingType(buildingType)))
 		{
 			return ((salt >> 5) % 5u)==0u ? LandPatchType::ParcelGravel : LandPatchType::ParcelAsphalt;
 		}

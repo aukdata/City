@@ -332,7 +332,19 @@ namespace UrbanFacilities
 						// 1棟建つと賃料が下がるので、残りの敷地の採算を計算し直す。
 						for (auto& candidate : candidates)
 						{
-							candidate.score = -towerProfit(candidate.shape, candidate.intensity, population, supplied);
+							// 同じ駅周辺で同規模の貸し床が重なるほど、先に建ったビルと入居者を取り合う。
+							// 立地と床需要で黒字になる候補の中で、高さや場所の異なる計画にも余地を残す。
+							double competition = 0;
+							for (size_t i = 0; i < selected.size(); ++i)
+							{
+								const double distance = selected[i].distanceFrom(candidate.center);
+								const double heightGap = Abs(heights[i] - candidate.shape.height);
+								const double nearby = Clamp(1. - distance / 420., 0., 1.);
+								competition += nearby * Clamp(1. - heightGap / 14., 0., 1.);
+							}
+							// 同じ規模の供給が集中した場所では期待賃料自体も下がる。
+							const double demand = candidate.intensity / (1. + .28 * competition);
+							candidate.score = -towerProfit(candidate.shape, demand, population, supplied);
 						}
 						candidates.remove_if([](const Candidate& candidate) { return candidate.score >= 0; });
 						candidates.stable_sort_by([](const Candidate& a, const Candidate& b) { return a.score < b.score; });
