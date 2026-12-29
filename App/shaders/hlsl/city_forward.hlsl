@@ -541,40 +541,49 @@ float4 cultivatedSurface(s3d::PSInput input,bool paddy)
 }
 float4 Field_PS(s3d::PSInput input) : SV_TARGET { return cultivatedSurface(input,false); }
 float4 Paddy_PS(s3d::PSInput input) : SV_TARGET { return cultivatedSurface(input,true); }
+// Two oblique projections keep the foliage irregular even on near-vertical sprays.
+// A second projection fills the direction in which a single noise plane stretches.
 float4 Foliage_PS(s3d::PSInput input) : SV_TARGET
 {
-	float3 position=input.worldPosition*8;
-	float detail=1-smoothstep(1.0,3.5,length(fwidth(position)));
-	float2 plane=position.xz+position.y*float2(.54,-.77);
-	float leaf=hash21(floor(plane));
-	float broad=sin(input.worldPosition.x*.73+sin(input.worldPosition.z*.91))*cos(input.worldPosition.y*1.37);
-	float3 color=g_diffuseColor.rgb*lerp(.80,1.10,saturate(.45+broad*.3))*lerp(1,.58+leaf*.84,detail);
-	if (input.uv.x >= 2)
+	if (input.uv.y < -.5) { return shadeCity(input,float4(.062,.039,.024,1)); }
+	float3 p=input.worldPosition;
+	float footprint=length(fwidth(p));
+	float detail=1-smoothstep(.062,.21,footprint);
+	float cluster=1-smoothstep(.35,1.36,footprint);
+	float3 color=g_diffuseColor.rgb;
+	float3 n=normalize(input.normal);
+	float broad=sin(p.x*.73+sin(p.z*.91))*cos(p.y*1.37);
+	color*=.94+.09*broad;
+	bool crown=input.uv.x>=2;
+	if (crown)
 	{
-		// 木ごとの葉色と、枝下から梢にかけての日当たりを遠近で揃える。
-		color *= lerp(float3(.65,.81,.90), float3(1.22,1.13,.87), saturate(input.uv.x-2));
-		// The underside of each spray is shaded. Sunlit tips pick up a warmer green.
-		float light=saturate(input.normal.y*.58+.42);
-		float clump=1-smoothstep(.7,2.2,length(fwidth(plane*.105)));
-		if (clump>0 && input.uv.y>=0)
+		color*=lerp(float3(.63,.82,.95),float3(1.25,1.12,.78),saturate(input.uv.x-2));
+		color*=lerp(.54,1.22,smoothstep(.26,1,input.uv.y))*lerp(.76,1.12,saturate(n.y*.52+.48));
+	}
+	[branch] if (cluster>0)
+	{
+		float2 plane=float2(p.x+.47*p.z-.69*p.y,p.z-.46*p.x+.51*p.y);
+		float shade=valueNoise(plane*1.53);
+		color*=lerp(1,.52+.93*shade,cluster);
+		[branch] if (detail>0)
 		{
-			float shade=valueNoise(plane*.105);
-			color*=lerp(1,.59+.80*shade,clump);
-		}
-		color *= lerp(.66,1.26,smoothstep(.30,1,input.uv.y))*lerp(.81,1.14,light);
-		if (detail>0 && input.uv.y>=0)
-		{
-			float twig=valueNoise(plane*.48);
-			float flecks=saturate(leaf*.47+twig*.73);
-			color *= lerp(1,lerp(float3(.48,.61,.71),float3(1.52,1.36,1.09),flecks),detail);
-			clip(flecks-.24*detail);
+			float2 crossPlane=float2(p.y+.83*p.x+.37*p.z,p.z-.67*p.y-.48*p.x);
+			float lobe=valueNoise(crossPlane*5.4);
+			float a=valueNoise(plane*14.3+lobe*.42);
+			float b=valueNoise(crossPlane*23.1+shade*.84);
+			float blade=a*.47+b*.53;
+			float lit=saturate((blade-.50)*2.33+.5+(lobe-.5)*.78);
+			color*=lerp(1,lerp(float3(.24,.36,.48),float3(1.64,1.55,1.28),lit),detail);
+			if (crown)
+			{
+				// Open the outline at leaf scale. The dense inner crown keeps its colour in the distance.
+				float edge=1-abs(dot(n,normalize(g_eyePosition-p)));
+				clip(blade+lobe*.22-(.393+edge*.14)*detail);
+			}
+			input.normal=normalize(n+float3(a-.5,b-.5,lobe-.5)*(.64*detail));
 		}
 	}
-	color=autumnLeaves(color,input.worldPosition);
-	if (input.uv.y < -.5) { color = float3(.066,.043,.029); }
-	float3 normal=normalize(input.normal+float3(sin(position.x),0,cos(position.z))*.18*detail);
-	input.normal=normal;
-	return shadeCity(input,float4(color,1));
+	return shadeCity(input,float4(autumnLeaves(color,p),1));
 }
 
 

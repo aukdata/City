@@ -99,22 +99,7 @@ Box TreeInstanceRenderer::bounds(const TreeInstance& tree)
 		Vec3{2 * (width * kExtent + kMargin), 2 * (height * kExtent + kMargin), 2 * (width * kExtent + kMargin)}};
 }
 
-void TreeInstanceRenderer::append(const Array<TreeInstance>& trees, Point chunk, Vec2 heights, Vec3 eye, double renderDistance)
-{
-	std::array<bool, 16> near;
-	for (int tile = 0; tile < 16; ++tile)
-	{
-		near[tile] = TreeGeometry::nearTile(1000 * (tile + 1), chunk, eye, heights);
-	}
-	appendVisible(trees, eye, renderDistance, &near);
-}
-
-void TreeInstanceRenderer::appendLocal(const Array<TreeInstance>& trees, Vec3 eye)
-{
-	appendVisible(trees, eye, RenderDistance::kDefault, nullptr);
-}
-
-void TreeInstanceRenderer::appendVisible(const Array<TreeInstance>& trees, Vec3 eye, double renderDistance, const std::array<bool, 16>* nearTiles)
+void TreeInstanceRenderer::append(const Array<TreeInstance>& trees, Vec3 eye, double renderDistance)
 {
 	for (const auto& tree : trees)
 	{
@@ -123,7 +108,7 @@ void TreeInstanceRenderer::appendVisible(const Array<TreeInstance>& trees, Vec3 
 		const double distanceSq=eye.distanceFromSq(Vec3{p.x,p.y,p.z});
 		const uint32 hash=static_cast<uint32>(Abs(p.x)*10)*2654435761u ^ static_cast<uint32>(Abs(p.z)*10)*2246822519u;
 		const double jitter=(hash>>16)/65535.;
-		const bool detailed=(!nearTiles || (*nearTiles)[tree.tile]) && distanceSq<Square(480.+120.*jitter);
+		const bool detailed=distanceSq<Square(480.+120.*jitter);
 		const bool close=detailed && (tree.model==kShrubModel || distanceSq<Square(142.+66.*jitter));
 		if (!detailed && tree.model == kShrubModel) { continue; }
 		if (!detailed && renderDistance == RenderDistance::kDefault)

@@ -20,16 +20,13 @@ size_t WorldRenderer::treeInstanceCount() const
 
 void WorldRenderer::submitCachedTrees(Key key) const
 {
-	const Point coord{static_cast<int>(key >> 32), static_cast<int>(static_cast<uint32>(key))};
-	const auto range = m_treeHeightRanges.find(key);
-	const Vec2 heights = range == m_treeHeightRanges.end() ? Vec2{} : range->second;
 	if (const auto found = m_treeCache.find(key); found != m_treeCache.end())
 	{
-		m_treeRenderer.append(found->second.instances, coord, heights, m_buildingEye, m_renderDistance);
+		m_treeRenderer.append(found->second.instances, m_buildingEye, m_renderDistance);
 	}
 	if (const auto found = m_lotTreeCache.find(key); found != m_lotTreeCache.end())
 	{
-		m_treeRenderer.append(found->second, coord, heights, m_buildingEye, m_renderDistance);
+		m_treeRenderer.append(found->second, m_buildingEye, m_renderDistance);
 	}
 }
 

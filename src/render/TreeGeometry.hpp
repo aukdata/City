@@ -104,6 +104,33 @@ namespace TreeGeometry
 		}
 	}
 
+	/// @brief 近くの広葉樹は小枝ごとに左右交互の葉と頂葉を作る。葉先を傾け、樹冠の輪郭に隙間を残す。
+	inline void broadSprig(MeshData& mesh,Vec3 base,Vec3 tip,double size,double phase)
+	{
+		const Vec3 up{0,1,0},axis=(tip-base).normalized(),side=axis.cross(up).normalized();
+		for (int i=0;i<7;++i)
+		{
+			const double t=.18+.125*i,sign=i==6 ? 0. : i%2 ? 1. : -1.;
+			const double twist=Sin(phase*1.37+i*4.91);
+			const Vec3 root=base.lerp(tip,t);
+			const Vec3 direction=(axis*(.59+.45*t)+side*(sign*(.88+.25*twist))+up*(.31*twist-.18)).normalized();
+			const Vec3 across=(direction.cross(up)+up*(.57*Sin(phase+i*1.79))).normalized();
+			const Vec3 normal=(across.cross(direction)+up*.31).normalized();
+			const double length=size*(.49+.10*twist);
+			const Vec3 half=across*length*.31,center=root+direction*(length*.48)+up*(length*.12);
+			const uint32 index=static_cast<uint32>(mesh.vertices.size());
+			const auto vertex=[&](Vec3 point,Vec3 n,double light)
+			{
+				mesh.vertices << Vertex3D{Float3{point},Float3{n.normalized()},Float2{0,static_cast<float>(light)}};
+			};
+			vertex(root,normal,.05);
+			vertex(center-half,normal-across*.28,.61);
+			vertex(center+half,normal+across*.28,.61);
+			vertex(root+direction*length,normal+direction*.27,1.);
+			mesh.indices << TriangleIndex32{index,index+1,index+2} << TriangleIndex32{index+2,index+1,index+3};
+		}
+	}
+
 	/// @brief 広葉樹の枝先。上下にずらした二段の凹凸を、枝の外側へ向く法線でつなぐ。
 	inline void leafMass(MeshData& mesh,Vec3 center,Vec3 radial,double size,double phase,bool close)
 	{
@@ -212,12 +239,13 @@ namespace TreeGeometry
 					const Vec3 out=direction(angle+(j-1)*.92);
 					const Vec3 end=crown+out*(size*.67)-radial*.042+up*(j==1 ? .036 : .039*wave(i+j));
 					branch(result.wood,knee.lerp(crown,.62),end,girth*.14);
-					leafMass(result.leaves,end,out,size*.92,i*3+j+seed,true);
-					for (int k=0;k<3;++k)
+					leafMass(result.leaves,end,out,size*.81,i*3+j+seed,true);
+					for (int k=0;k<4;++k)
 					{
-						const Vec3 twig=direction(angle+j*1.79+k*2.1);
-						const Vec3 point=end+twig*size*(1.24+.19*wave(i+k))+up*(.055*wave(i+j+k));
-						spray(result.leaves,end,point,size*.49,i+j+k,3);
+						const double phase=angle+j*1.79+k*2.399963+.35*wave(i+k);
+						const Vec3 twig=direction(phase);
+						const Vec3 point=end+(twig*(1.04+.19*wave(i+k))+up*(.27+.62*wave(i+j+k)))*size;
+						broadSprig(result.leaves,end+twig*(size*.21),point,size,phase+i*3.);
 					}
 				}
 			}

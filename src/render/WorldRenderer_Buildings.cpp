@@ -948,8 +948,7 @@ namespace
 		const float angle = static_cast<float>((variation % 97) * .065);
 		groups.trees << TreeInstance{{Float4{static_cast<float>(position.x), ground, static_cast<float>(position.y), static_cast<float>(width)},
 			Float4{static_cast<float>(height), Cos(angle), Sin(angle), 0}},
-			static_cast<uint8>((variation % 4) + (cedar ? 4 : 0) + (woodland ? 8 : 0)), static_cast<uint8>(variation & 1u),
-			static_cast<uint8>(TreeGeometry::materialKey(0, position) / 1000 - 1)};
+			static_cast<uint8>((variation % 4) + (cedar ? 4 : 0) + (woodland ? 8 : 0)), static_cast<uint8>(variation & 1u)};
 	}
 	void appendParkTree(LandscapeGeometry& groups, Vec2 position, float groundY, uint32 variation, double heightScale = 1.0)
 	{
@@ -1407,8 +1406,7 @@ namespace
 								const float angle=static_cast<float>(salt%57)*.11f;
 								groups.trees << TreeInstance{{Float4{px,ground-.14f,pz,width},
 									Float4{size*(managed ? .86f : 1.38f),Cos(angle),Sin(angle),0}},
-									TreeInstanceRenderer::kShrubModel,static_cast<uint8>(salt&1u),
-									static_cast<uint8>(TreeGeometry::materialKey(0,point)/1000-1)};
+									TreeInstanceRenderer::kShrubModel,static_cast<uint8>(salt&1u)};
 							}
 						}
 					}
@@ -1475,8 +1473,7 @@ namespace
 					// 足元の低木を高木と別の高さで重ねる。路肩へはみ出す株は上の離隔で除外する。
 					const float angle = static_cast<float>(hash % 31);
 					groups.trees << TreeInstance{{Float4{x, ground - .2f, z, 3.5f * scale},
-						Float4{1.5f * scale, Cos(angle), Sin(angle), 0}}, TreeInstanceRenderer::kShrubModel, 1,
-						static_cast<uint8>(TreeGeometry::materialKey(0, position) / 1000 - 1)};
+						Float4{1.5f * scale, Cos(angle), Sin(angle), 0}}, TreeInstanceRenderer::kShrubModel, 1};
 				}
 			}
 		}

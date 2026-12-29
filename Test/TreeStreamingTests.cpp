@@ -62,14 +62,14 @@ void registerTreeStreamingTests(TestRunner& runner)
 	runner.add(U"RenderDistance.TreeBoundsAndSubmission", [](TestContext& context)
 	{
 		Array<TreeInstance> trees{
-			{{Float4{40,0,0,10},Float4{20,1,0,0}},0,0,0},
-			{{Float4{500,0,0,10},Float4{20,1,0,0}},0,0,1},
-			{{Float4{110,0,0,30},Float4{20,1,0,0}},0,0,0}
+			{{Float4{40,0,0,10},Float4{20,1,0,0}},0,0},
+			{{Float4{500,0,0,10},Float4{20,1,0,0}},0,0},
+			{{Float4{110,0,0,30},Float4{20,1,0,0}},0,0}
 		};
 		TreeInstanceRenderer renderer;
 		const auto submit=[&](double distance,Vec3 eye)
 		{
-			renderer.clear();renderer.append(trees,{0,0},{0,0},eye,distance);
+			renderer.clear();renderer.append(trees,eye,distance);
 			return renderer.nearInstances()+renderer.farInstances();
 		};
 		context.expect(submit(0,{0,0,0})==3,U"Default submits all three trees with existing LOD rules");
@@ -81,7 +81,7 @@ void registerTreeStreamingTests(TestRunner& runner)
 		{
 			const auto geometry=model==TreeInstanceRenderer::kShrubModel ? TreeGeometry::build(37,false)
 				: TreeGeometry::build((model%8)*31,(model%8)>=4,model>=8);
-			const TreeInstance tree{{Float4{500,30,200,12},Float4{24,Cos(.73f),Sin(.73f),0}},static_cast<uint8>(model),0,0};
+			const TreeInstance tree{{Float4{500,30,200,12},Float4{24,Cos(.73f),Sin(.73f),0}},static_cast<uint8>(model),0};
 			const Box bounds=TreeInstanceRenderer::bounds(tree);
 			for (const auto* source : {&geometry.wood,&geometry.leaves,&geometry.distant})
 			{
@@ -228,7 +228,7 @@ void registerTreeStreamingTests(TestRunner& runner)
 				if (!reference[i].indices.isEmpty()) { referenceMeshes[i] = Mesh{reference[i]}; }
 			}
 			TreeInstanceRenderer renderer;
-			renderer.append(trees, {0, 0}, {0, 0}, detailed ? Vec3{50, 15, 50} : Vec3{50, 3000, 50});
+			renderer.append(trees, detailed ? Vec3{50, 15, 50} : Vec3{50, 3000, 50});
 			context.expectEqual(static_cast<int64>(detailed ? renderer.nearInstances() : renderer.farInstances()), count, U"All instances enter the requested LOD including full and partial batches");
 			const Size size{640, 480};
 			const double extent = columns * 7.0;

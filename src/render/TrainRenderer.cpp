@@ -405,7 +405,7 @@ TrainRenderer::FacilityDraw TrainRenderer::buildFacility(const RailFacilities::G
 void TrainRenderer::drawFacility(const FacilityDraw& draw,Vec3 eye,double distanceSq,bool shadow)
 {
 	const bool distant=distanceSq>Square(500.);
-	m_stationTrees.appendLocal(draw.trees,eye);
+	m_stationTrees.append(draw.trees,eye);
 	for (size_t material = 0; material < RailFacilities::Count; ++material)
 	{
 		const auto& mesh = distant ? draw.distant[material] : draw.parts[material];
