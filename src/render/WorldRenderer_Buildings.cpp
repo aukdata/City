@@ -887,7 +887,22 @@ namespace
 			const bool groveGround=cellRelief<GenerationSettings::get().vegetation_flatClearingSlope;
 			// 町の中に残る市街化調整区域の緑地は、草原ではなく雑木林の残る緑地になる。
 			const double groveThreshold=chunk.zoneMap[{col,row}]==ZoneType::UrbanControl ? .5 : .66;
-			const bool denseGrove=groveGround && VegetationProfile::copse(cellCenter,groveThreshold)>.3;
+			// 平野では川に沿って河畔林が続く。河原と堤防を空け、木立と草地が交互に現れるようにする。
+			double riverside = 0;
+			if (!rivers.reaches.isEmpty() && cellRelief < .3)
+			{
+				const auto reach = rivers.nearest(cellCenter);
+				if (reach.reach >= 0)
+				{
+					const double setback = RiverNetwork::leveed(rivers.reaches[reach.reach]) ? RiverNetwork::kLeveeOuterToe : 14.;
+					const double bank = reach.distance - reach.halfWidth - setback;
+					if (bank >= 0 && bank < 58)
+					{
+						riverside = VegetationProfile::copse(cellCenter, .37) * (1 - VegetationProfile::blend(bank, 14., 58.));
+					}
+				}
+			}
+			const bool denseGrove = riverside > .3 || (groveGround && VegetationProfile::copse(cellCenter, groveThreshold) > .3);
 			const uint32 forestCandidates=nearbyRoads[{col,row}].isEmpty() ? GenerationSettings::get().vegetation_interiorCandidates : GenerationSettings::get().vegetation_roadsideCandidates;
 			const uint32 candidateCount=denseGrove ? Max(forestCandidates,GenerationSettings::get().vegetation_roadsideCandidates) : forestCandidates;
 			for (uint32 candidate=0;candidate<candidateCount;++candidate)
@@ -900,7 +915,8 @@ namespace
 				const double slope=Max(Abs(world.sampleHeight(x+8,z)-world.sampleHeight(x-8,z)),Abs(world.sampleHeight(x,z+8)-world.sampleHeight(x,z-8)))/16;
 				const auto altitude=VegetationProfile::at(ground);
 				// 木立は平地に置く。斜面の森は森林帯の境界に任せる。
-				const double grove=ground>2 && groveGround ? VegetationProfile::copse(position,groveThreshold) : 0.0;
+				const double grove = Max(ground > 2 && groveGround ? VegetationProfile::copse(position, groveThreshold) : 0.,
+					slope < .3 ? riverside : 0.);
 				// 木立のために増やした候補は木立だけに使い、森の密度は変えない。
 				const bool forestCandidate=candidate<forestCandidates;
 				const double probability=altitude.trees*Max(forestCandidate ? boundary.density(position) : 0.0,grove)*GenerationSettings::get().vegetation_forestDensityPercent/100.0;
