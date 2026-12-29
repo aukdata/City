@@ -180,11 +180,17 @@ void PedestrianManager::populate()
 	{
 		return;
 	}
+	// 住民の最初の出発地は住宅から選ぶ。開発前の地図では他の出入口も使えるようにする。
+	Array<size_t> homes;
+	for (size_t i=0;i<m_walk.sites().size();++i)
+	{
+		if (isResidentialBuildingType(m_walk.sites()[i].vehicle.type)) { homes << i; }
+	}
 	const int count = m_targetPopulation;
 	m_people.reserve(count);
 	for (int id = 0; id < count; ++id)
 	{
-		const auto& home = m_walk.sites()[random() % m_walk.sites().size()];
+		const auto& home = m_walk.sites()[homes.isEmpty() ? random()%m_walk.sites().size() : homes[random()%homes.size()]];
 		Pedestrian person;
 		person.id = id;
 		person.origin = home.key;
@@ -246,7 +252,10 @@ void PedestrianManager::indexStationParking()
 	for (size_t i=0;i<m_walk.sites().size();++i)
 	{
 		const auto& site=m_walk.sites()[i];
-		if (!site.parking) { continue; }
+		const bool home=isResidentialBuildingType(site.vehicle.type);
+		if (!site.parking && !home) { continue; }
+		// 駅まで歩ける家は徒歩で乗車する。自家用車を他の住民の発着場にしない。
+		if (home && m_nearStation[i]>=0) { continue; }
 		double nearest=Square(3500.);
 		for (const auto& [station,destinations] : m_railDestinations)
 		{
@@ -257,7 +266,18 @@ void PedestrianManager::indexStationParking()
 			nearest=distance;
 			m_driveStation[i]=station;
 		}
+		if (home && m_driveStation[i]>=0 && !m_parking.contains(site.key))
+		{
+			m_parking[site.key].available=1;
+		}
 	}
+}
+
+int PedestrianManager::parkRideOrigin(size_t source) const
+{
+	if (m_driveStation[source]>=0) { return static_cast<int>(source); }
+	if (isResidentialBuildingType(m_walk.sites()[source].vehicle.type)) { return -1; }
+	return m_nearParking[source];
 }
 
 /// @brief 同じ歩行圏の駐車場を抽出する。選択時には混んでいる駐車場の次の候補も試す。
@@ -338,7 +358,7 @@ bool PedestrianManager::chooseShoppingTrip(Pedestrian& person, int component)
 
 bool PedestrianManager::chooseRailTrip(Pedestrian& person,size_t source)
 {
-	const int parking=m_nearParking[source];
+	const int parking=parkRideOrigin(source);
 	if (parking<0 || m_driveStation[parking]<0) { return false; }
 	const int station=m_driveStation[parking];
 	if (m_parking[m_walk.sites()[parking].key].available<=0 || m_stationSpaces.at(station).none(

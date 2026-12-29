@@ -26,7 +26,7 @@ bool PedestrianManager::beginTrip(int id, int64 destination, PedestrianTripMode 
 	person.fromParking = person.toParking = -1;
 	if (mode==PedestrianTripMode::ParkAndRide)
 	{
-		const int a=m_nearParking[*from],b=m_nearStation[*to];
+		const int a=parkRideOrigin(*from),b=m_nearStation[*to];
 		const int station=a<0 ? -1 : m_driveStation[a];
 		if (station<0 || b<0 || !m_railDestinations.at(station).contains(b)) { person.mode=PedestrianTripMode::Walk; }
 		else
