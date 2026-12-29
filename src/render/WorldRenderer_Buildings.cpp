@@ -967,6 +967,8 @@ namespace
 				for (const size_t roadIndex : nearbyRoads[{col,row}])
 				{
 					const auto& road=roadMasks[roadIndex];
+					// 道路より上の急斜面では、法枠の中に幹が立たないようにする。
+					if (!road.facility && ground>road.roadHeight+2.5 && Circle{position,15.5}.intersects(road.shape)) { clear=false; break; }
 					if (!TreeGeometry::clearOfCorridor(position,treeWidth,road.shape)) { excludedByFacilities+=road.facility;clear=false;break; }
 				}
 				if (!clear || !clearOfPatches(position,treeWidth*.4 + (bankTree ? 2. : 0.))) { continue; }

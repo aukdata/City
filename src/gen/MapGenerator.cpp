@@ -1138,6 +1138,9 @@ void MapGenerator::generateMountainRoutes(const World& world, RoadNetwork& netwo
 	// 川が先に地図端へ出るなら、地図の外から峡谷を遡って入ってくる道として地図端を起点にする。
 	const double inset = c.network_borderInset, size = WORLD_SIZE;
 	const double mouthJoin = c.network_mountainRouteWaypointSpacing * 2;
+	// 湾曲する谷で長い弦を結ぶと、水面の上を走り続ける。谷沿いだけ中継点を細かく取る。
+	const int subdivisions = Max(1,static_cast<int>(Ceil(c.network_mountainRouteWaypointSpacing / 300.)));
+	const double bendSpacing = c.network_mountainRouteWaypointSpacing / subdivisions;
 	const auto toBorder = [&](Vec2 p) { return Min({ p.x, p.y, size - p.x, size - p.y }); };
 	// 川べりの中継点は、道路の線形検証が求める水面からの余裕まで路面を上げる。
 	const auto deck = [&](Vec2 p) { return Max(ground(p), world.waterPlanningHeight(p.x, p.y) + 6.0); };
@@ -1190,7 +1193,7 @@ void MapGenerator::generateMountainRoutes(const World& world, RoadNetwork& netwo
 		// 下流（盆地側）から上流へ、緩い側の岸に中継点を置く。対岸の方が十分低いときだけ橋で渡る。
 		// 各中継点には、緩い側の岸を第一候補に、対岸と山側へ離した位置を代わりの候補として持たせる。
 		Array<Array<Vec3>> waypoints;
-		double along = 0, nextMark = c.network_mountainRouteWaypointSpacing; int side = 0;
+		double along = 0, nextMark = bendSpacing; int side = 0;
 		for (auto it = chain.reaches.rbegin(); it != chain.reaches.rend(); ++it)
 		{
 			const auto& reach = reaches[*it];
@@ -1206,18 +1209,43 @@ void MapGenerator::generateMountainRoutes(const World& world, RoadNetwork& netwo
 				if (side == 0) { side = left <= right ? 1 : -1; }
 				else if ((side > 0 ? left - right : right - left) > c.network_mountainRouteSideSwitch) { side = -side; }
 				Array<Vec3> options;
-				for (const auto [direction, distance] : { std::pair{ side, offset }, std::pair{ -side, offset }, std::pair{ side, offset * 2.5 } })
+				// 山側の裾に路床を置く。川側の路肩まで乾いていることと、山側を
+				// 少し切り下げられる高さを優先する。支沢を渡る箇所では橋を許す。
+				const double water = Math::Lerp(reach.end.y, reach.start.y, t);
+				for (const int direction : {side,-side})
 				{
-					const Vec2 point = (center + across * (direction * distance)).clamp(RectF{ inset, inset, size - 2 * inset, size - 2 * inset });
-					options << Vec3{ point.x, deck(point), point.y };
+					const Vec2 uphill = across * direction;
+					double best = Math::Inf;
+					Vec3 chosen{};
+					for (const double shift : {0., 6., 12., 20., 30., -5.})
+					{
+						const Vec2 point = (center + uphill * (offset + shift)).clamp(RectF{inset,inset,size-2*inset,size-2*inset});
+						const double h = ground(point), outer = ground(point - uphill*6.), inner = ground(point + uphill*6.);
+						const auto nearest = world.rivers().nearest(point, 42.);
+						const double dry = nearest.reach < 0 ? 42. : nearest.distance - nearest.halfWidth;
+						const double score = Abs(h-water-8.) + .18*Abs(shift) + Max(0.,24.-dry)*4.
+							+ Max(0., water+2.-outer)*5. + Max(0.,inner-h-6.)*2.;
+						if (score >= best) { continue; }
+						best = score;
+						const double cut = Clamp((inner-outer)*.26,0.,2.5);
+						chosen = Vec3{point.x, Max(h-cut, Min(h,water+4.)),point.y};
+						if (dry < 14. || h < water + 1.5) { chosen.y = Max(deck(point),water+6.5); }
+					}
+					options << chosen;
+				}
+				// 切土案が勾配制限に掛かるときは、両岸の元の地盤高と山側の迂回も試す。
+				for (const double lateral : {side*offset,-side*offset,side*offset*2.5})
+				{
+					const Vec2 point = (center + across*lateral).clamp(RectF{inset,inset,size-2*inset,size-2*inset});
+					options << Vec3{point.x,deck(point),point.y};
 				}
 				waypoints << std::move(options);
-				nextMark += c.network_mountainRouteWaypointSpacing;
+				nextMark += bendSpacing;
 			}
 			along += run;
 		}
 		if (waypoints.size() < 3) { DBG_LOG(U"[MountainRoute] skipped reason=short waypoints={}"_fmt(waypoints.size())); continue; }
-		// 下流端は既存道路か地図端につなぐ。成立しない中継点は 2 つまで飛ばして次へ向かう。
+		// 下流端は既存道路か地図端につなぐ。中継点の密度を変えても、迂回を試す距離は維持する。
 		Array<int> edges, routeNodes;
 		int previous = chain.joinNode;
 		if (previous >= 0 && !network.getNode(previous)) { continue; }
@@ -1260,7 +1288,8 @@ void MapGenerator::generateMountainRoutes(const World& world, RoadNetwork& netwo
 			}
 			if (!linked)
 			{
-				if (++skipped > 2 || ++failures > 12) { break; }
+				++skipped; ++failures;
+				if (skipped > 2*subdivisions || failures > 12*subdivisions) { break; }
 				continue;
 			}
 			skipped = 0; reached = i + 1;
@@ -1282,7 +1311,7 @@ void MapGenerator::generateMountainRoutes(const World& world, RoadNetwork& netwo
 		DBG_LOG(U"[MountainRoute] river={:.1f}km waypoints={} reached={} edges={} connected={} mouth=({:.0f},{:.0f}) head=({:.0f},{:.0f})"_fmt(
 			chain.length / 1000, waypoints.size(), reached, edges.size(), connected, waypoints.front().front().x, waypoints.front().front().z, head.x, head.z));
 		// 峡谷へ数 km 入らない短い道は国道にしない（中継点 5 つ未満は取り消す）。
-		if (edges.size() >= 2 && connected && reached >= 5)
+		if (edges.size() >= 2 && connected && reached >= 5*static_cast<size_t>(subdivisions))
 		{
 			for (const int id : gorgePart) { used.insert(id); }
 			// 後の区間との交差で分割され、番号が消えた辺は路線に入れない。

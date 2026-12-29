@@ -5,7 +5,7 @@
 #include "../sim/ParallelJobs.hpp"
 #include "../debug/DebugLog.hpp"
 
-/// @brief 同じ設計路面から切土・盛土と橋を区分し、1:1.5の法面で地形へ戻す。
+/// @brief 同じ設計路面から切土・盛土と橋を区分し、横断勾配に応じた法面で地形へ戻す。
 namespace RoadTerrainFit
 {
 	/// @param highFillEdges 盛土・切土の上限を highFill まで上げる道路（高速道路の IC のランプ・料金所。大きな盛土・切土で地平に下ろす）
@@ -15,7 +15,7 @@ namespace RoadTerrainFit
 		constexpr int kLastLine=WORLD_CHUNKS*HEIGHT_CELLS;
 		const auto& config=GenerationSettings::get();
 		/// 1本の道路を縦断方向に刻んだ点と、その道路が地面を動かしうる格子の範囲。
-		struct Strip { Array<Vec3> points; double half=0; int id=-1; bool converted=false; Rect area{0,0,0,0}; };
+		struct Strip { Array<Vec3> points; double half=0; int id=-1; bool converted=false, mountain=false; Rect area{0,0,0,0}; };
 		Array<const RoadEdge*> edges;
 		for (const auto& edge : roads.edges())
 		{
@@ -34,6 +34,18 @@ namespace RoadTerrainFit
 			if (!curve) { return; }
 			const int count=Max(2,static_cast<int>(std::ceil(curve->totalLength/6)));
 			bool fits=true;
+			// 同じ国道でも平野では通常の路床幅を保つ。谷沿いか、道路を横断する高低差が大きな区間だけ片切り片盛りにする。
+			bool mountain=false;
+			if (edge.designGrade && edge.roadType==RoadType::Arterial && !edge.leveeRoad)
+			{
+				const Vec3 center=curve->evaluate(.5f);
+				const Vec3 side=tangentToRight(curve->tangent(.5f))*config.network_mountainRoadSideSample;
+				const auto height=[&](Vec3 p) { return world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z)); };
+				const auto river=world.rivers().nearest(center.xz(),config.network_mountainRouteBankOffset+65.);
+				mountain=Abs(height(center+side)-height(center-side))>config.network_mountainRoadRelief
+					|| (river.reach>=0 && !RiverNetwork::leveed(world.rivers().reaches[river.reach])
+						&& Max(height(center+side),height(center-side))>center.y+3.);
+			}
 			const double maximumFill=highFillEdges.contains(edge.id) ? Max(highFill,config.roads_maximumFill) : config.roads_maximumFill;
 			// IC のランプ・料金所は切土も同じ深さまで許す（丘を浅いトンネルで抜けず、切通しにする）。
 			const double maximumCut=highFillEdges.contains(edge.id) ? Max(highFill,config.roads_maximumCut) : config.roads_maximumCut;
@@ -46,13 +58,22 @@ namespace RoadTerrainFit
 					{
 						const Vec3 sample=point+right*(edge.totalWidth()*.5*side);
 						const double terrain=world.sampleHeight(static_cast<float>(sample.x),static_cast<float>(sample.z));
-						fits&=point.y-terrain<=maximumFill && terrain-point.y<=maximumCut && terrain>world.waterPlanningHeight(sample.x,sample.z)+config.crossings_earthworkWaterMargin;
+						// 山側の路肩で必要な余分な切土は擁壁で受ける。谷側は水面を避け、深い谷は橋のまま残す。
+						const bool shoulder = mountain && side != 0;
+						fits &= point.y-terrain <= maximumFill + (shoulder ? 3. : 0.)
+							&& terrain-point.y <= maximumCut + (shoulder ? 5. : 0.)
+							&& terrain > world.waterPlanningHeight(sample.x,sample.z) + config.crossings_earthworkWaterMargin;
+						if (mountain)
+						{
+							const auto river = world.rivers().nearest({sample.x,sample.z},10.);
+							if (river.reach >= 0 && river.distance < river.halfWidth + Min(8.,river.halfWidth*.5)) { fits=false; }
+						}
 					}
 				}
 				if (!fits) { return; }
 			}
 			auto& strip=strips[index];
-			strip.id=edge.id;strip.converted=edge.useElevation;strip.half=edge.totalWidth()*.5;
+			strip.id=edge.id;strip.converted=edge.useElevation;strip.mountain=mountain;strip.half=edge.totalWidth()*.5;
 			const double radius=strip.half+64;
 			int left=kLastLine,top=kLastLine,right=0,bottom=0;
 			for (int i=0;i<=count;++i)
@@ -109,7 +130,10 @@ namespace RoadTerrainFit
 							if (cell.ground==Ground::Wet) { continue; }
 							// One grid margin keeps interpolation flat across a narrow road; outside it the slope is bounded.
 							const double relief=Max(0.0,distance-half-spacing)*config.crossings_earthworkSlope;
-							cell.height=Clamp(cell.terrain,point.y-relief,point.y+relief);cell.distance=distance;
+							// 山道でさらに16m平らにすると切土が消える。山側は擁壁から斜面を立ち上げ、谷側は盛土にする。
+							const double cut = strip.mountain ? 1.2 + Max(0.,distance-half)*.95 : relief;
+							const double fill = strip.mountain ? Max(0.,distance-half)*config.crossings_earthworkSlope : relief;
+							cell.height=Clamp(cell.terrain,point.y-fill,point.y+cut);cell.distance=distance;
 						}
 					}
 				}
@@ -142,6 +166,21 @@ namespace RoadTerrainFit
 			Array<int> piers;
 			for (const auto& object : roads.objects()) { if (object.id>=0 && object.parentEdgeId==id && object.type==RoadObjectType::Pier) { piers<<object.id; } }
 			for (const int pier : piers) { roads.removeObject(pier); }
+		}
+		if (onlyEdges.empty())
+		{
+			for (const auto& route : roads.routes())
+			{
+				if (route.id < 0 || route.kind != RoadRouteKind::NationalRoute || route.number == 0) { continue; }
+				double earth=0,bridge=0,tunnel=0;
+				for (const int id : route.edgeIds)
+				{
+					const auto* edge = roads.getEdge(id);
+					if (!edge) { continue; }
+					(edge->tunnel ? tunnel : edge->useElevation ? bridge : earth) += edge->length;
+				}
+				DBG_LOG(U"[NationalRoadEarthworks] route={} earth={:.0f}m bridge={:.0f}m tunnel={:.0f}m"_fmt(route.number,earth,bridge,tunnel));
+			}
 		}
 		const auto& nodes=roads.nodes();
 		parallelRange(nodes.size(),512,[&](size_t index)
