@@ -666,9 +666,17 @@ cbuffer VehiclePaint : register(b5) { float4 g_vehiclePaint; }
 float4 VehiclePaint_PS(s3d::PSInput input) : SV_TARGET
 {
     float4 albedo=GetDiffuseColor(input.uv);
-    // Source coachwork is neutral .78/.80/.79. Glass, rubber, lamps and alloy remain unchanged.
-    float paintMask=smoothstep(.64,.76,min(albedo.r,min(albedo.g,albedo.b)));
-    paintMask*=1-smoothstep(.04,.12,max(albedo.r,max(albedo.g,albedo.b))-min(albedo.r,min(albedo.g,albedo.b)));
-    albedo.rgb*=lerp(float3(1,1,1),g_vehiclePaint.rgb/float3(.78,.80,.79),paintMask);
+    // The baked sedan and kei paint runs from sRGB (130,128,125) in shade to
+    // (215,210,205) in sunlight. Work in linear light and retain the baked occlusion.
+    float3 source = albedo.rgb;
+    float low = min(source.r,min(source.g,source.b));
+    float high = max(source.r,max(source.g,source.b));
+    float neutral = 1-smoothstep(.18,.38,(high-low)/max(.01,high));
+    float body = smoothstep(.052,.15,low)*neutral;
+    // Cold glass, chrome and white lights have no warm base coat.
+    body *= smoothstep(.001,.026,(source.r-source.b)/max(.01,high));
+    body *= 1-smoothstep(.81,.95,low);
+    float3 painted = g_vehiclePaint.rgb * dot(source,float3(.2126,.7152,.0722)) / .65;
+    albedo.rgb = lerp(source,painted,body);
     return shadeCity(input,albedo);
 }
