@@ -19,6 +19,16 @@ public:
 	void preloadModels();
 	void renderTracks(const TrainNetwork& network,const World& world,Vec3 eye,const RoadNetwork& roads);
 
+	/// @brief 駅前の樹木と舗装を街路の材質に合わせる。
+	void setStationShaders(const PixelShader& foliage,const PixelShader& pavement)
+	{
+		m_foliageShader=foliage;
+		m_pavementShader=pavement;
+	}
+	/// @brief 高架の床版・駅舎・上屋と植栽を街区と同じ影地図に描く。
+	void renderShadowCasters(const TrainNetwork& network,const World& world,Vec3 focus,double radius);
+	[[nodiscard]] uint64 geometryRevision() const { return m_geometryRevision; }
+
 	/// @brief 列車を描画する
 	void renderTrains(const Array<Train>& trains, const TrainNetwork& network, Optional<Vec3> eye = none,
 		const std::function<bool(Vec3)>& visible = {});
@@ -39,6 +49,7 @@ public:
 	/// @brief 共通道路網の断面・形状編集で軌道と施設を再構築する。
 	void clearTrackCache()
 	{
+		++m_geometryRevision;
 		m_trackMeshCache.clear(); m_distantTracks.clear(); m_stations.clear(); m_depots.clear();
 		m_facilityEdgeCount = std::numeric_limits<size_t>::max();
 	}
@@ -51,9 +62,14 @@ private:
 	{
 		std::array<Mesh,RailFacilities::Count> parts, distant;
 		Array<std::pair<Mesh,String>> signs;
+		Array<TreeInstance> trees;
 	};
 	FacilityDraw buildFacility(const RailFacilities::Geometry& geometry);
-	void drawFacility(const FacilityDraw& draw, bool distant);
+	void drawFacility(const FacilityDraw& draw,Vec3 eye,double distanceSq,bool shadow);
+	void drawInfrastructure(const TrainNetwork& network,const World& world,Vec3 eye,double shadowRadius);
+	uint64 m_geometryRevision = 0;
+	PixelShader m_foliageShader,m_pavementShader;
+	TreeInstanceRenderer m_stationTrees;
 	size_t m_facilityEdgeCount = 0;
 	HashTable<int,FacilityDraw> m_stations;
 	HashTable<int,FacilityDraw> m_depots;

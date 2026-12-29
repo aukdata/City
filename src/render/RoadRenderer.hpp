@@ -90,6 +90,8 @@ public:
 	void renderShadowCasters(Vec3 focus, double radius);
 	/// @brief Observe terrain edits before WorldRenderer consumes the dirty flags.
 	void synchronizeTerrainChanges(const World& world, const RoadNetwork& network);
+	/// @brief 駅と街路で同じ舗石の寸法、質感を使う。
+	[[nodiscard]] const PixelShader& pavementShader() const { return m_pavementPS; }
 	[[nodiscard]] uint64 geometryRevision() const { return m_geometryRevision; }
 
 	/// @brief 信号機を描画する

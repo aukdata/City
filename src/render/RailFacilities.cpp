@@ -1,7 +1,6 @@
 ﻿#include "RailFacilities.hpp"
 #include "RailStructure.hpp"
 #include "../gen/GenerationSettings.hpp"
-#include "TreeGeometry.hpp"
 
 namespace RailFacilities
 {
@@ -34,7 +33,14 @@ namespace RailFacilities
 			for (auto& point : corners) { point.y = groundAt(world,point) + lift; }
 			constexpr double kPavingThickness = .08;
 			const Vec3 down{0,-kPavingThickness,0};
+			const size_t top = mesh.vertices.size();
 			BridgeStructure::quad(mesh,corners[0],corners[3],corners[2],corners[1]);
+			// 舗石の目地は4mごとの地形分割と無関係に、広場・通路それぞれの軸で連続させる。
+			for (size_t i=top; i<mesh.vertices.size(); ++i)
+			{
+				const Vec3 delta=Vec3{mesh.vertices[i].pos}-frame.origin;
+				mesh.vertices[i].tex=Float2{static_cast<float>(delta.dot(frame.right)),static_cast<float>(delta.dot(frame.along))};
+			}
 			BridgeStructure::quad(mesh,corners[0] + down,corners[1] + down,corners[2] + down,corners[3] + down);
 			for (size_t i = 0; i < corners.size(); ++i)
 			{
@@ -42,19 +48,17 @@ namespace RailFacilities
 				BridgeStructure::quad(mesh,corners[i],corners[next],corners[next] + down,corners[i] + down);
 			}
 		}
-		/// @brief 駅前の植栽にも分岐した幹と樹冠を使い、広場の座標ごとに樹形を変える。
-		void tree(Geometry& geometry,Vec3 base,double height)
+		/// @brief 植栽は位置と樹形だけを持ち、街路樹と同じ枝葉と遠景モデルを共有する。
+		void tree(Geometry& geometry,Vec3 base,double height,bool shrub=false)
 		{
-			const uint32 seed=static_cast<uint32>(Abs(base.x*7+base.z*13))%113;
-			auto parts=TreeGeometry::build(seed,false,false,false);
-			for (auto* part : {&parts.wood,&parts.leaves})
-			{
-				part->scale(height*.85,height,height*.85);
-				part->translate(Float3{base});
-			}
-			TreeGeometry::append(geometry.parts[Timber],parts.wood);
-			TreeGeometry::append(geometry.parts[Greenery],parts.leaves);
+			const uint32 seed=static_cast<uint32>(Abs(base.x*71+base.z*137));
+			const float angle=static_cast<float>(seed%360)*static_cast<float>(1_deg);
+			const float h=static_cast<float>(height*(.91+.017*(seed%12)));
+			const float width=h*(shrub ? 1.55f : .88f);
+			const uint8 model=shrub ? TreeInstanceRenderer::kShrubModel : static_cast<uint8>((seed/7)%4);
+			geometry.trees << TreeInstance{{Float4{static_cast<float>(base.x),static_cast<float>(base.y),static_cast<float>(base.z),width},Float4{h,Cos(angle),Sin(angle),0}},model,static_cast<uint8>(seed%2)};
 		}
+
 		/// @brief 主要駅の駅前広場。街路側にバス・タクシーの回転広場、駅側に植栽のある歩行者の広場を置く。
 		void transitPlaza(Geometry& geometry,const World& world,const RailwaySite::Frame& station,const StationForecourt& site)
 		{
@@ -96,11 +100,19 @@ namespace RailFacilities
 			{
 				position.y += ground(position.x,position.z); box(geometry.parts[material],surface,position,size);
 			};
-			const auto plant = [&](double x,double z,double height)
+			const auto plant = [&](double x,double z,double height,double soil,bool shrub=false)
 			{
-				Vec3 base = surface.point(x,0,z); base.y = groundAt(world,base); tree(geometry,base,height);
+				Vec3 base = surface.point(x,0,z);
+				base.y = groundAt(world,base) + soil;
+				tree(geometry,base,height,shrub);
 			};
-			for (double z = island.y + 3; z < island.y + island.h - 1; z += 6.5) { plant(island.x + island.w * .5,z,6.5); }
+			for (double z = island.y + 3; z < island.y + island.h - 1; z += 6.5)
+			{
+				const double x = island.center().x;
+				plant(x,z,6.5,.17);
+				for (const double side : {-1.,1.})
+				for (const double dz : {-.9,0.,.9}) { plant(x + side*1.15,z+dz,.91,.16,true); }
+			}
 			// 外周の停車帯。歩行者の広場側はバス、街路側はタクシーと一般車が使う。
 			const double busLine = circle.x + circle.w - 3.2, taxiLine = circle.x + 2.6;
 			for (const double x : {busLine,taxiLine}) { region(WhiteLine,{x,circle.y + 4,.12,circle.h - 8},.055); }
@@ -131,7 +143,9 @@ namespace RailFacilities
 			for (const double row : rows)
 			for (double z = 11; z < depth - 9; z += 8.5)
 			{
-				furniture(Concrete,{row,.30,z},{3.0,.60,3.6}); furniture(Greenery,{row,.68,z},{2.6,.28,3.2}); plant(row,z,6.0);
+				furniture(Concrete,{row,.30,z},{3.0,.60,3.6}); furniture(Greenery,{row,.68,z},{2.6,.28,3.2}); plant(row,z,6.0,.8);
+				for (const double side : {-1.,1.})
+				for (const double dx : {-.75,0.,.75}) { plant(row+dx,z+side*.96,.68,.80,true); }
 				for (const double side : {-1.0,1.0}) { furniture(Timber,{row + side * 1.95,.48,z},{.5,.10,2.8}); furniture(Steel,{row + side * 1.95,.26,z},{.1,.36,2.2}); }
 			}
 			furniture(Steel,{walkLeft + 6.0,2.4,7.0},{.16,4.8,.16}); furniture(Light,{walkLeft + 6.0,4.6,7.0},{1.1,1.1,.22});

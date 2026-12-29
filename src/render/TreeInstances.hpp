@@ -29,6 +29,8 @@ public:
 	void clear();
 	/// @brief 配置済みの木をタイルと個体ごとの距離で3段階に振り分ける。配置生成は行わない。
 	void append(const Array<TreeInstance>& trees, Point chunk, Vec2 heights, Vec3 eye, double renderDistance = RenderDistance::kDefault);
+	/// @brief 駅前などチャンク境界をまたぐ少数の植栽も個体ごとに同じ距離で切り替える。
+	void appendLocal(const Array<TreeInstance>& trees, Vec3 eye);
 	/// @brief 全原型・LOD の枝葉を含む保守的な境界。GPU生成は行わない。
 	[[nodiscard]] static Box bounds(const TreeInstance& tree);
 	/// @brief 影描画では呼び出し元の深度ピクセルシェーダーを保持する。
@@ -40,6 +42,7 @@ public:
 	static constexpr uint32 kNearCapacity = 64, kFarCapacity = 1024;
 
 private:
+	void appendVisible(const Array<TreeInstance>& trees, Vec3 eye, double renderDistance, const std::array<bool, 16>* nearTiles);
 	static constexpr size_t kBucketCount = kModelCount * 2 * 3;
 	struct NearBuffer { std::array<TreeTransform, kNearCapacity> values; };
 	struct FarBuffer { std::array<TreeTransform, kFarCapacity> values; };

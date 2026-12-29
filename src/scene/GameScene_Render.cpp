@@ -239,7 +239,7 @@ void GameScene::renderWorld()
 		m_cityLighting.setAutumn(m_autumnOverride.value_or(autumn));
 		m_cityLighting.setOvercast(m_overcast);
 		m_cityLighting.update(m_camera.camera3D(), m_camera.focusPoint(), sunDir, sky.dayFactor,
-			m_worldRenderer.shadowRevision() + m_roadRenderer.geometryRevision(), [this](Vec3 focus, double radius)
+			m_worldRenderer.shadowRevision() + m_roadRenderer.geometryRevision() + m_trainRenderer.geometryRevision(), [this](Vec3 focus, double radius)
 		{
 			if (m_underground)
 			{
@@ -247,9 +247,11 @@ void GameScene::renderWorld()
 			}
 			m_worldRenderer.renderShadowCasters(focus, radius);
 			m_roadRenderer.renderShadowCasters(focus, radius);
+			m_trainRenderer.renderShadowCasters(m_trainNetwork,m_world,focus,radius);
 			m_roadRenderer.drawSignals(
 				m_network, *m_simGraph, m_world, m_vehicleManager.trafficLights(), m_clock.now, focus);
 		}, dynamicCasters);
+		m_trainRenderer.setStationShaders(m_cityLighting.foliageShader(),m_roadRenderer.pavementShader());
 		m_worldRenderer.setBuildingShader(m_cityLighting.buildingShader());
 		m_worldRenderer.setTerrainShader(m_cityLighting.terrainShader());
 		m_worldRenderer.setLandscapeShaders(m_cityLighting.fieldShader(),m_cityLighting.paddyShader(),m_cityLighting.foliageShader());

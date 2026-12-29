@@ -126,6 +126,21 @@ Mesh TrainRenderer::buildTrackMesh(const TrackEdge& edge, const CubicBezier& bez
 
 void TrainRenderer::renderTracks(const TrainNetwork& network,const World& world,Vec3 eye,[[maybe_unused]] const RoadNetwork& roads)
 {
+	drawInfrastructure(network,world,eye,0);
+	renderTrains(m_parkedTrains,network,eye);
+}
+
+void TrainRenderer::renderShadowCasters(const TrainNetwork& network,const World& world,Vec3 focus,double radius)
+{
+	drawInfrastructure(network,world,focus,radius);
+}
+
+void TrainRenderer::drawInfrastructure(const TrainNetwork& network,const World& world,Vec3 eye,double shadowRadius)
+{
+	const bool shadow=shadowRadius>0;
+	const double trackRange=shadow ? shadowRadius+32 : 5000;
+	const double stationRange=shadow ? shadowRadius+180 : 2500;
+	m_stationTrees.clear();
 	// 線路はエッジ単位でメッシュキャッシュし、未構築分だけ初回描画時に生成する。
 	Profiler::EnableAssetCreationWarning(false);
 
@@ -135,7 +150,7 @@ void TrainRenderer::renderTracks(const TrainNetwork& network,const World& world,
 	{
 		if (!edge.isValid() || !edge.isRoadbedBuilt() || (edge.edgeState != EdgeState::Open && edge.edgeState != EdgeState::Existing)) continue;
 		const Vec3 center=(network.getNode(edge.nodeA)->position+network.getNode(edge.nodeB)->position)*.5;
-		if (Vec2{center.x-eye.x,center.z-eye.z}.length()>5000+edge.length*.5) { continue; }
+		if (Vec2{center.x-eye.x,center.z-eye.z}.length()>trackRange+edge.length*.5) { continue; }
 		const auto bez = network.getBezier(edge.id);
 		if (!bez) continue;
 
@@ -149,23 +164,24 @@ void TrainRenderer::renderTracks(const TrainNetwork& network,const World& world,
 
 	if (m_facilityEdgeCount != network.edges().size())
 	{
+		++m_geometryRevision;
 		m_stations.clear(); m_depots.clear(); m_facilityEdgeCount = network.edges().size();
 		m_parkedTrains = RailFacilities::parkedTrains(network);
 	}
 	for (const auto& node : network.nodes())
 	{
-		if (!node.isPassengerStation() || node.position.distanceFromSq(eye) > Square(2500.0)) { continue; }
+		if (!node.isPassengerStation() || node.position.distanceFromSq(eye) > Square(stationRange)) { continue; }
 		if (!m_stations.contains(node.id)) { m_stations.emplace(node.id,buildFacility(RailFacilities::station(network,world,node.id))); }
-		drawFacility(m_stations[node.id], node.position.distanceFromSq(eye) > 500 * 500);
+		drawFacility(m_stations[node.id],eye,node.position.distanceFromSq(eye),shadow);
 	}
 	for (const auto& depot : network.depots())
 	{
 		const auto* node = network.getNode(depot.throatNodeId);
-		if (!node || node->position.distanceFromSq(eye) > Square(2500.0)) { continue; }
+		if (!node || node->position.distanceFromSq(eye) > Square(stationRange)) { continue; }
 		if (!m_depots.contains(depot.stationNodeId)) { m_depots.emplace(depot.stationNodeId,buildFacility(RailFacilities::depot(network,world,depot))); }
-		drawFacility(m_depots[depot.stationNodeId], node->position.distanceFromSq(eye) > 500 * 500);
+		drawFacility(m_depots[depot.stationNodeId],eye,node->position.distanceFromSq(eye),shadow);
 	}
-	renderTrains(m_parkedTrains,network,eye);
+	m_stationTrees.draw(m_foliageShader,shadow);
 }
 
 void TrainRenderer::renderTrains(const Array<Train>& trains, const TrainNetwork& network, Optional<Vec3> eye,
@@ -195,6 +211,7 @@ void TrainRenderer::renderTrains(const Array<Train>& trains, const TrainNetwork&
 
 void TrainRenderer::invalidateTrackCache(int edgeId)
 {
+	++m_geometryRevision;
 	m_trackMeshCache.erase(edgeId);
 	m_distantTracks.erase(edgeId);
 }
@@ -208,6 +225,7 @@ Model& TrainRenderer::ensureModel(const String& stem, int level)
 TrainRenderer::FacilityDraw TrainRenderer::buildFacility(const RailFacilities::Geometry& geometry)
 {
 	FacilityDraw result;
+	result.trees=geometry.trees;
 	for (size_t material = 0; material < RailFacilities::Count; ++material)
 	{
 		if (!geometry.parts[material].indices.isEmpty())
@@ -233,14 +251,22 @@ TrainRenderer::FacilityDraw TrainRenderer::buildFacility(const RailFacilities::G
 	}
 	return result;
 }
-void TrainRenderer::drawFacility(const FacilityDraw& draw, bool distant)
+void TrainRenderer::drawFacility(const FacilityDraw& draw,Vec3 eye,double distanceSq,bool shadow)
 {
+	const bool distant=distanceSq>Square(500.);
+	m_stationTrees.appendLocal(draw.trees,eye);
 	for (size_t material = 0; material < RailFacilities::Count; ++material)
 	{
 		const auto& mesh = distant ? draw.distant[material] : draw.parts[material];
-		if (!mesh.isEmpty()) { mesh.draw(RailFacilities::color(material)); }
+		if (mesh.isEmpty()) { continue; }
+		if (shadow && (material==RailFacilities::Paving || material==RailFacilities::WhiteLine
+			|| material==RailFacilities::Asphalt || material==RailFacilities::Tactile)) { continue; }
+		Optional<ScopedCustomShader3D> shader;
+		if (!shadow && material==RailFacilities::Paving && m_pavementShader) { shader.emplace(m_pavementShader); }
+		if (!shadow && material==RailFacilities::Greenery && m_foliageShader) { shader.emplace(m_foliageShader); }
+		mesh.draw(RailFacilities::color(material));
 	}
-	if (distant) { return; }
+	if (distant || shadow) { return; }
 	const ScopedRenderStates3D twoSided{RasterizerState::SolidCullNone};
 	for (const auto& [board,name] : draw.signs)
 	{
