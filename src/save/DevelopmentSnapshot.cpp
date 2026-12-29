@@ -126,7 +126,7 @@ namespace
 
 	bool validPatch(const LandPatch& patch)
 	{
-		if (static_cast<uint8>(patch.type) > static_cast<uint8>(LandPatchType::CycleParking)
+		if (static_cast<uint8>(patch.type) > static_cast<uint8>(LandPatchType::ServiceCourt)
 			|| !std::isfinite(patch.elevationOffset) || patch.polygon.size() > kMaxVerticesPerPatch)
 		{
 			return false;

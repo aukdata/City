@@ -160,11 +160,12 @@ namespace
 	/// @brief 田畑のUVに載せる区画番号の数と間隔。間隔は1区画の大きさより十分広い。
 	constexpr uint32 kFieldVariants = 32;
 	constexpr double kFieldVariantSpan = 1024;
-	int landPatchMaterialKey(LandPatchType type, [[maybe_unused]] uint64 seed)
+	int landPatchMaterialKey(LandPatchType type, uint64 seed)
 	{
 		switch (type)
 		{
 		case LandPatchType::ParcelAsphalt: return 119;
+		case LandPatchType::ServiceCourt: return seed%5==0 ? 120 : 119;
 		case LandPatchType::CycleParking: return 120;
 		case LandPatchType::OpenParking: return 119;
 		case LandPatchType::ParcelGravel:  return 120;
@@ -311,6 +312,9 @@ namespace
 	template<class HeightSource>
 	void appendPublicGreen(LandscapeGeometry& groups, const HeightSource& world,
 		const LandPatch& patch, const Array<LandRoadMask>& roadMasks);
+	template<class HeightSource>
+	void appendServiceCourt(LandscapeGeometry& groups,const HeightSource& world,const LandPatch& patch,
+		const Array<LandRoadMask>& roadMasks);
 	template<class HeightSource>
 	void appendParcelLandscape(LandscapeGeometry& groups, const HeightSource& world,
 		const Chunk& chunk, const LandPatch& patch, const Array<LandRoadMask>& roadMasks);
@@ -608,7 +612,7 @@ namespace
 			|| patch.type == LandPatchType::FarmTrack || patch.type == LandPatchType::IrrigationDitch
 			|| patch.type == LandPatchType::Seawall || patch.type == LandPatchType::ParcelAsphalt
 			|| patch.type == LandPatchType::ParcelGravel || patch.type == LandPatchType::GardenSoil || patch.type == LandPatchType::OpenParking
-			|| patch.type == LandPatchType::CycleParking);
+			|| patch.type == LandPatchType::CycleParking || patch.type==LandPatchType::ServiceCourt);
 		if (groups.surfaces && drawSurface)
 		{
 			int materialKey = landPatchMaterialKey(patch.type, patch.materialVariant);
@@ -636,6 +640,7 @@ namespace
 		const float cz = static_cast<float>(bounds.y + bounds.h * 0.5);
 		const float baseY = static_cast<float>(world.sampleHeight(cx, cz)) + patch.elevationOffset;
 
+		if (patch.type==LandPatchType::ServiceCourt) { appendServiceCourt(groups,world,patch,roadMasks); }
 		if (groups.planting && patch.type==LandPatchType::GardenSoil && patch.sourceParcelKey<0 && patch.polygon.size()>=3)
 		{
 			appendPublicGreen(groups,world,patch,roadMasks);
@@ -1000,6 +1005,145 @@ namespace
 		const double scale=GenerationSettings::get().vegetation_parkScaleMinimum+(variation%11)*GenerationSettings::get().vegetation_parkScaleVariationStep;
 		appendLandscapeTree(groups,position,groundY,variation,4.8*scale,4.8*heightScale*scale,false);
 	}
+	/// @brief 車路を取れなかった商業地の裏。店側を開けて物置・空調設備・植込みを境界に寄せる。
+	template<class HeightSource>
+	void appendServiceCourt(LandscapeGeometry& groups,const HeightSource& world,const LandPatch& patch,
+		const Array<LandRoadMask>& roadMasks)
+	{
+		const auto& p=patch.polygon;
+		if (p.size()!=4 || roadMasks.any([&](const auto& road){ return Polygon{p}.intersects(road.shape); })) { return; }
+		const double width=p[0].distanceFrom(p[1]),depth=p[0].distanceFrom(p[3]);
+		if (width<4.3 || depth<5.5) { return; }
+		const uint32 seed=patch.materialVariant;
+		const Vec2 axis=(p[1]-p[0])/width,along=(p[3]-p[0])/depth;
+		const float angle=static_cast<float>(Atan2(axis.y,axis.x));
+		const auto point=[&](double x,double z) { return p[0]+axis*((seed&1) ? width-x : x)+along*z; };
+		const auto ground=[&](double x,double z)
+		{
+			const Vec2 q=point(x,z);
+			return world.sampleHeight(static_cast<float>(q.x),static_cast<float>(q.y));
+		};
+		const auto box=[&](int key,double x,double z,double y,double w,double h,double d)
+		{
+			if (!groups.surfaces) { return; }
+			const Vec2 q=point(x,z);
+			appendRotatedBox(groups[key],static_cast<float>(q.x),static_cast<float>(y),static_cast<float>(q.y),
+				static_cast<float>(w),static_cast<float>(h),static_cast<float>(d),angle);
+		};
+		// 継ぎ目ごとに天端を段違いにし、傾斜のある裏道でもブロック塀の下が浮かないようにする。
+		const auto wall=[&](bool back,double start,double run)
+		{
+			const int n=static_cast<int>(Ceil(run/2.2));
+			const double pitch=run/n,height=.74+.17*((seed>>3)%4);
+			for (int i=0;i<n;++i)
+			{
+				const double s=start+(i+.5)*pitch;
+				const double x=back ? s : .14,z=back ? depth-.14 : s;
+				const double top=ground(x,z)+height;
+				box(117,x,z,top-(height+.24)*.5,back ? pitch-.014 : .16,height+.24,back ? .16 : pitch-.014);
+				box(123,x,z,top+.04,back ? pitch : .22,.08,back ? .22 : pitch);
+			}
+		};
+		wall(true,.05,width-.1);
+		if (seed%3!=0) { wall(false,1.25,depth-1.5); }
+
+		const bool garden=seed%5==0;
+		const double bedRadius=Min({2.,depth*.22,width*.17});
+		const double room=Min(width-(width>7. || garden ? bedRadius*2.+1.2 : 1.7),Min(width*.57+1.,6.8));
+		const double length=Min(depth*.48,3.9);
+		const double left=.55,front=depth-length-.58;
+		const double cx=left+room*.5,cz=front+length*.5;
+		if (!garden && groups.surfaces)
+		{
+			// 折板屋根の下に巻き上げ戸を収める。店舗によっては土間を開放した荷捌き用の庇。
+			const double base=ground(cx,cz)+.08,roof=base+2.32+.16*((seed>>5)%4);
+			const bool open=(seed>>4)%4==1;
+			const int color=140+static_cast<int>((seed>>12)%2);
+			if (!open)
+			{
+				box(color,cx,cz,(base+roof-.48)*.5,room,roof-base+.48,length);
+				box(115,cx,front-.025,(base+roof-.23)*.5,room-.36,roof-base-.23,.09);
+				box(117,cx,front-.08,(base+roof-.3)*.5,room-.5,roof-base-.36,.07);
+				for (int i=1;i<7;++i) { box(123,cx,front-.13,base+i*.29,room-.5,.028,.04); }
+			}
+			else
+			{
+				for (double x : {left+.08,left+room-.08})
+				for (double z : {front+.08,front+length-.08})
+				{
+					const double bottom=ground(x,z);
+					box(115,x,z,(bottom+roof)*.5,.10,roof-bottom,.10);
+				}
+				box(141,cx,front+length,(base+roof-.3)*.5,room,roof-base+.3,.12);
+			}
+			const int metal=(seed>>11)%3==0 ? 142 : (seed>>11)%3==1 ? 108 : 145;
+			box(metal,cx,cz,roof,room+.32,.16,length+.38);
+			for (double x=left+.14;x<left+room;x+=.58) { box(123,x,cz,roof+.09,.055,.045,length+.35); }
+			box(115,cx,front-.21,roof-.10,room+.32,.12,.12);
+			box(123,left+.08,front-.21,(base+roof)*.5,.09,roof-base,.09);
+		}
+		// 室外機を架台に載せ、吸込グリルと天面のファンを分ける。
+		const int count=Min(2+static_cast<int>((seed>>8)%3),static_cast<int>((width-1.1)/1.32));
+		if (!garden && groups.surfaces)
+		{
+			for (int i=0;i<count;++i)
+			{
+				const double x=.98+i*1.32,z=1.14,base=ground(x,z)+.08;
+				box(123,x,z,base,1.22,.25,.96);
+				box(107,x,z,base+.73,1.08,1.22,.8);
+				box(108,x,z-.409,base+.79,.95,.86,.04);
+				for (int j=0;j<4;++j) { box(117,x,z-.435,base+.51+j*.18,1.,.036,.04); }
+				box(115,x,z,base+1.35,.66,.04,.62);
+				box(123,x,z,base+1.38,.44,.04,.41);
+			}
+		}
+		// 奥行の深い土間には、荷受けの軒下と台車用の床、排水溝を続ける。
+		if (!garden && groups.surfaces && depth>10. && width>7.5)
+		{
+			const double run=Min(4.1,front-2.6);
+			const double apron=front-run*.5;
+			const double roof=ground(cx,cz)+2.25;
+			const double floor=ground(cx,apron);
+			box(141,cx,apron,floor-.05,room+.25,.32,run+.15);
+			box(108,cx,apron,roof,room+.21,.13,run+.06);
+			for (double x : {left+.08,left+room-.08})
+			{
+				const double base=ground(x,front-run);
+				box(115,x,front-run,(base+roof)*.5,.10,roof-base,.10);
+			}
+			for (double x=left+.2;x<left+room;x+=.99) { box(123,x,apron,roof+.085,.055,.055,run); }
+			box(115,cx,front-run,roof-.09,room+.22,.15,.09);
+			box(123,cx,front-run-.23,ground(cx,front-run-.23)+.045,room+.1,.07,.21);
+			for (int i=0;i<2;++i)
+			{
+				const double x=left+.84+i*1.17,z=front-.86;
+				box(116,x,z,floor+.65,.98,1.08,.88);
+				box(123,x,z,floor+1.25,1.04,.13,.95);
+			}
+		}
+		// 路地側の隅に植込みを寄せ、中央は通り抜けや荷運びのために空ける。
+		const auto planter=[&](double x,double z,double radius,uint32 hash)
+		{
+			const float base=ground(x,z);
+			box(117,x,z,base+.05,radius*1.75,.48,radius*1.75);
+			box(106,x,z,base+.3,radius*1.66,.16,radius*1.66);
+			if (groups.planting)
+			{
+				appendLandscapeTree(groups,point(x,z),base+.31f,hash,radius*1.85,radius*2.7+1.3,false);
+			}
+		};
+		if (garden || width>7.)
+		{
+			planter(width-bedRadius-.34,depth-bedRadius-.42,bedRadius,seed);
+		}
+		if (garden)
+		{
+			planter(width*.31,depth*.42,Min(2.5,width*.24),seed+19);
+			if (width>9.) { planter(width*.63,depth*.28,Min(1.6,depth*.19),seed+41); }
+			box(105,cx,depth-.83,ground(cx,depth-.83)+.41,room-.45,.36,.47);
+		}
+	}
+
 	/// @brief 住区公園・緑道に植樹する。歩道との離隔を確保し、既存の樹木 LOD を共有する。
 	template<class HeightSource>
 	void appendPublicGreen(LandscapeGeometry& groups, const HeightSource& world,

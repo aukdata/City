@@ -2951,7 +2951,7 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 			if (!edge || access.metres(*edge,b.edgeT*edge->length)>500.) { continue; }
 			const Vec2 inward{-Sin(b.angle),Cos(b.angle)};
 			const Vec2 rearWall=cellCenterXZ(coord,cell.x,cell.y)+Vec2{b.offsetX,b.offsetZ}+inward*(b.depth()*.5);
-			for (const double gap : {8.,13.,18.})
+			for (const double gap : {8.,13.,18.,4.5})
 			{
 				const Vec2 center=rearWall+inward*gap;
 				Point owner; int col,row;
@@ -2959,14 +2959,27 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 				auto* target=m_world.getChunk(owner);
 				if (!target || target->zoneMap[{col,row}]!=ZoneType::Commercial) { continue; }
 				bool planted=false;
-				for (const double half : {6.5,4.6,3.4})
+				for (const Vec2 half : {Vec2{5.,4.},Vec2{3.,3.},Vec2{2.2,2.8}})
 				{
-					const auto quad=ParcelGeometry::rectangle(center,half,half*.86,b.angle);
-					if (!available(quad) || !dryLot(quad,1.2)) { continue; }
+					auto quad=ParcelGeometry::rectangle(center,half.x,half.y,b.angle);
+					if (!available(quad) || !dryLot(quad,1.)) { continue; }
+					// 店の裏口寄りから敷地境界へ広げる。通路と隣地を残し、各辺を独立に伸ばす。
+					const Vec2 along{inward.y,-inward.x};
+					for (const int side : {0,2,1,3})
+					{
+						const Vec2 outward=side==0 ? -inward : side==2 ? inward : side==1 ? along : -along;
+						for (const double stepM : {3.6,1.8,.9,.45})
+						{
+							auto next=quad;
+							next[side]+=outward*stepM;
+							next[(side+1)%4]+=outward*stepM;
+							if (available(next) && dryLot(next,1.)) { quad=next; }
+						}
+					}
 					LandPatch patch;
-					patch.type=LandPatchType::GardenSoil;
+					patch.type=LandPatchType::ServiceCourt;
 					patch.polygon.assign(quad.begin(),quad.end());
-					patch.materialVariant=settlementCellHash(m_seed,edge->id,col,row);
+					patch.materialVariant=settlementCellHash(m_seed,edge->id,static_cast<int>(Floor(rearWall.x)),static_cast<int>(Floor(rearWall.y)));
 					for (const auto& existing : target->landPatches) { patch.id=Max(patch.id,existing.id); }
 					++patch.id;
 					target->landPatches << std::move(patch);
