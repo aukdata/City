@@ -82,20 +82,63 @@ namespace RailFacilities
 					}
 				}
 			};
-			const auto frame = [&](Material material,RectF area,double width,double lift)
+			// 車道を底に、外周の歩道と中央島を載せる。隅切りの縁石にも厚みを付ける。
+			const double radius=Min(9.8,circle.h*.30);
+			const double nose=island.w*.5;
+			const auto top=[&](Vec2 at,double lift)
 			{
-				region(material,{area.x,area.y,area.w,width},lift); region(material,{area.x,area.y + area.h - width,area.w,width},lift);
-				region(material,{area.x,area.y + width,width,area.h - width * 2},lift); region(material,{area.x + area.w - width,area.y + width,width,area.h - width * 2},lift);
+				Vec3 p=surface.point(at.x,0,at.y);
+				p.y=groundAt(world,p)+lift;
+				return p;
+			};
+			const auto corner=[&](Material material,Vec2 pivot,Vec2 signs,double r,bool outer)
+			{
+				const double height=outer ? .12 : .17;
+				const Vec2 apex=outer ? pivot+signs*r : pivot;
+				const auto radial=[&](int section)
+				{
+					const double angle=section*(Math::HalfPi/12.);
+					return Vec2{signs.x*Cos(angle),signs.y*Sin(angle)};
+				};
+				for (int i=0;i<12;++i)
+				{
+					Vec2 u=radial(i),v=radial(i+1);
+					if ((signs.x==signs.y)!=outer) { std::swap(u,v); }
+					const Vec2 a=pivot+u*r,b=pivot+v*r;
+					auto& fill=geometry.parts[material];
+					const uint32 base=static_cast<uint32>(fill.vertices.size());
+					const Float3 normal{(top(a,height)-top(apex,height)).cross(top(b,height)-top(apex,height)).normalized()};
+					for (const Vec2 p : {apex,a,b}) { fill.vertices << Vertex3D{Float3{top(p,height)},normal,Float2{p}}; }
+					fill.indices << TriangleIndex32{base,base+1,base+2};
+					const double edgeRadius=r+(outer ? -kCurbWidth : kCurbWidth);
+					const Vec2 c=pivot+u*edgeRadius,d=pivot+v*edgeRadius;
+					const double y=height+.025;
+					BridgeStructure::quad(geometry.parts[Concrete],top(a,y),top(c,y),top(d,y),top(b,y));
+					BridgeStructure::quad(geometry.parts[Concrete],top(c,y),top(c,.02),top(d,.02),top(d,y));
+				}
 			};
 			region(Asphalt,circle,.045);
-			frame(Concrete,circle.stretched(kCurbWidth),kCurbWidth,.15);
-			region(Paving,{left,0,kEdgeWalk - kCurbWidth,depth},.12);
-			region(Paving,{left + kEdgeWalk - kCurbWidth,0,circle.w + kCurbWidth,kEdgeWalk - kCurbWidth},.12);
-			region(Paving,{left + kEdgeWalk - kCurbWidth,depth - kEdgeWalk + kCurbWidth,circle.w + kCurbWidth,kEdgeWalk - kCurbWidth},.12);
-			const double walkLeft = circle.x + circle.w + kCurbWidth;
-			region(Paving,{walkLeft,0,right - walkLeft,depth},.12);
-			// 島は縁石で囲い、芝と低木、高木を植える。
-			region(Greenery,island,.17); frame(Concrete,island.stretched(kCurbWidth),kCurbWidth,.19);
+			for (const double sx : {-1.,1.})
+			{
+				const double cx=circle.center().x+sx*(circle.w*.5-radius);
+				const double x=circle.center().x+sx*(circle.w*.5-kCurbWidth*.5);
+				region(Concrete,{x-kCurbWidth*.5,circle.y+radius,kCurbWidth,circle.h-2*radius},.145);
+				region(Concrete,{island.center().x+sx*(nose+kCurbWidth*.5)-kCurbWidth*.5,island.y+nose,kCurbWidth,island.h-2*nose},.195);
+				for (const double sz : {-1.,1.})
+				{
+					const double cy=circle.center().y+sz*(circle.h*.5-radius);
+					corner(Paving,{cx,cy},{sx,sz},radius,true);
+					corner(Greenery,{island.center().x,island.center().y+sz*(island.h*.5-nose)},{sx,sz},nose,false);
+				}
+				const double y=circle.center().y+sx*(circle.h*.5-kCurbWidth*.5);
+				region(Concrete,{circle.x+radius,y-kCurbWidth*.5,circle.w-2*radius,kCurbWidth},.145);
+			}
+			region(Paving,{left,0,kEdgeWalk,depth},.12);
+			region(Paving,{left+kEdgeWalk,0,circle.w,kEdgeWalk},.12);
+			region(Paving,{left+kEdgeWalk,depth-kEdgeWalk,circle.w,kEdgeWalk},.12);
+			const double walkLeft=circle.x+circle.w;
+			region(Paving,{walkLeft,0,right-walkLeft,depth},.12);
+			region(Greenery,{island.x,island.y+nose,island.w,island.h-2*nose},.17);
 			const auto ground = [&](double x,double z) { return groundAt(world,surface.point(x,0,z)) - surface.origin.y; };
 			const auto furniture = [&](Material material,Vec3 position,Vec3 size)
 			{
@@ -114,16 +157,53 @@ namespace RailFacilities
 				for (const double side : {-1.,1.})
 				for (const double dz : {-.9,0.,.9}) { plant(x + side*1.15,z+dz,.91,.16,true); }
 			}
-			// 外周の停車帯。歩行者の広場側はバス、街路側はタクシーと一般車が使う。
-			const double busLine = circle.x + circle.w - 3.2, taxiLine = circle.x + 2.6;
-			for (const double x : {busLine,taxiLine}) { region(WhiteLine,{x,circle.y + 4,.12,circle.h - 8},.055); }
-			for (double z = circle.y + 4; z <= circle.y + circle.h - 4 + .01; z += (circle.h - 8) / 3) { region(WhiteLine,{busLine,z - .06,3.0,.12},.055); }
-			for (double z = circle.y + 4; z <= circle.y + circle.h - 4 + .01; z += (circle.h - 8) / 6) { region(WhiteLine,{circle.x + .2,z - .06,2.4,.12},.055); }
+			// 左側通行で島を時計回りに回る。端の曲線は大型車の旋回用に空けておく。
+			const Vec2 center=circle.center();
+			const Vec3 deltaToStreet=site.streetAccess-surface.origin;
+			const Vec2 gate{deltaToStreet.dot(surface.right),deltaToStreet.dot(surface.along)};
+			const double run=circle.h-2*radius;
+			const double busSpan=run+2.;
+			const int stops=Max(1,static_cast<int>(busSpan/11.5));
+			const double busLine=circle.x+circle.w-3.2;
+			const auto bay=[&](double x,double width,double first,double last)
+			{
+				for (double z=first;z<last-.1;z+=1.5)
+				{
+					region(WhiteLine,{x-.065,z,.13,Min(1.,last-z)},.073);
+				}
+				for (const double z : {first,last}) { region(WhiteLine,{Min(x,x+width),z-.065,Abs(width),.13},.073); }
+			};
+			for (int i=0;i<stops;++i)
+			{
+				const double first=center.y+busSpan*(static_cast<double>(i)/stops-.5);
+				bay(busLine,2.95,first,first+busSpan/stops-.16);
+			}
+			// 街路からの出入口と離した位置に長さ 6m の乗降枠を取る。
+			// 広場の奥行きが後で広がっても、通りと直交する出入口の位置を優先する。
+			const double inset=radius+RailwaySite::kTransitApproachWidth*.5;
+			const double gateZ=gate.x<circle.x ? Clamp(gate.y,circle.y+inset,circle.y+circle.h-inset) : center.y;
+			const double taxiZ=center.y+(gateZ>=center.y ? -1. : 1.)*(run*.5-2.6);
+			const bool taxi=Abs(taxiZ-gateZ)>RailwaySite::kTransitApproachWidth*.5+3.4;
+			if (taxi) { bay(circle.x+2.65,-2.4,taxiZ-3.,taxiZ+3.); }
+			const auto arrow=[&](Vec2 at,Vec2 direction)
+			{
+				const Vec2 side{direction.y,-direction.x};
+				const auto strip=[&](double from,double to,double w0,double w1)
+				{
+					const Vec2 a=at+direction*from,b=at+direction*to;
+					BridgeStructure::quad(geometry.parts[WhiteLine],top(a-side*w0,.078),top(b-side*w1,.078),
+						top(b+side*w1,.078),top(a+side*w0,.078));
+				};
+				strip(-1.55,.35,.105,.105);
+				strip(.35,1.48,.63,.035);
+			};
+			arrow({busLine-2.55,center.y},{0,-1});
+			for (const double sign : {-1.,1.}) { arrow({center.x,center.y+sign*(circle.h*.5-4.1)},{sign,0}); }
 			// バス乗り場ごとの上屋と標柱。
 			const double shelterX = walkLeft + 1.7;
-			for (int stop = 0; stop < 3; ++stop)
+			for (int stop = 0; stop < stops; ++stop)
 			{
-				const double z = circle.y + 4 + (circle.h - 8) * (stop + .5) / 3;
+				const double z=center.y+busSpan*((stop+.5)/stops-.5);
 				furniture(Roof,{shelterX,2.75,z},{2.6,.14,7.0});
 				for (const double side : {-1.,1.}) { furniture(Steel,{shelterX+side*1.28,2.75,z},{.08,.26,7.02}); }
 				for (int panel=-3; panel<=3; ++panel) { furniture(Sash,{shelterX,2.83,z+panel},{2.54,.045,.05}); }
@@ -174,24 +254,39 @@ namespace RailFacilities
 				for (const double z : {1.2,depth * .66,depth - 1.0}) { furniture(Steel,{x,2.75,z},{.12,5.5,.12}); furniture(Light,{x,5.5,z},{.9,.14,.4}); }
 			}
 			// 車道上の出入口を避け、外周歩道の縁石手前に乗り場の標柱を立てる。
-			const double taxiX=circle.x-.65,taxiZ=circle.y+circle.h*.27;
-			for (const double dz : {-1.12,1.12}) { furniture(Steel,{taxiX,1.41,taxiZ+dz},{.10,2.82,.10}); }
-			furniture(Steel,{taxiX,2.86,taxiZ},{.09,.07,2.4});
-			geometry.signs << Sign{surface.point(taxiX,ground(taxiX,taxiZ)+2.43,taxiZ),surface.along,U"タクシーのりば",2.4};
+			if (taxi)
+			{
+				const double taxiX=circle.x-.65;
+				for (const double dz : {-1.12,1.12}) { furniture(Steel,{taxiX,1.41,taxiZ+dz},{.10,2.82,.10}); }
+				furniture(Steel,{taxiX,2.86,taxiZ},{.09,.07,2.4});
+				geometry.signs << Sign{surface.point(taxiX,ground(taxiX,taxiZ)+2.43,taxiZ),surface.along,U"タクシーのりば",2.4};
+			}
 			// 街路から回転広場へ入る車道。広場の外は敷地として建物を避けてある。
-			const Vec3 start = surface.point(circle.center().x,0,circle.center().y);
+			const Vec3 start=surface.point(center.x,0,gateZ);
 			Vec3 along = site.streetAccess - start; along.y = 0; const double length = along.length();
 			if (length > .1)
 			{
 				along /= length; const RailwaySite::Frame path{start,along,{along.z,0,-along.x}};
-				for (double z = 0; z < length + 1; z += 2)
+				for (double z = 0; z < length + 1.3; z += 1)
 				{
-					const Vec3 delta = path.point(0,0,z + 1) - surface.origin;
+					const Vec3 delta = path.point(0,0,z + .5) - surface.origin;
 					const Vec2 local{delta.dot(surface.right),delta.dot(surface.along)};
 					if (circle.stretched(-.5).contains(local)) { continue; }
 					// 歩行者の広場を横切る向きにしか道がないときは、車道を引かず歩道だけでつなぐ。
 					if (local.x > circle.x + circle.w) { break; }
-					groundTile(geometry.parts[Asphalt],world,path,-RailwaySite::kTransitApproachWidth * .5,RailwaySite::kTransitApproachWidth * .5,z,z + 2,.205);
+					const double half=RailwaySite::kTransitApproachWidth*.5;
+					const double finish=Min(length+1.3,z+1.);
+					if (finish-z<.02) { continue; }
+					groundTile(geometry.parts[Asphalt],world,path,-half,half,z,finish,.205);
+					if (z+.6<length)
+					{
+						groundTile(geometry.parts[WhiteLine],world,path,-.075,.075,z,finish,.23);
+						for (const double side : {-1.,1.})
+						{
+							const double edge=side*(half-.22);
+							groundTile(geometry.parts[WhiteLine],world,path,edge-.06,edge+.06,z,finish,.23);
+						}
+					}
 				}
 			}
 		}

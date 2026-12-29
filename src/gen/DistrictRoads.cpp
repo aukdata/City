@@ -2,6 +2,7 @@
 #include "DistrictRoads.hpp"
 #include "RoadNodeIndex.hpp"
 #include "StreetProfile.hpp"
+#include "StationAccess.hpp"
 #include "SettlementFringe.hpp"
 #include "IndustrialLayout.hpp"
 #include "TownOutline.hpp"
@@ -2591,6 +2592,7 @@ namespace DistrictRoads
 				const Vec2 middle = (footprint[0] + footprint[3]) * .5 - right * (halfWidth + kGap + shift);
 				struct End { int edgeId = -1; float parameter = 0; Vec2 point{}; double distance = Math::Inf; };
 				std::array<End, 2> ends;
+				double accessDistance=Math::Inf;
 				for (const auto& edge : network.edges())
 				{
 					if (edge.id < 0 || !edge.hasRoadLanes() || edge.useElevation || edge.tunnel || edge.roadType == RoadType::Expressway) { continue; }
@@ -2604,11 +2606,46 @@ namespace DistrictRoads
 						const Vec3 next = curve->evaluate(static_cast<float>(i) / samples);
 						const Vec2 from = Vec2{previous.x, previous.z} - middle, to = Vec2{next.x, next.z} - middle;
 						previous = next;
+						// 外周の中央から線路と反対側へ伸ばした線で最初に当たる街路を探す。
+						const double za=from.dot(along),zb=to.dot(along);
+						if (shift==0 && StationAccess::isStreet(edge) && za*zb<=0 && Abs(za-zb)>.65*from.distanceFrom(to))
+						{
+							const double t=za/(za-zb);
+							const double crossing=halfWidth+kGap-from.lerp(to,t).dot(right);
+							const auto span=edge.structuralSpanAt(static_cast<float>((i-1+t)/samples));
+							const double shoulder=Max(Abs(span.first),Abs(span.second));
+							if (crossing>=shoulder-.5 && crossing-shoulder<=24)
+							{
+								accessDistance=Min(accessDistance,Max(.2,crossing-shoulder+.6));
+							}
+						}
 						const double before = from.dot(right), after = to.dot(right);
 						if ((before > 0) == (after > 0) || Abs(after - before) < kMinimumCrossing * from.distanceFrom(to)) { continue; }
 						const double t = before / (before - after); const Vec2 hit = from.lerp(to, t);
 						const double z = hit.dot(along); auto& end = ends[z > 0 ? 1 : 0];
 						if (Abs(z) < end.distance) { end = End{edge.id, static_cast<float>((i - 1 + t) / samples), middle + hit, Abs(z)}; }
+					}
+				}
+				if (accessDistance<Math::Inf)
+				{
+					const Vec2 frontage=(footprint[0]+footprint[3])*.5;
+					const auto ground=[&](Vec2 p){ return world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y)); };
+					bool clear=true;
+					Vec2 previous=frontage;
+					for (double d=2.;d<accessDistance+2.;d+=2.)
+					{
+						const Vec2 point=frontage-right*Min(d,accessDistance);
+						const double height=ground(point);
+						if (Abs(height-ground(previous))>kMaximumGrade*previous.distanceFrom(point)+.02 ||
+							height<=world.waterPlanningHeight(point.x,point.y)+1.) { clear=false; break; }
+						previous=point;
+					}
+					if (clear)
+					{
+						const Vec2 access=frontage-right*accessDistance;
+						site.streetAccess={access.x,ground(access),access.y};
+						DBG_LOG(U"[PlazaStreet] station={} existing=true approach={:.1f}"_fmt(railway.getNode(id)->name,accessDistance));
+						break;
 					}
 				}
 				const auto reject = [&](StringView reason) { DBG_LOG(U"[PlazaStreet] station={} shift={} rejected={} ends={:.0f},{:.0f}"_fmt(railway.getNode(id)->name, shift, reason, ends[0].distance, ends[1].distance)); };
