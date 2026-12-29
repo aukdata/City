@@ -2,6 +2,7 @@
 #include "SettlementDevelopment.hpp"
 #include "SiteEntrance.hpp"
 #include <atomic>
+#include <shared_mutex>
 #include <map>
 #include "AgriculturalLayout.hpp"
 #include "UrbanFacilities.hpp"
@@ -577,7 +578,7 @@ namespace
 
 	String buildingTomlPathFromStem(const String& stem)
 	{
-		if (stem.starts_with(U"residential_") || stem.starts_with(U"rural_house_"))
+		if (stem.starts_with(U"residential_") || stem.starts_with(U"rural_house_") || stem.starts_with(U"urban_house_"))
 			return U"assets/buildings/residential/{}.toml"_fmt(stem);
 		return U"assets/buildings/commercial/{}.toml"_fmt(stem);
 	}
@@ -603,13 +604,16 @@ namespace
 		if (!tryGetBuildingModelStem(type, gx, gz, stem))
 			return GenerationSettings::get().development_defaultBuildingSetbackM;
 
+		// セーブの読込直後は複数の行の接道検査が、同時に未登録の建物を参照する。
 		static HashTable<String, float> s_cache;
-		if (const auto it = s_cache.find(stem); it != s_cache.end())
-			return it->second;
-
-		const float value = loadSetbackFromToml(stem);
-		s_cache[stem] = value;
-		return value;
+		static std::shared_mutex mutex;
+		{
+			const std::shared_lock read(mutex);
+			if (const auto it=s_cache.find(stem);it!=s_cache.end()) { return it->second; }
+		}
+		const std::unique_lock write(mutex);
+		if (const auto it=s_cache.find(stem);it!=s_cache.end()) { return it->second; }
+		return s_cache.emplace(stem,loadSetbackFromToml(stem)).first->second;
 	}
 
 
