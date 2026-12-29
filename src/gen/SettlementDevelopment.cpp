@@ -2598,20 +2598,38 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 		if (!StationAccess::isStreet(edge) || edge.tunnel || edge.useElevation) { continue; }
 		const auto curve = m_network.getBezier(edge.id);
 		if (!curve) { continue; }
+		// 駅前は最初に入る位置で決めず、入口をずらした候補を収容台数の多い順に試す。
+		struct Candidate
+		{
+			float arc;
+			int side,count,rows;
+			Vec2 curb,along,across;
+			int capacity() const { return count*rows; }
+		};
+		Array<Candidate> candidates;
+		const bool nearStation=access.metres(edge,curve->totalLength*.5)<350.+curve->totalLength*.5;
 		// 通路の両側に車室が入らない間口では片側だけを使う。
 		for (const double halfWidth : { 8.8, 5.8 })
 		{
-			const float start = Max(edge.cutoffA, static_cast<float>(halfWidth));
-			const float end = curve->totalLength - Max(edge.cutoffB, static_cast<float>(halfWidth));
+			// 丁字路の向かい側では車室の端が道路区間をまたいでも、入口が車線上にあり
+			// 交差道路や他の敷地と重ならなければ使える。片側配置は車路の偏りも考慮する。
+			const float margin = nearStation ? 2.f : static_cast<float>(halfWidth);
+			const float start = Max(edge.cutoffA,margin);
+			const float end = curve->totalLength-Max(edge.cutoffB,margin);
 			for (const int side : { -1, 1 })
 			{
-				for (float arc = start; arc <= end; arc += 2.f)
+				for (float arc = start; arc <= end; arc += nearStation ? .5f : 2.f)
 				{
 					const auto range = RoadGeometry::structuralRangeAt(edge, arc / curve->totalLength);
 					if (!range.valid) { continue; }
 					const Vec3 point = curve->positionAt(arc), right = tangentToRight(curve->tangentAt(arc));
 					const Vec2 along = Vec2{ right.x * side, right.z * side }.normalized();
 					const Vec2 across{ -along.y, along.x };
+					if (halfWidth<6.)
+					{
+						const double gate = arc - 2.65*across.dot(curve->tangentAt(arc).xz());
+						if (gate<=edge.cutoffA || gate>=curve->totalLength-edge.cutoffB) { continue; }
+					}
 					const Vec2 curb = Vec2{ point.x, point.z } + along * (side > 0 ? range.right : -range.left);
 					const auto rectangle = [&](double from, double to)
 					{
@@ -2629,7 +2647,7 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 						const auto* chunk = m_world.getChunk(coord);
 						if (!chunk || chunk->zoneMap[{ col, row }] != ZoneType::Commercial) { break; }
 						const auto quad = rectangle(from, n * kPitch);
-						if (!available(quad)) { break; }
+						if (nearStation ? occupied.overlaps(quad) : !available(quad)) { break; }
 						bool dry = true;
 						for (const Vec2 corner : quad)
 						{
@@ -2642,11 +2660,37 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 						count = n;
 					}
 					if (count == 0) { continue; }
+					if (nearStation)
+					{
+						candidates << Candidate{arc,side,count,halfWidth>6. ? 2 : 1,curb,along,across*halfWidth};
+						continue;
+					}
 					const auto quad = rectangle(.03, count * kPitch);
 					if (!storeLot(quad,edge.id,arc,side)) { continue; }
 					stalls += count * (halfWidth > 6. ? 2 : 1);
 					arc += static_cast<float>(2 * halfWidth - 1.75);
 				}
+			}
+		}
+		candidates.sort_by([](const Candidate& a,const Candidate& b)
+		{
+			if (a.capacity()!=b.capacity()) { return a.capacity()>b.capacity(); }
+			if (a.rows!=b.rows) { return a.rows>b.rows; }
+			return a.arc!=b.arc ? a.arc<b.arc : a.side<b.side;
+		});
+		for (const auto& c : candidates)
+		{
+			const Vec2 a=c.curb+c.along*.03, start=c.curb+c.along*kShoulder;
+			const Vec2 v=c.across;
+			if (occupied.overlaps({start-v,start+c.along*2.-v,start+c.along*2.+v,start+v})) { continue; }
+			for (int n=c.count; n>=kMinStalls; --n)
+			{
+				const Vec2 b=c.curb+c.along*(n*kPitch);
+				if (occupied.overlaps({start-v,b-v,b+v,start+v})) { continue; }
+				const ParcelGeometry::Quad quad{a-v,b-v,b+v,a+v};
+				if (!available(quad,true) || !storeLot(quad,edge.id,c.arc,c.side)) { continue; }
+				stalls+=n*c.rows;
+				break;
 			}
 		}
 	}
