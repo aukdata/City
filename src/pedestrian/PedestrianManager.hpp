@@ -65,6 +65,7 @@ public:
 		int planned = 0, nearUpdates = 0, farUpdates = 0, expansions = 0;
 		int completed = 0, boardedTrains = 0, boardedCars = 0, failedRoutes = 0;
 		int parked=0, parkingArrivals=0, transfersToRail=0, retrieved=0;
+		int stationVisits=0, stationDepartures=0; ///< 鉄道へ乗り継がず駅の共用車室を利用した回数。
 		int lotArrivals=0, lotDepartures=0, lotParked=0;
 		double updateMs = 0;
 	};
@@ -137,6 +138,7 @@ private:
 	HashTable<int64,Array<int64>> m_lotSpaces;
 	Array<Array<int64>> m_nearLots;
 	HashTable<int,Array<size_t>> m_shoppingSites;
+	HashTable<int,Array<size_t>> m_stationShops; ///< 駅の駐車場から歩いて行ける店・事業所。
 	void indexStreetParking();
 	bool chooseShoppingTrip(Pedestrian& person, int component);
 	bool driveToLot(Pedestrian& person, VehicleManager& vehicles, const SimGraph& graph, const RoadNetwork& roads);
@@ -147,7 +149,7 @@ private:
 	int parkRideOrigin(size_t source) const;
 	int boardingNode(const Pedestrian& person,const PedestrianStation& station) const;
 	void joinTrainQueue(Pedestrian& person);
-	bool chooseRailTrip(Pedestrian& person,size_t source);
+	bool chooseRailTrip(Pedestrian& person,size_t source,bool drive);
 	void releaseSpace(Pedestrian& person);
 	void updateParking(VehicleManager& vehicles,const SimGraph& graph,const RoadNetwork& roads);
 	void resumeWalk(Pedestrian& person,int node,bool finalWalk);

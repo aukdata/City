@@ -668,11 +668,19 @@ bool PedestrianManager::driveToLot(Pedestrian& person, VehicleManager& vehicles,
 	{
 		const auto& keys=m_lotSpaces.at(lot);
 		const size_t first=random()%keys.size();
+		int routes=0;
 		for (size_t i=0; i<keys.size(); ++i)
 		{
 			const int64 key=keys[(first+i)%keys.size()];
 			if (m_spaceOwners.contains(key) || m_leasedSpaces.contains(key)) { continue; }
 			const auto& space=m_walk.spaces().at(key);
+			if (space.station>=0)
+			{
+				// 改札や線路を挟んだ対岸の店は、実際に歩ける経路を先に確かめる。
+				if (++routes>3) { break; }
+				const auto path=m_walk.route(space.node,m_walk.sites()[*destination].node,512);
+				if (!path || path->length>275.) { continue; }
+			}
 			const auto type=person.id%4==0 ? VehicleType::KeiCar : VehicleType::PassengerCar;
 			const auto car=departHome(person,from,space.road,type,vehicles,graph,roads);
 			if (!car) { break; }
@@ -740,10 +748,18 @@ void PedestrianManager::updateParking(VehicleManager& vehicles,const SimGraph& g
 		{
 			person.parkingDistance=Min(space.length,person.parkingDistance+m_stepDt*2.6);
 			if (person.parkingDistance<space.length) { continue; }
-			if (space.lot>=0)
+			if (person.mode==PedestrianTripMode::DriveAndWalk)
 			{
 				startFinalWalk(person,space.node);
-				if (++m_stats.lotArrivals<=20)
+				if (space.station>=0)
+				{
+					if (++m_stats.stationVisits<=40)
+					{
+						DBG_LOG(U"[StationVisitor] parked person={} car={} station={} space={} position={} destination={} time={:.1f}"_fmt(
+							person.id,person.parkedVehicle,space.station,space.key,space.path.back(),person.destination,m_now));
+					}
+				}
+				else if (++m_stats.lotArrivals<=20)
 				{
 					DBG_LOG(U"[StreetParking] parked person={} car={} space={} position={} destination={} time={:.1f}"_fmt(
 						person.id,person.parkedVehicle,space.key,space.path.back(),person.destination,m_now));
@@ -785,11 +801,19 @@ void PedestrianManager::updateParking(VehicleManager& vehicles,const SimGraph& g
 			const auto vehicle=vehicles.boardPassenger(person.id,space.lot>=0 ? space.exit : space.road,
 				arrival,graph,roads,person.parkedVehicle,person.parkedType);
 			if (!vehicle) { continue; }
-			if (space.lot>=0)
+			if (person.mode==PedestrianTripMode::DriveAndWalk)
 			{
 				person.carrier=*vehicle;
 				person.state=PedestrianState::RidingCar;
-				if (++m_stats.lotDepartures<=20)
+				if (space.station>=0)
+				{
+					if (++m_stats.stationDepartures<=20)
+					{
+						DBG_LOG(U"[StationVisitor] departed person={} car={} station={} space={} edge={} time={:.1f}"_fmt(
+							person.id,*vehicle,space.station,space.key,space.road.edgeId,m_now));
+					}
+				}
+				else if (++m_stats.lotDepartures<=20)
 				{
 					DBG_LOG(U"[StreetParking] departed person={} car={} space={} edge={} time={:.1f}"_fmt(
 						person.id,*vehicle,space.key,space.exit.edgeId,m_now));
