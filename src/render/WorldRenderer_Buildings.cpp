@@ -2083,7 +2083,10 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 						site.front = itemAsset.frontWall.value_or(0.0f) * site.scale.z;
 						site.hash = buildingLayoutHash(gx * 2 + static_cast<int>(side), gz);
 						site.roadside = roadside;
-						BuildingSignage::append(groups[BuildingSignage::kMaterial], groups[BuildingSignage::kStreetMaterial],
+						// HashTable は要素の追加で既存の参照が無効になる。両方の看板用メッシュを用意してから参照を渡す。
+						groups.meshes.try_emplace(BuildingSignage::kMaterial);
+						groups.meshes.try_emplace(BuildingSignage::kStreetMaterial);
+						BuildingSignage::append(groups.meshes.at(BuildingSignage::kMaterial), groups.meshes.at(BuildingSignage::kStreetMaterial),
 							itemAsset.signage, site, placedModelPosition(item, cx, gy, cz, b.angle), b.angle);
 					}
 					modelInstances.push_back({
