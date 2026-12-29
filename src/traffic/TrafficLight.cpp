@@ -1,4 +1,5 @@
 ﻿#include "TrafficLight.hpp"
+#include <cmath>
 
 TrafficLight::TrafficLight(int nodeId, Array<SignalPhase> phases)
 	: m_nodeId(nodeId)
@@ -16,12 +17,22 @@ void TrafficLight::update(GameTime gameNow)
 		return;
 	}
 
-	const float totalDuration = m_phases[m_currentPhase].duration + kYellowDuration;
-	if (gameNow - m_phaseStart >= static_cast<double>(totalDuration))
+	// 読込直後や時刻を戻した場合も、同じ交差点では同時刻に同じ表示になる。
+	// 交差点ごとに開始点をずらし、全市の幹線が一斉に赤になるのを防ぐ。
+	if (gameNow>=m_phaseStart && gameNow<m_phaseStart+currentPhaseDuration() && m_phaseStart!=0.) { return; }
+	double cycle=0;
+	for (const auto& phase : m_phases) { cycle+=phase.duration+kYellowDuration; }
+	if (cycle<=0.) { return; }
+	const double offset=cycle*((static_cast<uint32>(m_nodeId)*2654435761u)>>16)/65536.;
+	double elapsed=std::fmod(gameNow+offset,cycle);
+	if (elapsed<0) { elapsed+=cycle; }
+	m_currentPhase=0;
+	while (m_currentPhase+1<static_cast<int>(m_phases.size()) && elapsed>=currentPhaseDuration())
 	{
-		m_currentPhase = (m_currentPhase + 1) % static_cast<int>(m_phases.size());
-		m_phaseStart   = gameNow;
+		elapsed-=currentPhaseDuration();
+		++m_currentPhase;
 	}
+	m_phaseStart=gameNow-elapsed;
 }
 
 bool TrafficLight::isGreen(int connectionId) const

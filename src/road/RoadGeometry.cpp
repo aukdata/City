@@ -15,6 +15,23 @@ namespace RoadGeometry
 		const Vec3 facing = isNodeA ? tangent : -tangent;
 		const Vec3 right = tangentToRight(tangent);
 
+		// 流入車線の左側にある歩道へ柱を置く。車道の反対側の幅を反転すると、
+		// 非対称の道路では柱が車道へ入り、対称の道路でも路肩上に残ってしまう。
+		const float t=arc/Max(1.f,bezier.totalLength);
+		const auto roadbed=roadbedRangeAt(edge,t);
+		if (roadbed.valid)
+		{
+			for (const auto& part : edge.parts)
+			{
+				if (part.type!=RoadPartType::Sidewalk || !isRenderableStrip(part)) { continue; }
+				const float a=partOffsetAt(part,t,true),b=partOffsetAt(part,t,false);
+				const float inner=isNodeA ? Min(a,b) : -Max(a,b);
+				const float outer=isNodeA ? Max(a,b) : -Min(a,b);
+				if (inner<(isNodeA ? roadbed.right : -roadbed.left)-.05f || outer-inner<.45f) { continue; }
+				const double lateral=(isNodeA ? 1. : -1.)*(inner+Min(.46f,(outer-inner)*.45f));
+				return SignalAnchor{roadPosition,roadPosition+right*lateral,static_cast<float>(Math::Atan2(facing.x,facing.z))};
+			}
+		}
 		// A/B端の断面を参照する。路肩・歩道幅を車道端と取り違えないよう Roadbed のみを調べる。
 		// 描画とクリック選択を同じ計算に通し、非対称の道路や端点ごとの幅変更でも一致させる。
 		Optional<float> offset;

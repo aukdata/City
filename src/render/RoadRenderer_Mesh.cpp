@@ -373,7 +373,7 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 	const auto layout = JunctionGeometry::build(network, nodeId, onlyOpenEdges, &world);
 	Array<PartMeshEntry> entries;
 	if (layout.asphalt.vertices.isEmpty()) { return entries; }
-	auto addEntry = [&](MeshData mesh, ColorF color, const Texture* texture, RoadPartType type = RoadPartType::Roadbed)
+	auto addEntry = [&](MeshData mesh, ColorF color, const Texture* texture, RoadPartType type, bool isAsphalt)
 	{
 		if (mesh.vertices.isEmpty() || mesh.indices.isEmpty()) { return; }
 		orientRoadFaces(mesh);
@@ -385,6 +385,7 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 		entry.color = color;
 		entry.texture = texture;
 		entry.materialType = type;
+		entry.asphalt = isAsphalt;
 		entries << std::move(entry);
 	};
 	MeshData asphalt = layout.asphalt;
@@ -397,7 +398,8 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 	ColorF asphaltColor = junctionAsphaltColor(network, nodeId, roadbedDefinition.color);
 	// 畦道だけの節点は、畦道の路盤と同じ土の色で描く。
 	if (roadbedId != U"roadbed_asphalt") { asphaltColor = roadbedDefinition.color.removeSRGBCurve(); }
-	addEntry(std::move(asphalt), asphaltColor, roadbedDefinition.texture ? &*roadbedDefinition.texture : nullptr);
+	addEntry(std::move(asphalt), asphaltColor, roadbedDefinition.texture ? &*roadbedDefinition.texture : nullptr,
+		RoadPartType::Roadbed,roadbedId==U"roadbed_asphalt");
 	// Acute arms may overlap beyond their nominal cut mouths. Clip roadside
 	// bands against the entire connected pavement, not only the cap polygon.
 	MeshData connectedPavement = layout.asphalt;
@@ -424,10 +426,24 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 			const auto& definition = m_partRegistry.get(band.part.defId);
 			const auto& model = m_partRegistry.getModel(band.part.defId).center;
 			MeshData mesh;
+			double distance=0.;
+			const bool tiles=band.part.type==RoadPartType::Sidewalk || band.part.type==RoadPartType::Curb;
 			for (size_t segment = 1; segment < corner.sections.size(); ++segment)
 			{
 				const auto& start = corner.sections[segment-1];
 				const auto& end = corner.sections[segment];
+				// 直線部と同じく UV はメートル単位。カーブの中央を基準に目地の間隔を保つ。
+				const Vec3 origin=JunctionGeometry::bandPosition(start,band,0.);
+				const Vec3 finish=JunctionGeometry::bandPosition(end,band,0.);
+				const double startWidth=origin.distanceFrom(JunctionGeometry::bandPosition(start,band,1.));
+				const double endWidth=finish.distanceFrom(JunctionGeometry::bandPosition(end,band,1.));
+				const double before=distance;
+				distance+=JunctionGeometry::bandPosition(start,band,.5).distanceFrom(JunctionGeometry::bandPosition(end,band,.5));
+				const auto uv=[&](double across,double along)
+				{
+					return Float2{static_cast<float>(across*Math::Lerp(startWidth,endWidth,along)),
+						static_cast<float>(Math::Lerp(before,distance,along))};
+				};
 				const uint32 base = static_cast<uint32>(mesh.vertices.size());
 				if (!model.isEmpty())
 				{
@@ -439,6 +455,7 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 						if (!layout.elevated) { position.y = world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.z)) + kRoadSurfaceLift; }
 						position.y += source.pos.y + heightOffset;
 						Vertex3D vertex = makeVertWorldUV(position);
+						if (tiles) { vertex.tex=uv(across,along); }
 						const Vec3 outward = start.outward.lerp(end.outward, along).normalized();
 						const Vec3 alongVector{ -outward.z, 0.0, outward.x };
 						vertex.normal = Float3{ outward * source.normal.x + Vec3{ 0.0, source.normal.y, 0.0 } + alongVector * source.normal.z };
@@ -459,13 +476,14 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 							if (!layout.elevated) { position.y = world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.z)) + kRoadSurfaceLift; }
 							position.y += heightOffset;
 							mesh.vertices << makeVertWorldUV(position);
+							if (tiles) { mesh.vertices.back().tex=uv(across,section.fraction==start.fraction ? 0. : 1.); }
 						}
 					}
 					appendQuad(mesh.indices, base, base+1, base+2, base+3);
 				}
 			}
 			mesh = RoadGeometry::excludeSurface(mesh,connectedPavement);
-			addEntry(std::move(mesh), color, texture, band.part.type);
+			addEntry(std::move(mesh), color, texture, band.part.type, band.part.asphalt());
 		}
 	}
 	return entries;
