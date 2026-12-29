@@ -34,6 +34,9 @@ bool VehicleManager::tryAutomaticSpawn(int edgeId, const SimGraph& graph,
 		const float arc = origin ? origin->arc : Random(start, finish);
 		if (!TrafficSpawn::laneOpen(*edge, lane) || arc < start || arc > finish) { continue; }
 		if (!m_laneTraffic.hasSpace(edgeId, lane, arc, type)) { continue; }
+		// 本線の車列が店の前まで延びている間は、背景交通を列に直接追加しない。
+		const auto ahead=m_laneTraffic.neighbors(edgeId,lane,arc,TrafficCommon::isForwardLane(*edge,lane),-1);
+		if (ahead.front && ahead.front->speed<1.f && Abs(ahead.front->arc-arc)<32.f) { continue; }
 		Vehicle vehicle;
 		vehicle.id = m_nextId++;
 		vehicle.currentEdge = edgeId;
@@ -156,7 +159,7 @@ void VehicleManager::replenishOutsideTraffic(double dt, const SimGraph& graph)
 	m_outsideTraffic.targetOutbound = static_cast<int>(Math::Round((m_trafficDemandConfigured ? m_trafficDemand.outsideOutbound : settings.traffic_outsideMinimumVehicles / 2) * eventMultiplier));
 	if (m_outsideConnections.isEmpty() || dt <= 0) { return; }
 	m_outsideCredit = Min(settings.traffic_burst, m_outsideCredit + dt * settings.traffic_outsideSpawnRate);
-	const int capacity = settings.traffic_maximumVehicles - static_cast<int>(m_vehicles.size());
+	const int capacity = settings.traffic_maximumVehicles - vehicleCount() - m_waitingPassengerCount - static_cast<int>(m_busMerges.size());
 	for (int attempt = 0; attempt < 16 && m_outsideCredit >= 1 && capacity > attempt; ++attempt)
 	{
 		// 目標との差に比例した確率で向きを選び、流入と流出を並行して補う。
@@ -288,7 +291,11 @@ void VehicleManager::replenishTraffic(double dt, const SimGraph& graph,
 		if (vehicle.currentEdge < 0 || vehicle.tripCompleted || vehicle.outsideTrip != 0 || vehicle.type == VehicleType::Bus || vehicle.type == VehicleType::Emergency) { continue; }
 		++totalCount; localCount += m_localSpawnSet.contains(vehicle.currentEdge);
 	}
-	for (int attempt = 0; attempt < kAttempts && m_spawnCredit >= 1 && totalCount < Min(kMaximumVehicles, m_targetVehicleCount); ++attempt)
+	// 市内需要は通過交通やバスを含まないが、走行台数の上限は全車両で共有する。
+	// 出庫待ちとバスの合流分を残し、既存の車を消さずに新たな自動発生だけを抑える。
+	const int capacity=kMaximumVehicles-m_waitingPassengerCount-static_cast<int>(m_busMerges.size());
+	for (int attempt = 0; attempt < kAttempts && m_spawnCredit >= 1 && totalCount < m_targetVehicleCount
+		&& vehicleCount()<capacity; ++attempt)
 	{
 		const bool local = localCount < m_localTrafficTarget && !m_localSpawnEdges.isEmpty();
 		const auto& choices = local ? m_localSpawnEdges : m_globalSpawnEdges;

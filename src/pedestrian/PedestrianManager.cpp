@@ -650,7 +650,7 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 		m_stats.ridingBus += person.state==PedestrianState::RidingBus;
 		m_stats.waitingTrain += person.state == PedestrianState::WaitingTrain;
 		m_stats.ridingTrain += person.state == PedestrianState::RidingTrain;
-		m_stats.waitingCar += person.state == PedestrianState::WaitingCar;
+		m_stats.waitingCar += person.state == PedestrianState::WaitingCar || person.state == PedestrianState::LeavingParking;
 		m_stats.ridingCar += person.state == PedestrianState::RidingCar;
 	}
 	// 自動補充が空きをすべて埋める前に、駐車場で待つ住民の分を確保する。
