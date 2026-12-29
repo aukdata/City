@@ -140,7 +140,7 @@ namespace DistrictRoads
 				{
 					const auto* node=network.getNode(id);
 					const Vec2 end=node->position.xz();
-					if (end.distanceFromSq(source)>Square(135.) || end.distanceFromSq(source)<Square(40.)) { continue; }
+					if (end.distanceFromSq(source)>Square(kReach) || end.distanceFromSq(source)<Square(40.)) { continue; }
 					const Vec2 dir=(end-source).normalized();
 					if (Abs(dir.dot(along))>.55 || !endpoint(end,-dir,node->attachments.front().edgeId)) { continue; }
 					if (const auto from=endpoint(source,dir,start.edgeId)) { consider({*from,end},true); }
@@ -2732,7 +2732,8 @@ namespace DistrictRoads
 			if (!attachLanes(lanes,false)) { break; }
 		}
 		// 通常の分割が終わった後に、駅と広場で途切れた街路や、斜めの街区を補完する。
-		if (!stations.isEmpty())
+		// 一度目の補完で生まれた通りに、駅裏の行き止まりから接続できる場合がある。
+		for (int pass=0;pass<2 && !stations.isEmpty();++pass)
 		{
 			const Stopwatch passTimer{StartImmediately::Yes};
 			ParcelRoadIndex occupied{network,true};
@@ -2750,7 +2751,7 @@ namespace DistrictRoads
 				}
 			}
 			collectMs+=passTimer.msF();
-			attachLanes(lanes,true);
+			if (!attachLanes(lanes,true)) { break; }
 		}
 		DBG_LOG(U"[DeepBlockLanes] added={} rejectedCrossing={} rejectedTerrain={} rejectedEdge={} ms={:.0f} collectMs={:.0f} attachMs={:.0f}"_fmt(added, rejectedCrossing, rejectedTerrain, rejectedEdge, timer.msF(), collectMs, attachMs));
 		return lanesAdded;
