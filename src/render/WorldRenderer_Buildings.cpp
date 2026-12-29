@@ -832,6 +832,12 @@ namespace
 		{
 			// 農業地域でも作付けのない土地には木立を置く。田畑そのものは下の区画マスクで除く。
 			const ZoneType zone=chunk.zoneMap[{col,row}];
+			// 畑の外周は一律に16m空けず、河畔に限り実際の畦・用水路の輪郭で判定する。
+			if (chunk.buildingGrid[{col,row}].type == BuildingType::Farmland && !rivers.reaches.isEmpty())
+			{
+				const Vec2 center = chunk.worldOrigin().xz() + Vec2{(col+.5)*16,(row+.5)*16};
+				if (rivers.nearest(center,110.).reach >= 0) { blocked[{col,row}] = true; continue; }
+			}
 			if ((zone == ZoneType::Unzoned || zone == ZoneType::Agriculture || zone == ZoneType::UrbanControl) && chunk.buildingGrid[{col,row}].type == BuildingType::None) { continue; }
 			for (int dz = -1; dz <= 1; ++dz) for (int dx = -1; dx <= 1; ++dx)
 			{
@@ -934,15 +940,27 @@ namespace
 				// 樹種の境目に混交林を作り、同じ斜面でも若い木と成木が混じるようにする。
 				const double mixture = ((hash >> 7) % 1024u) / 1023.0 - .5;
 				const bool cedar=mixture * 1.65 + Sin(x*GenerationSettings::get().vegetation_speciesFrequencyX)+Cos(z*GenerationSettings::get().vegetation_speciesFrequencyZ)+Sin((x-z)*GenerationSettings::get().vegetation_speciesFrequencyDiagonal) > GenerationSettings::get().vegetation_speciesThreshold;
-				const double treeWidth=(alpine ? GenerationSettings::get().vegetation_alpineWidth : cedar ? GenerationSettings::get().vegetation_cedarWidth : GenerationSettings::get().vegetation_broadleafWidth)*scale;
+				// 河畔の木立は低い広葉樹を中心にする。候補をずらした後も堤防の法尻と水際は空ける。
+				const bool bankTree = riverside > draw && !alpine;
+				if (bankTree)
+				{
+					const auto river = rivers.nearest(position);
+					if (river.reach < 0 || ground <= river.surface + .2) { continue; }
+					const double toe = RiverNetwork::leveed(rivers.reaches[river.reach]) ? RiverNetwork::kLeveeOuterToe : 14.;
+					if (river.distance - river.halfWidth < toe + 5.) { continue; }
+				}
+				const double treeWidth = (bankTree ? 10. : alpine ? GenerationSettings::get().vegetation_alpineWidth
+					: cedar ? GenerationSettings::get().vegetation_cedarWidth : GenerationSettings::get().vegetation_broadleafWidth) * scale;
 				bool clear=true;
 				for (const size_t roadIndex : nearbyRoads[{col,row}])
 				{
 					const auto& road=roadMasks[roadIndex];
 					if (!TreeGeometry::clearOfCorridor(position,treeWidth,road.shape)) { excludedByFacilities+=road.facility;clear=false;break; }
 				}
-				if (!clear || !clearOfPatches(position,treeWidth*.4)) { continue; }
-				appendLandscapeTree(groups,position,ground,hash,treeWidth,(alpine ? GenerationSettings::get().vegetation_alpineHeight : cedar ? GenerationSettings::get().vegetation_cedarHeight : GenerationSettings::get().vegetation_broadleafHeight)*scale,cedar && !alpine,true);
+				if (!clear || !clearOfPatches(position,treeWidth*.4 + (bankTree ? 2. : 0.))) { continue; }
+				const double height = (bankTree ? 9. : alpine ? GenerationSettings::get().vegetation_alpineHeight
+					: cedar ? GenerationSettings::get().vegetation_cedarHeight : GenerationSettings::get().vegetation_broadleafHeight) * scale;
+				appendLandscapeTree(groups,position,ground,hash,treeWidth,height,cedar && !alpine && !bankTree,!bankTree);
 				if (candidate==0 && !alpine)
 				{
 					// 足元の低木を高木と別の高さで重ねる。路肩へはみ出す株は上の離隔で除外する。

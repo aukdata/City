@@ -60,6 +60,8 @@ namespace SourceWaterGeometry
 			cache->reach.assign(nodes,-2);cache->first.assign(nodes,0);cache->count.assign(nodes,0);cache->candidates.clear();
 		}
 		const double bankSlope = GenerationSettings::get().rivers_bankSlope;
+		// 浅瀬の途中で4mと16mの補間を切り替えると水色が格子ごとに変わる。
+		const double shallows = GenerationSettings::get().rivers_bedDepth * .95;
 		const auto vertexAt=[&](double wx,double wz,int hx,int hz)
 		{
 			const double bed=world.waterBedHeight(wx,wz);
@@ -121,7 +123,7 @@ namespace SourceWaterGeometry
 				const float minimum=Min({data.vertices[a].tex.x,data.vertices[b].tex.x,data.vertices[c].tex.x,data.vertices[d].tex.x});
 				const float maximum=Max({data.vertices[a].tex.x,data.vertices[b].tex.x,data.vertices[c].tex.x,data.vertices[d].tex.x});
 				// 細い沢は16mの四隅がすべて陸でも升の中を横切る。中心から水際までの距離で拾う。
-				const bool shore = mode == 2 && step == 16.0 && !water.channels().empty() && minimum <= .002f;
+				const bool shore = mode == 2 && step == 16.0 && !water.channels().empty() && minimum <= shallows;
 				if (shore && maximum <= .002f)
 				{
 					constexpr double kNarrow = 9.; // 半幅 [m]。
