@@ -174,7 +174,8 @@ bool TrainNetwork::restoreState(const JSON& state)
 			const int type = item[U"type"].get<int>();
 			if (!InRange(type, 0, 4) || restored.getSchedule(schedule.id) || schedule.id < 0) { return false; }
 			schedule.type = static_cast<TrainType>(type); schedule.reverseNext = item[U"reverse"].get<bool>();
-			schedule.lastSpawnAt = item[U"lastSpawn"].get<double>(); schedule.outside = item[U"outside"].getOr<bool>(false);
+			schedule.lastSpawnAt = item[U"lastSpawn"].get<double>();
+			schedule.outside = item.contains(U"outside") && item[U"outside"].getOr<bool>(false);
 			if (!std::isfinite(schedule.lastSpawnAt)) { return false; }
 			for (const auto& stop : item[U"stops"].arrayView()) { schedule.stops << StopEntry{stop[U"station"].get<int>(), stop[U"dwell"].get<float>()}; }
 			// 共通網は駅・線路を撤去できる。途切れたダイヤは修正用に保存し、発車時に経路を検査する。

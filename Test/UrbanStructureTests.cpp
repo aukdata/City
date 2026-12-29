@@ -1265,6 +1265,15 @@ void registerUrbanStructureTests(TestRunner& runner)
 	registerHamletCase(2);
 	runner.add(U"UrbanStructure.CentersAndPersistence", [](TestContext& context)
 	{
+		// 強さを個別に保存する前の街でも、元の中心の位置を保つ。
+		JSON legacy, center;
+		center[U"x"] = 24.0; center[U"z"] = 8.0; center[U"radius"] = 125.0;
+		center[U"role"] = 0; center[U"rail"] = true;
+		legacy[U"type"] = U"none"; legacy[U"centers"] = Array<JSON>{center}; legacy[U"parks"] = Array<JSON>{};
+		UrbanMorphology::Plan original;
+		restoreLayout(original, legacy);
+		context.expect(original.centers.size() == 1 && original.centers.front().position == Vec2{24, 8}
+			&& original.centers.front().strength == Center{}.strength, U"旧形式の拠点には既定の強さを使う");
 		for (int index = 1; index <= 7; ++index)
 		{
 			const auto type = static_cast<Type>(index);

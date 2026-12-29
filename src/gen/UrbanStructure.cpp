@@ -599,7 +599,8 @@ namespace UrbanStructure
 		{
 			const auto row = item.value;
 			plan.centers << Center{{row[U"x"].get<double>(), row[U"z"].get<double>()}, row[U"radius"].get<double>(),
-				static_cast<CenterRole>(row[U"role"].get<int>()), row[U"rail"].get<bool>(), row[U"strength"].get<double>()};
+				static_cast<CenterRole>(row[U"role"].get<int>()), row[U"rail"].get<bool>(),
+				row.hasElement(U"strength") ? row[U"strength"].get<double>() : Center{}.strength};
 		}
 		for (const auto item : state[U"parks"])
 		{
