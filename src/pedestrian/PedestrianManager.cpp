@@ -18,6 +18,7 @@ void PedestrianManager::rebuild(
 	const World& world, const RoadNetwork& roads, const BuildingAccessIndex& access, const TrainNetwork& trains)
 {
 	m_walk.rebuild(world, roads, access, trains);
+	m_reservedBenches.clear();
 	m_busDirty=true;
 	m_garagesDirty=true;
 	m_components.clear();
@@ -100,6 +101,14 @@ void PedestrianManager::rebuild(
 	m_stationQueues.clear();
 	for (auto& person : m_people)
 	{
+		// 改築で座席番号が変わった場合は、改めて現在地から出発地へ帰る。
+		if (person.bench>=0)
+		{
+			person.bench=-1;
+			person.finalWalk=true;
+			person.state=PedestrianState::Planning;
+			person.readyAt=m_now;
+		}
 		if (person.space>=0 && !m_walk.spaces().contains(person.space))
 		{
 			releaseSpace(person);
@@ -388,6 +397,29 @@ bool PedestrianManager::chooseRailTrip(Pedestrian& person,size_t source)
 	return beginTrip(person.id,destination.key,PedestrianTripMode::ParkAndRide);
 }
 
+/// @brief 近隣の住民が駅前へ散歩して一休みする。行きと帰りは実際の歩道を通る。
+bool PedestrianManager::visitPlaza(Pedestrian& person,size_t source)
+{
+	const int station=m_nearStation[source];
+	if (station<0 || person.bus>=0 || person.space>=0) { return false; }
+	const auto& seats=m_walk.stations()[station].benches;
+	if (seats.isEmpty() || person.position.distanceFromSq(m_walk.nodes()[seats.front().node].position)>Square(450.)
+		|| random()%100>=14) { return false; }
+	const size_t first=random()%seats.size();
+	for (size_t i=0;i<seats.size();++i)
+	{
+		const auto& seat=seats[(first+i)%seats.size()];
+		if (!m_reservedBenches.insert(seat.node).second) { continue; }
+		person.destination=person.origin;
+		person.mode=PedestrianTripMode::Walk;
+		person.bench=seat.node;
+		person.benchHeading=seat.heading;
+		resumeWalk(person,person.node,false);
+		return true;
+	}
+	return false;
+}
+
 void PedestrianManager::chooseTrip(Pedestrian& person)
 {
 	auto source = m_walk.siteIndex(person.origin);
@@ -424,6 +456,7 @@ void PedestrianManager::chooseTrip(Pedestrian& person)
 		}
 		releaseSpace(person);
 	}
+	if (visitPlaza(person,*source)) { return; }
 	if (!m_busLines.empty() && chooseBusTrip(person)) { return; }
 	const int component = m_walk.nodes()[person.node].component;
 	const auto& local = m_components.at(component);
@@ -545,6 +578,12 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 	HashSet<int> crossingPedestrians;
 	for (auto& person : m_people)
 	{
+		if (person.state==PedestrianState::Resting && person.readyAt<=m_now)
+		{
+			m_reservedBenches.erase(person.bench);
+			person.bench=-1;
+			startFinalWalk(person,person.node);
+		}
 		if (person.state == PedestrianState::Inside && person.readyAt <= m_now)
 		{
 			chooseTrip(person);

@@ -76,7 +76,7 @@ void PedestrianRenderer::prepare()
 		return;
 	}
 	m_ready = true;
-	for (size_t pose = 0; pose < kPoses; ++pose)
+	for (size_t pose = 0; pose <= kPoses; ++pose)
 	{
 		const double swing = Sin(pose * Math::TwoPi / kPoses) * .42;
 		auto& shirt = m_near[pose][0].source.geometry;
@@ -89,8 +89,24 @@ void PedestrianRenderer::prepare()
 		oval(trousers,{0,1.707,-.003},{.23,.09,.251},1.,.84);
 		oval(trousers,{0,1.766,-.003},{.193,.035,.21},1.,.47);
 		oval(trousers,{0,1.62,-.072},{.185,.12,.107},.86,1.);
+		// ベンチでは上体を腰掛けの高さまで下げ、膝を曲げて足先を地面に置く。
+		const bool seated=pose==kPoses;
+		if (seated)
+		{
+			for (auto* part : {&shirt,&skin,&trousers}) { part->translate(Float3{0,-.404f,0}); }
+		}
 		for (const int side : {-1, 1})
 		{
+			if (seated)
+			{
+				box(shirt,{side*.211,.764,.025},{.107,.285,.134},-.12);
+				box(shirt,{side*.201,.611,.145},{.106,.274,.105},-1.24);
+				box(skin,{side*.193,.558,.312},{.09,.09,.135});
+				box(trousers,{side*.104,.49,.145},{.176,.175,.495});
+				box(trousers,{side*.104,.266,.32},{.142,.404,.15});
+				box(trousers,{side*.104,.062,.417},{.161,.12,.279});
+				continue;
+			}
 			box(shirt, {side * .224, 1.119, side * .10 * Sin(swing)}, {.105, .53, .126}, side * swing);
 			box(skin, {side * .224, .81, side * .24 * Sin(swing)}, {.105, .12, .12});
 			box(trousers, {side * .101, .452, -side * .15 * Sin(swing)}, {.162, .82, .177}, -side * swing);
@@ -147,7 +163,8 @@ void PedestrianRenderer::render(
 	for (const auto& person : people)
 	{
 		const bool walking = person.state == PedestrianState::Walking;
-		if (!walking && person.state != PedestrianState::WaitingCar && person.state != PedestrianState::WaitingTrain &&
+		const bool seated=person.state==PedestrianState::Resting;
+		if (!walking && !seated && person.state != PedestrianState::WaitingCar && person.state != PedestrianState::WaitingTrain &&
 			person.state != PedestrianState::Planning && person.state != PedestrianState::WaitingBus)
 		{
 			continue;
@@ -165,13 +182,15 @@ void PedestrianRenderer::render(
 		// 個体ごとの小さな横ずれだけを描画に加え、共通の移動経路は変えない。
 		const Vec3 right{Cos(person.heading), 0, -Sin(person.heading)};
 		if (walking) { position += right * ((person.id % 7 - 3) * .07); }
-		else if (person.state!=PedestrianState::WaitingTrain && person.state!=PedestrianState::WaitingBus)
+		else if (!seated && person.state!=PedestrianState::WaitingTrain && person.state!=PedestrianState::WaitingBus)
 		{
 			position += Vec3{(person.id % 7 - 3) * .32, 0, ((person.id / 7) % 7 - 3) * .32};
 		}
 		const float scale = static_cast<float>(.868 + (person.id % 17) * .011);
 		const float width=static_cast<float>(.91+((person.id/13)%11)*.019);
-		const Mat4x4 transform = (Mat4x4::Scale(Float3{width,scale,width}) * Mat4x4::RotateY(person.heading))
+		const float height=seated && distance>detail*detail ? scale*.74f : scale;
+		if (seated) { position.y+=.398*(1.-scale); }
+		const Mat4x4 transform = (Mat4x4::Scale(Float3{width,height,width}) * Mat4x4::RotateY(person.heading))
 									 .translated(static_cast<float>(position.x), static_cast<float>(position.y),
 										 static_cast<float>(position.z));
 		const Float4 paint=tint(person.id%5<2 ? (person.id%2 ? ColorF{.208,.23,.27} : ColorF{.68,.67,.63})
@@ -183,14 +202,14 @@ void PedestrianRenderer::render(
 			continue;
 		}
 		++m_stats.detailed;
-		const size_t pose = walking ? static_cast<size_t>(now * person.speed * 6 + person.id) % kPoses : 0;
+		const size_t pose = seated ? kPoses : walking ? static_cast<size_t>(now * person.speed * 6 + person.id) % kPoses : 0;
 		m_near[pose][0].batch.append(m_near[pose][0].source, transform, paint);
 		m_near[pose][1].batch.append(m_near[pose][1].source, transform,
 			tint(ColorF{.80 + (person.id % 5) * .018, .61 + (person.id % 3) * .035, .46 + (person.id % 4) * .025}));
 		const auto dark=tint(person.id%3 ? ColorF{.16,.17,.196} : ColorF{.285,.224,.189});
 		m_near[pose][2].batch.append(m_near[pose][2].source,transform,dark);
-		if (person.id%7<3) { m_bag.batch.append(m_bag.source,transform,dark); }
-		if ((person.id/7)%4==1) { m_coat.batch.append(m_coat.source,transform,paint); }
+		if (!seated && person.id%7<3) { m_bag.batch.append(m_bag.source,transform,dark); }
+		if (!seated && (person.id/7)%4==1) { m_coat.batch.append(m_coat.source,transform,paint); }
 	}
 	for (auto& pose : m_near)
 	{

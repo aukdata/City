@@ -21,6 +21,8 @@ struct PedestrianStation
 	Array<Boarding> boarding;
 	int busNode=-1; ///< ロータリーの乗車位置。乗り場前の点字ブロックに沿って進む。
 	Vec3 queueDirection{0,0,0};
+	struct Bench { int node; float heading; }; ///< 座面の中心と、座った時に広場を向く角度。
+	Array<Bench> benches;
 };
 /// @brief 駅と街なかの駐車1台分。車線からの進入経路と、降車後の歩道への接続を共有する。
 struct ParkingSpace

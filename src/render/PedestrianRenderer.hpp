@@ -25,7 +25,7 @@ private:
 		ModelMeshSource source;
 		VehicleInstanceBatch batch;
 	};
-	std::array<std::array<Part, kParts>, kPoses> m_near;
+	std::array<std::array<Part, kParts>, kPoses + 1> m_near; ///< 最後の1組は腰掛け用。
 	Part m_far, m_bag, m_coat;
 	std::array<Part,3> m_sign;
 	bool m_ready = false;

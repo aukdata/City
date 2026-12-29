@@ -39,6 +39,18 @@ namespace RailwaySite
 	inline constexpr double kTransitApproachWidth = 7;
 	/// @brief 車の回転広場と歩行者の広場を並べて置ける駅前広場か。
 	inline bool hasTransitCircle(const StationForecourt& site) { return site.size.x >= 44 && site.size.y >= 36; }
+	/// @brief 駅前の植え込みと腰掛け。歩行グラフと模型で同じ位置を参照する。
+	inline constexpr double kBenchOffset = 1.95;
+	inline constexpr double kFirstTree = 11.;
+	inline constexpr double kTreeSpacing = 8.5;
+	inline constexpr double kCycleSetback = 9.;
+	[[nodiscard]] inline Array<double> treeRows(const StationForecourt& site)
+	{
+		const double width = site.size.x - kTransitCircleWidth;
+		const double left = 4. - width;
+		if (width > 38.) { return {left + 13., -5.}; }
+		return {(left + 9.) * .5};
+	}
 	/// @brief 白線と実車が共有するロータリーの座標。駅側の縁石をバスの左扉に合わせる。
 	struct TransitCircle
 	{

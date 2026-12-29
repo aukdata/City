@@ -538,6 +538,7 @@ void PedestrianNetwork::rebuild(
 		}
 		const int doorway = addNode(entrance), wait = addNode(platform);
 		int busNode=-1;
+		Array<PedestrianStation::Bench> benches;
 		if (station.forecourt)
 		{
 			const auto& forecourt = *station.forecourt;
@@ -553,9 +554,9 @@ void PedestrianNetwork::rebuild(
 			if (RailwaySite::hasTransitCircle(forecourt) && offset.dot(surface.right)<left+2.4)
 			{
 				// 回転広場を横断せず、進入路の駅舎側の歩道を通り、屋根付きの通路から改札へ。
-				const auto z=Clamp(offset.dot(surface.along)-4.55,1.,forecourt.size.y-1.);
-				const int curb=waypoint(offset.dot(surface.right),z);
-				const int sideWalk=waypoint(left+1.,z),corner=waypoint(left+1.,1.);
+				const auto curbZ=Clamp(offset.dot(surface.along)-4.55,1.,forecourt.size.y-1.);
+				const int curb=waypoint(offset.dot(surface.right),curbZ);
+				const int sideWalk=waypoint(left+1.,curbZ),corner=waypoint(left+1.,1.);
 				const int shelter=waypoint(left+RailwaySite::kTransitCircleWidth+4.,1.);
 				const int gate=waypoint(0,2.75);
 				addLink({*street,curb}); addLink({curb,sideWalk}); addLink({sideWalk,corner});
@@ -565,7 +566,29 @@ void PedestrianNetwork::rebuild(
 				const double width=forecourt.size.x-RailwaySite::kTransitCircleWidth;
 				const double aisle=left+RailwaySite::kTransitCircleWidth+4.65;
 				const int branch=waypoint(aisle,3.);
-				addLink({shelter,branch}); addLink({branch,gate});
+				addLink({shelter,branch});
+				if (width>=26.)
+				{
+					// 点字ブロックの通路から植栽の間へ。案内板・時計・駐輪場には抜け道を通さない。
+					const auto rows=RailwaySite::treeRows(forecourt);
+					const double centerX=rows.size()==1 ? rows.front()+3.8 : (rows.front()+rows.back())*.5;
+					int middle=waypoint(centerX,3.);
+					addLink({branch,middle}); addLink({middle,gate});
+					for (double z=RailwaySite::kFirstTree; z<forecourt.size.y-RailwaySite::kCycleSetback; z+=RailwaySite::kTreeSpacing)
+					{
+						const int next=waypoint(centerX,z);
+						addLink({middle,next});
+						middle=next;
+						for (const double row : rows)
+						{
+							const double side=row<centerX ? 1. : -1.;
+							const int seat=waypoint(row+side*RailwaySite::kBenchOffset,z);
+							addLink({middle,seat});
+							benches << PedestrianStation::Bench{seat,static_cast<float>(Atan2(side*surface.right.x,side*surface.right.z))};
+						}
+					}
+				}
+				else { addLink({branch,gate}); }
 				const auto circle=RailwaySite::transitCircle(surface,forecourt);
 				const double stopZ=circle.bayZ(circle.stops/2)-3.91;
 				const int turn=waypoint(aisle,stopZ);
@@ -629,7 +652,7 @@ void PedestrianNetwork::rebuild(
 		else { addLink({*street, doorway}); }
 		addLink({doorway, wait});
 		m_stationIndices[station.id] = m_stations.size();
-		m_stations << PedestrianStation{station.id, wait, platform, {}, busNode, frame->along};
+		m_stations << PedestrianStation{station.id, wait, platform, {}, busNode, frame->along, std::move(benches)};
 		// ホームの線形に沿う歩行経路。外側のベンチ・柱と、内側の点字ブロックの間を使う。
 		auto& bays=m_stations.back().boarding;
 		for (const auto& path : RailwaySite::stationPaths(trains,station.id))

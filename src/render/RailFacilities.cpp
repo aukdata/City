@@ -306,14 +306,18 @@ namespace RailFacilities
 			// 歩行者の広場。植え込みと高木、腰掛け、駐輪場、時計、照明。
 			const double middle = (walkLeft + 5.0 + right) * .5;
 			// 広い広場では、木と腰掛けの列を2列にする。
-			const Array<double> rows = right - walkLeft > 38 ? Array<double>{walkLeft + 13.0,right - 9.0} : Array<double>{middle};
-			for (const double row : rows)
-			for (double z = 11; z < depth - 9; z += 8.5)
+			for (const double row : RailwaySite::treeRows(site))
+			for (double z = RailwaySite::kFirstTree; z < depth - RailwaySite::kCycleSetback; z += RailwaySite::kTreeSpacing)
 			{
 				furniture(Concrete,{row,.30,z},{3.0,.60,3.6}); furniture(Greenery,{row,.68,z},{2.6,.28,3.2}); plant(row,z,6.0,.8);
 				for (const double side : {-1.,1.})
 				for (const double dx : {-.75,0.,.75}) { plant(row+dx,z+side*.96,.68,.80,true); }
-				for (const double side : {-1.0,1.0}) { furniture(Timber,{row + side * 1.95,.48,z},{.5,.10,2.8}); furniture(Steel,{row + side * 1.95,.26,z},{.1,.36,2.2}); }
+				for (const double side : {-1.0,1.0})
+				{
+					const double x = row + side * RailwaySite::kBenchOffset;
+					furniture(Timber,{x,.48,z},{.5,.10,2.8});
+					furniture(Steel,{x,.26,z},{.1,.36,2.2});
+				}
 			}
 			const double clockX=right-3.;
 			furniture(Steel,{clockX,2.4,7.0},{.16,4.8,.16}); furniture(Light,{clockX,4.6,7.0},{1.1,1.1,.22});
