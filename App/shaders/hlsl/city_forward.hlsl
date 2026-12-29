@@ -584,6 +584,18 @@ float3 buildingVariant(float3 albedo, float3 normal, float variant)
 	float3 tone = lerp(float3(1.04, 1.0, .95), float3(.95, .98, 1.03), frac(variant * .37)) * lerp(.92, 1.08, frac(variant * .61));
 	albedo = lerp(albedo, albedo * tone, wall);
 	if (number < 8) { return albedo; }
+	// 高層棟の外装パネルとガラス。タイルの目地と陰影を残し、屋上と足元の舗装は変えない。
+	if (number >= 40)
+	{
+		static const float3 panels[8] = {
+			float3(1.25,1.26,1.28), float3(.60,.66,.70), float3(.96,.74,.60), float3(1.36,1.31,1.16),
+			float3(.43,.46,.51), float3(.91,.98,.96), float3(.96,.87,.78), float3(.72,.78,.86) };
+		float3 window = index % 3 == 0 ? float3(.76,1.04,1.10) :
+			(index % 3 == 1 ? float3(.89,.96,.94) : float3(.80,.92,1.16));
+		float glazing = smoothstep(.004,.028,albedo.b-albedo.r);
+		float3 panel = lerp(albedo,lum*panels[index],.90);
+		return lerp(albedo,lerp(panel,albedo*window,glazing),wall*smoothstep(.004,.024,lum));
+	}
 	// Downtown buildings are composed of a few facades, so paint their walls and awnings in different colours.
 	static const float3 walls[8] = {
 		float3(1, 1, 1), float3(1.0, .80, .56), float3(.62, .38, .27), float3(.96, .90, .74),

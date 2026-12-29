@@ -823,12 +823,13 @@ namespace
 
 	/// @brief 原型を参照する配置情報だけを保存する。距離で再生成しない。
 	/// @brief 屋根材・外壁の塗り分け番号。設置位置だけで決まり、近景と遠景で一致する。
-	/// 1〜8 は控えめな塗り分け。9〜40 は外壁と日よけの色を大きく変える塗り分けで、中心街の建物に使う。
+	/// 1〜8 は控えめな塗り分け。9〜40 は中心街の外壁と日よけ。41〜48 は高層棟のパネルとガラス。
 	uint32 buildingTintVariant(BuildingType type, const Float3& position)
 	{
 		const uint32 hash = static_cast<uint32>(static_cast<int32>(Floor(position.x * 4))) * 73856093u
 			^ static_cast<uint32>(static_cast<int32>(Floor(position.z * 4))) * 19349663u;
-		const bool strong = type == BuildingType::NarrowShop || type == BuildingType::Shop || type == BuildingType::Office || type == BuildingType::OfficeTower
+		if (type == BuildingType::OfficeTower) { return 41 + (buildingLayoutHash(static_cast<int>(hash),0) >> 12) % 8u; }
+		const bool strong = type == BuildingType::NarrowShop || type == BuildingType::Shop || type == BuildingType::Office
 			|| type == BuildingType::MidApartment || type == BuildingType::HighApartment;
 		return strong ? 9 + buildingLayoutHash(static_cast<int>(hash), 0) % 32u : 1 + (hash >> 7) % 8u;
 	}
