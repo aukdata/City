@@ -108,6 +108,16 @@ public:
 	/// @brief 直近200件の完了トリップ時間 [分]
 	const Array<double>& completedTripMinutes() const { return m_completedTripMinutes; }
 
+	/// @brief 駅前広場で待機するバスに公道走行中も変わらない番号を与える。
+	/// @brief 広場から出る前に合流先を確保し、後続車にも車体長を知らせる。
+	bool reserveBusMerge(int id,const BuildingAccessPoint& exit,const SimGraph& graph);
+	void cancelBusMerge(int id) { m_busMerges.erase(id); }
+	int reserveBusId() { return m_nextId++; }
+	/// @brief 空いている車線にだけ合流し、市内の停留所で待ってから駅に戻る。
+	bool dispatchStationBus(int id,int line,const BuildingAccessPoint& exit,const BuildingAccessPoint& stop,
+		const BuildingAccessPoint& entry,const SimGraph& graph,const RoadNetwork& roads);
+	struct BusArrival { int id; bool arrived; };
+	Array<BusArrival> drainBusArrivals();
 	/// @brief 停留所エッジ列を循環するバスを生成し、生成IDを返す
 	int spawnBus(const Array<int>& stopEdgeIds, int routeId, const SimGraph& simGraph);
 
@@ -126,6 +136,8 @@ private:
 	Array<Vehicle> m_vehicles;
 	Array<PassengerArrival> m_passengerArrivals;
 	HashSet<int64> m_busyParking;
+	HashTable<int,BuildingAccessPoint> m_busReturns,m_busMerges;
+	Array<BusArrival> m_busArrivals;
 	HashSet<int> m_pedestrianCrossings;
 	int m_waitingPassengerCount=0;
 	Optional<Vehicle> m_drivenVehicle;

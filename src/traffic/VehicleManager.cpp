@@ -1,5 +1,6 @@
 ﻿#include "../gen/GenerationSettings.hpp"
 #include "VehicleManager.hpp"
+#include "../debug/DebugLog.hpp"
 #include "TrafficSpawn.hpp"
 #include "VehiclePose.hpp"
 #include <cmath>
@@ -61,6 +62,7 @@ void VehicleManager::init(const SimGraph& simGraph, const RoadNetwork& network, 
 	m_world = world;
 	m_passengerArrivals.clear();
 	m_busyParking.clear();
+	m_busReturns.clear(); m_busMerges.clear(); m_busArrivals.clear();
 	m_pedestrianCrossings.clear();
 	m_waitingPassengerCount=0;
 	m_spawnCredit = GenerationSettings::get().traffic_burst;
@@ -129,6 +131,36 @@ void VehicleManager::spawnOnEdge(int edgeId, const SimGraph& simGraph, VehicleTy
 
 	m_vehicleIndices[v.id] = m_vehicles.size();
 	m_vehicles << std::move(v);
+}
+
+bool VehicleManager::reserveBusMerge(int id,const BuildingAccessPoint& exit,const SimGraph& graph)
+{
+	const auto* edge=graph.getEdge(exit.edgeId);
+	if (!edge || !TrafficSpawn::laneOpen(*edge,exit.lane) || vehicleCount()>=GenerationSettings::get().traffic_maximumVehicles) { return false; }
+	const auto pair=m_laneTraffic.neighbors(exit.edgeId,exit.lane,exit.arc,isForwardLane(*edge,exit.lane),id);
+	const double half=TrafficSpawn::vehicleLength(VehicleType::Bus)*.5;
+	if (pair.front && Abs(pair.front->arc-exit.arc)<half+pair.front->length*.5+4.) { return false; }
+	if (pair.rear && Abs(pair.rear->arc-exit.arc)<half+pair.rear->length*.5+3.+pair.rear->speed*1.6) { return false; }
+	m_busMerges[id]=exit;
+	return true;
+}
+
+bool VehicleManager::dispatchStationBus(int id,int line,const BuildingAccessPoint& exit,const BuildingAccessPoint& stop,
+	const BuildingAccessPoint& entry,const SimGraph& graph,const RoadNetwork& roads)
+{
+	if (!boardPassenger(-1,exit,stop,graph,roads,id,VehicleType::Bus)) { return false; }
+	auto& bus=m_vehicles.back();
+	bus.busRouteId=line;
+	m_busMerges.erase(id);
+	m_busReturns[id]=entry;
+	return true;
+}
+
+Array<VehicleManager::BusArrival> VehicleManager::drainBusArrivals()
+{
+	auto arrivals=std::move(m_busArrivals);
+	m_busArrivals.clear();
+	return arrivals;
 }
 
 int VehicleManager::spawnBus(const Array<int>& stopEdgeIds, int routeId,
@@ -214,7 +246,7 @@ void VehicleManager::applyRouteResponse(const RouteResponse& resp)
 			// 乗客がいる車は目的地を勝手に変えず降車へ戻す。通常交通は最大5回まで再試行する。
 			++v.routeFailCount;
 			++m_populationStats.routeFailures;
-			if (v.passengerId >= 0 || v.routeFailCount >= 5)
+			if (v.passengerId >= 0 || m_busReturns.contains(v.id) || v.routeFailCount >= 5)
 			{
 				v.currentEdge = -1;
 			}
@@ -260,6 +292,13 @@ void VehicleManager::update(double dt, GameTime gameNow,
 	// フレーム冒頭で台数補充と信号キャッシュ更新を済ませ、以降の車両更新は
 	// 同じネットワーク状態を前提に進める。
 	m_laneTraffic.rebuild(m_vehicles);
+	// ロータリーから進入中のバスは描画を広場側に残し、公道側では合流先を塞ぐ。
+	for (const auto& [id,exit] : m_busMerges)
+	{
+		Vehicle bus;
+		bus.id=id; bus.type=VehicleType::Bus; bus.currentEdge=exit.edgeId; bus.arcPos=exit.arc;
+		m_laneTraffic.reserve(bus,exit.lane);
+	}
 	replenishTraffic(dt, simGraph, network, visibleEdges);
 
 	if (m_lightsDirty)
@@ -317,7 +356,7 @@ void VehicleManager::update(double dt, GameTime gameNow,
 		}
 		const auto moveStart = timed ? Clock::now() : Clock::time_point{};
 		// 住民を乗せた車は経路回答を待ってから発車し、未確定の交差点へ流さない。
-		if (!(v.passengerId >= 0 && v.routeRequested && v.routeWaypoints.isEmpty())) { updateActiveVehicle(v, dt, simGraph, network); }
+		if (!(v.routeRequested && v.routeWaypoints.isEmpty() && (v.passengerId >= 0 || m_busReturns.contains(v.id)))) { updateActiveVehicle(v, dt, simGraph, network); }
 		if (timed) { idmTotal += toMs(Clock::now() - moveStart) * kTimingStride; }
 
 		// 目的地エッジを実際に走り切った車両だけを完了履歴へ記録する。
@@ -347,6 +386,10 @@ void VehicleManager::update(double dt, GameTime gameNow,
 
 	for (const auto& vehicle : m_vehicles)
 	{
+		if (vehicle.currentEdge<0 && vehicle.type==VehicleType::Bus && m_busReturns.erase(vehicle.id))
+		{
+			m_busArrivals << BusArrival{vehicle.id,vehicle.tripCompleted && vehicle.busNextStopIdx==1};
+		}
 		if (vehicle.currentEdge < 0 && vehicle.passengerId >= 0)
 		{
 			m_passengerArrivals << PassengerArrival{vehicle.passengerId,vehicle.destinationBuilding,vehicle.position,vehicle.tripCompleted};
@@ -379,7 +422,7 @@ void VehicleManager::updateActiveVehicle(Vehicle& v, double dt,
 		{
 			v.busWaitRemaining = 0.0f;
 			v.state = VehicleState::Moving;
-			++v.busNextStopIdx;
+			// 到着処理で設定済みの次の停留所へ進む。ここでは停留所番号を再度進めない。
 		}
 		return;
 	}
@@ -667,6 +710,22 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 		{
 			v.arcPos = v.goalArc;
 			v.speed = 0;
+			if (v.type==VehicleType::Bus && v.busNextStopIdx==0 && m_busReturns.contains(v.id))
+			{
+				const auto& station=m_busReturns.at(v.id);
+				DBG_LOG(U"[StationBus] curb line={} bus={} edge={} arc={:.1f} time={:.1f}"_fmt(
+					v.busRouteId,v.id,v.currentEdge,v.arcPos,m_lastGameNow));
+				v.goalEdgeId=station.edgeId;
+				v.goalLane=station.lane;
+				v.goalArc=station.arc;
+				v.busNextStopIdx=1;
+				v.state=VehicleState::WaitingBusStop;
+				v.busWaitRemaining=8.f;
+				v.routeWaypoints.clear();
+				v.routeIdx=0;
+				v.routeRequested=false;
+				return;
+			}
 			v.tripCompleted = !(v.passengerId>=0 && m_busyParking.contains(v.destinationBuilding));
 			return;
 		}

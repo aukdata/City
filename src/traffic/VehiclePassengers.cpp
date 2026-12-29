@@ -6,7 +6,8 @@
 Optional<int> VehicleManager::boardPassenger(int passengerId, const BuildingAccessPoint& from,
 	const BuildingAccessPoint& to, const SimGraph& graph, const RoadNetwork& roads, int parkedId, VehicleType type)
 {
-	if (vehicleCount() >= GenerationSettings::get().traffic_maximumVehicles)
+	const bool reserved=type==VehicleType::Bus && m_busMerges.contains(parkedId);
+	if (!reserved && vehicleCount() >= GenerationSettings::get().traffic_maximumVehicles)
 	{
 		return none;
 	}
@@ -23,7 +24,7 @@ Optional<int> VehicleManager::boardPassenger(int passengerId, const BuildingAcce
 	{
 		return none;
 	}
-	if (!m_laneTraffic.hasSpace(from.edgeId, from.lane, from.arc, type) || (parkedId>=0 && m_vehicleIndices.contains(parkedId)))
+	if ((!reserved && !m_laneTraffic.hasSpace(from.edgeId, from.lane, from.arc, type)) || (parkedId>=0 && m_vehicleIndices.contains(parkedId)))
 	{
 		return none;
 	}

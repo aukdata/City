@@ -80,7 +80,8 @@ namespace RailFacilities
 			constexpr double kEdgeWalk = 2.4;    // 回転広場の外周の歩道
 			const RailwaySite::Frame surface{site.origin,station.along,station.right};
 			const double left = kEntranceInset - site.size.x, right = kEntranceInset, depth = site.size.y;
-			const RectF circle{left + kEdgeWalk,kEdgeWalk,RailwaySite::kTransitCircleWidth - kEdgeWalk,depth - kEdgeWalk * 2};
+			const auto rotary=RailwaySite::transitCircle(station,site);
+			const RectF circle=rotary.pavement;
 			const RectF island = circle.stretched(-kLaneWidth);
 			const auto region = [&](Material material,RectF area,double lift)
 			{
@@ -93,7 +94,7 @@ namespace RailFacilities
 				}
 			};
 			// 車道を底に、外周の歩道と中央島を載せる。隅切りの縁石にも厚みを付ける。
-			const double radius=Min(9.8,circle.h*.30);
+			const double radius=rotary.radius;
 			const double nose=island.w*.5;
 			const auto top=[&](Vec2 at,double lift)
 			{
@@ -169,11 +170,9 @@ namespace RailFacilities
 			}
 			// 左側通行で島を時計回りに回る。端の曲線は大型車の旋回用に空けておく。
 			const Vec2 center=circle.center();
-			const Vec3 deltaToStreet=site.streetAccess-surface.origin;
-			const Vec2 gate{deltaToStreet.dot(surface.right),deltaToStreet.dot(surface.along)};
 			const double run=circle.h-2*radius;
-			const double busSpan=run+2.;
-			const int stops=Max(1,static_cast<int>(busSpan/11.5));
+			const double busSpan=rotary.busSpan;
+			const int stops=rotary.stops;
 			const double busLine=circle.x+circle.w-3.2;
 			const auto bay=[&](double x,double width,double first,double last)
 			{
@@ -190,8 +189,7 @@ namespace RailFacilities
 			}
 			// 街路からの出入口と離した位置に長さ 6m の乗降枠を取る。
 			// 広場の奥行きが後で広がっても、通りと直交する出入口の位置を優先する。
-			const double inset=radius+RailwaySite::kTransitApproachWidth*.5;
-			const double gateZ=gate.x<circle.x ? Clamp(gate.y,circle.y+inset,circle.y+circle.h-inset) : center.y;
+			const double gateZ=rotary.gateZ;
 			const double taxiZ=center.y+(gateZ>=center.y ? -1. : 1.)*(run*.5-2.6);
 			const bool taxi=Abs(taxiZ-gateZ)>RailwaySite::kTransitApproachWidth*.5+3.4;
 			if (taxi) { bay(circle.x+2.65,-2.4,taxiZ-3.,taxiZ+3.); }
@@ -213,8 +211,9 @@ namespace RailFacilities
 			const double shelterX = walkLeft + 1.7;
 			for (int stop = 0; stop < stops; ++stop)
 			{
-				const double z=center.y+busSpan*((stop+.5)/stops-.5);
+				const double z=rotary.bayZ(stop);
 				furniture(Roof,{shelterX,2.75,z},{2.6,.14,7.0});
+				furniture(Light,{shelterX-.4,2.64,z},{.18,.08,3.6});
 				for (const double side : {-1.,1.}) { furniture(Steel,{shelterX+side*1.28,2.75,z},{.08,.26,7.02}); }
 				for (int panel=-3; panel<=3; ++panel) { furniture(Sash,{shelterX,2.83,z+panel},{2.54,.045,.05}); }
 				furniture(Steel,{shelterX,2.65,z-3.45},{2.4,.12,.12});

@@ -242,7 +242,25 @@ void GameScene::recordPlaytestFrame()
 		state[U"traffic"][U"localCars"]=m_vehicleManager.populationStats().localVehicles;
 		state[U"traffic"][U"localTarget"]=m_vehicleManager.populationStats().localTarget;
 		state[U"traffic"][U"updateMs"]=m_vehicleManager.lastStats().total();
-		int stopped=0; for (const auto& car : m_vehicleManager.vehicles()) { stopped += car.speed < .5f; }
+		int stopped=0;
+		state[U"traffic"][U"buses"]=Array<JSON>{};
+		for (const auto& car : m_vehicleManager.vehicles())
+		{
+			stopped+=car.speed<.5f;
+			if (car.type!=VehicleType::Bus || car.busRouteId<0) { continue; }
+			JSON bus;
+			bus[U"id"]=car.id;
+			bus[U"line"]=car.busRouteId;
+			bus[U"edge"]=car.currentEdge;
+			bus[U"lane"]=car.currentLane;
+			bus[U"arc"]=car.arcPos;
+			bus[U"speed"]=car.speed;
+			bus[U"state"]=static_cast<int>(car.state);
+			bus[U"goal"]=car.goalEdgeId;
+			bus[U"index"]=car.routeIdx;
+			bus[U"count"]=static_cast<int>(car.routeWaypoints.size());
+			state[U"traffic"][U"buses"].push_back(bus);
+		}
 		state[U"traffic"][U"stopped"]=stopped;
 		// 外部接続（地図端の道路・地図外と直通する列車）の確認用。
 		const auto& outside=m_vehicleManager.outsideTraffic();

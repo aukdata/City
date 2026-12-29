@@ -39,6 +39,30 @@ namespace RailwaySite
 	inline constexpr double kTransitApproachWidth = 7;
 	/// @brief 車の回転広場と歩行者の広場を並べて置ける駅前広場か。
 	inline bool hasTransitCircle(const StationForecourt& site) { return site.size.x >= 44 && site.size.y >= 36; }
+	/// @brief 白線と実車が共有するロータリーの座標。駅側の縁石をバスの左扉に合わせる。
+	struct TransitCircle
+	{
+		RectF pavement;
+		double radius, gateZ, busSpan;
+		int stops;
+		Vec2 street;
+		[[nodiscard]] double bayZ(int index) const
+		{
+			return pavement.center().y+busSpan*((index+.5)/stops-.5);
+		}
+	};
+
+	inline TransitCircle transitCircle(const Frame& station,const StationForecourt& site)
+	{
+		const RectF pavement{4.-site.size.x+2.4,2.4,kTransitCircleWidth-2.4,site.size.y-4.8};
+		const Vec3 delta=site.streetAccess-site.origin;
+		const Vec2 street{delta.dot(station.right),delta.dot(station.along)};
+		const double radius=Min(9.8,pavement.h*.30),inset=radius+kTransitApproachWidth*.5;
+		const double gate=street.x<pavement.x ? Clamp(street.y,pavement.y+inset,pavement.y+pavement.h-inset) : pavement.center().y;
+		const double span=pavement.h-2*radius+2.;
+		return {pavement,radius,gate,span,Max(1,static_cast<int>(span/11.5)),street};
+	}
+
 	/// @brief 駅前広場の舗装・保護範囲。入口の位置はサイズ変更で動かさない。
 	ParcelGeometry::Quad forecourtFootprint(const Frame& station,const StationForecourt& forecourt);
 	/// @brief 地上・高架線路と施設の除草範囲。深いトンネル上の森林は残す。

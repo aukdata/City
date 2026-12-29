@@ -99,6 +99,10 @@ void GameScene::startSimThread()
 {
 	m_simGraph = std::make_shared<const SimGraph>(SimGraph::build(m_network));
 	m_vehicleManager.init(*m_simGraph, m_network, &m_world);
+	if (getData().generation.enabled(GenerationOptions::Element::Cars))
+	{
+		m_busSystem.prepareStations(m_trainNetwork,m_world,m_network,*m_simGraph,m_vehicleManager);
+	}
 	m_trainManager.enablePassengerEvents();
 	m_pedestrianManager.setCarsEnabled(getData().generation.enabled(GenerationOptions::Element::Cars));
 	if (getData().generation.enabled(GenerationOptions::Element::Pedestrians))
@@ -282,6 +286,7 @@ void GameScene::update()
 			m_vehicleManager.setTrafficFocus(m_camera.focusPoint());
 			m_vehicleManager.update(simulationDt, m_clock.now, *m_simGraph,
 			                        m_network, m_roadRenderer.visibleEdges());
+			m_busSystem.updateStations(simulationDt,m_clock.now,m_clock.hour,m_trainNetwork,m_network,*m_simGraph,m_vehicleManager);
 		}
 
 		// 地図外と直通する路線は、街の人口（需要）に応じて運行間隔を変える。
