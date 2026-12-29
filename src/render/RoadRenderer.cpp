@@ -39,8 +39,9 @@ bool RoadRenderer::loadAssets()
 {
 	m_asphaltPS = ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl", U"Asphalt_PS");
 	m_pavementPS = ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl", U"Pavement_PS");
+	m_paintPS = ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl", U"RoadPaint_PS");
 	m_asphaltNormal = Texture{U"assets/third_party/polyhaven/asphalt_floor/asphalt_floor_nor_gl_1k.jpg", TextureDesc::Mipped};
-	DBG_LOG(U"[StreetMaterials] asphalt={} pavement={}"_fmt(static_cast<bool>(m_asphaltPS), static_cast<bool>(m_pavementPS)));
+	DBG_LOG(U"[StreetMaterials] asphalt={} pavement={} paint={}"_fmt(static_cast<bool>(m_asphaltPS), static_cast<bool>(m_pavementPS), static_cast<bool>(m_paintPS)));
 	m_constructionEarthPS=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"Earth_PS");
 	m_constructionAggregatePS=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"Aggregate_PS");
 	m_constructionSoilNormal=Texture{U"assets/third_party/polyhaven/brown_mud/brown_mud_nor_dx_1k.jpg",TextureDesc::Mipped};
@@ -152,7 +153,7 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 
 		if (const auto markings = m_markingCacheByEdge.find(edge.id); isClose && !clustered && markings != m_markingCacheByEdge.end())
 		{
-			for (const auto& batch : markings->second) { batch.mesh.draw(batch.color); }
+			for (const auto& batch : markings->second) { drawMarking(batch.mesh, batch.color); }
 		}
 	}
 
@@ -299,7 +300,7 @@ void RoadRenderer::drawNodeCap(const RoadNetwork& network, int nodeId, const Wor
 	}
 	if (const auto markings = m_markingCacheByNode.find(nodeMarkingCacheKey); markings != m_markingCacheByNode.end())
 	{
-		for (const auto& batch : markings->second) { batch.mesh.draw(batch.color); }
+		for (const auto& batch : markings->second) { drawMarking(batch.mesh, batch.color); }
 		if (isClose && m_asyncDetails) { markClusterReady(static_cast<int64>(nodeId) * 2 + 1, node->position); }
 	}
 }
@@ -311,6 +312,13 @@ void RoadRenderer::drawNodeCap(const RoadNetwork& network, int nodeId, const Wor
 float RoadRenderer::edgeMargin(const RoadEdge& edge, int nodeId)
 {
 	return (nodeId == edge.nodeA) ? edge.cutoffA : edge.cutoffB;
+}
+
+void RoadRenderer::drawMarking(const Mesh& mesh, const ColorF& color) const
+{
+	Optional<ScopedCustomShader3D> paint;
+	if (m_paintPS) { paint.emplace(m_paintPS); }
+	mesh.draw(color);
 }
 
 void RoadRenderer::drawSurface(const PartMeshEntry& entry, const Mesh& mesh) const

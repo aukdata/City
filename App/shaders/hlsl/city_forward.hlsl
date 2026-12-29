@@ -692,24 +692,58 @@ float4 StationAsphalt_PS(s3d::PSInput input) : SV_TARGET
 	return shadeCity(input, float4(albedo * float3(.985, 1, 1.035), 1));
 }
 
+// 舗装の退色と骨材。交差点と車道が同じ位置で同じ粒度になるようワールド座標で引く。
 float4 Asphalt_PS(s3d::PSInput input) : SV_TARGET
 {
-	float4 albedo = GetDiffuseColor(input.uv);
-	float grey = dot(albedo.rgb,float3(.2126,.7152,.0722));
-	albedo.rgb = lerp(albedo.rgb,grey*float3(.99,1.0,1.035),.88);
 	float2 p = input.worldPosition.xz;
-	float variation = sin(p.x*.18+sin(p.y*.27))*sin(p.y*.13+p.x*.037);
-	albedo.rgb *= 1+variation*.085;
-	float2 cell = floor(p/19);
-	float2 within = frac(p/19);
-	float patch = step(.83,hash21(cell)) * step(.23,within.x)*step(within.x,.39)*step(.2,within.y)*step(within.y,.66);
-	albedo.rgb *= 1-patch*.15;
-	float3 detail = g_earthNormal.Sample(g_sampler0,input.uv).xyz*2-1;
-	float strength = .10*(1-smoothstep(.15,1.0,length(fwidth(p))));
-	input.normal = normalize(input.normal+float3(detail.x,0,detail.y)*strength);
+	float2 uv = p * .5;
+	float footprint = length(fwidth(p));
+	float close = 1-smoothstep(.06,.37,footprint);
+	float4 albedo = GetDiffuseColor(uv);
+	float grey = dot(albedo.rgb,float3(.2126,.7152,.0722));
+	float age = .6*valueNoise(p*.092)+.4*valueNoise(p*.47);
+	float grain = hash21(p*34.)-.5;
+	float tone = (.80+.46*age)*(1+grain*.34*close);
+	// 走行帯には車輪の通る二筋と、車線端の打継ぎ目。幅は透視投影後も路面上のメートルで扱う。
+	float2 dx=ddx(p), dy=ddy(p);
+	float2 du=float2(ddx(input.uv.x),ddy(input.uv.x));
+	float laneWidth=clamp(abs(dx.x*dy.y-dx.y*dy.x)/max(length(du.x*dy-du.y*dx),.00001),2.35,4.3);
+	if (input.uv.y < -99.5)
+	{
+		float s=-input.uv.y-100.;
+		float across=(frac(input.uv.x)-.5)*laneWidth;
+		float center=abs(across+.075*sin(.34*s+input.uv.x));
+		float wheel=1-smoothstep(.06,.38+footprint,abs(center-.76));
+		float joint=1-smoothstep(.014,.045+footprint,laneWidth*.5-abs(across));
+		float wear=.65+.58*valueNoise(p*.25);
+		float track=(.065-.19*wheel)*wear*smoothstep(0.,2.,s);
+		tone*=1+track*(1-smoothstep(.20,.72,footprint))-.24*joint*close;
+		// 埋設管の掘り返し跡。舗装区間によって長さ・幅・左右の位置を変える。
+		float2 cell=float2(floor(input.uv.x),floor(s/21.));
+		float pick=hash21(cell);
+		float2 halfSize=float2(.24+.55*frac(pick*11),1.2+3.7*frac(pick*17));
+		float2 delta=abs(float2(across-(frac(pick*9)-.5)*1.65,frac(s/21.)*21.-6.-9.*frac(pick*7)))-halfSize;
+		float repair=(1-smoothstep(-.01,.03+footprint,max(delta.x,delta.y)))*step(.74,pick);
+		tone*=1-repair*.28;
+	}
+	albedo.rgb=lerp(albedo.rgb,grey*float3(.99,1.,1.035),.92)*tone;
+	float3 detail=g_earthNormal.Sample(g_sampler0,uv).xyz*2-1;
+	input.normal=normalize(input.normal+float3(detail.x,0,detail.y)*.14*close);
 	return shadeCity(input,albedo);
 }
 
+// 路面標示のかすれ。遠くでは粒を消し、横断歩道や文字の形を保つ。
+float4 RoadPaint_PS(s3d::PSInput input) : SV_TARGET
+{
+	float2 p=input.worldPosition.xz;
+	float footprint=length(fwidth(p));
+	float grain=hash21(p*29.);
+	float wear=valueNoise(p*1.6);
+	float flake=1-smoothstep(.10,.36,.58*wear+.42*grain);
+	float3 paint=g_diffuseColor.rgb*float3(.985,.978,.94)*(.51+.23*wear);
+	paint*=1-.8*flake*(1-smoothstep(.055,.23,footprint));
+	return shadeCity(input,float4(paint,g_diffuseColor.a));
+}
 
 // Baked building atlases use blue-grey texels for glass. Approximate sky reflection
 // with Fresnel; preserve the photographed recesses and diffuse facade shading.

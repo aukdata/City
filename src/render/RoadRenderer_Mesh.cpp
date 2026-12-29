@@ -145,7 +145,7 @@ MeshData RoadRenderer::buildStripMeshTapered(const CubicBezier& bezier, const Wo
                                               float heightOffset,
                                               float sStart, float sEnd, float lodFactor,
                                               float sideSkirtDrop,
-                                              bool useElevation) const
+                                              bool useElevation, int trafficLanes) const
 {
 	const float spanLen = sEnd - sStart;
 	if (spanLen <= 0.1f) return MeshData{};
@@ -155,6 +155,13 @@ MeshData RoadRenderer::buildStripMeshTapered(const CubicBezier& bezier, const Wo
 	const int N = Clamp(static_cast<int>(spanLen / 2.0f * lodFactor) + 1,
 	                    3, static_cast<int>(100 * lodFactor));
 	const bool addSideSkirts = (sideSkirtDrop > 0.001f);
+	// 補修跡の抽選を区間ごとに変える。整数を足しても個々の車線の中心位置は変わらない。
+	float laneBase=0;
+	if (trafficLanes>0)
+	{
+		const Vec3 start=bezier.positionAt(sStart);
+		laneBase=static_cast<float>((static_cast<uint32>(Abs(start.x)*13.) ^ static_cast<uint32>(Abs(start.z)*97.))%1024);
+	}
 
 	Array<Vertex3D> vertices;
 	vertices.reserve((N + 1) * (addSideSkirts ? 6 : 2));
@@ -175,6 +182,13 @@ MeshData RoadRenderer::buildStripMeshTapered(const CubicBezier& bezier, const Wo
 		}
 		vertices << makeVertWorldUV(pL);
 		vertices << makeVertWorldUV(pR);
+		if (trafficLanes>0)
+		{
+			// 近景の車道表面だけ、横に車線単位・縦に弧長を渡す。交差点や路肩の通常UVと区別する。
+			const float along=-100.f-(s-sStart);
+			vertices[vertices.size()-2].tex=Float2{laneBase,along};
+			vertices.back().tex=Float2{laneBase+static_cast<float>(trafficLanes),along};
+		}
 	}
 
 	Array<TriangleIndex32> indices;
@@ -300,11 +314,22 @@ Array<PartMeshEntry> RoadRenderer::buildPartMeshes(const RoadNetwork& network, c
 		}
 		else
 		{
+			int trafficLanes=0;
+			if (part.asphalt() && part.type==RoadPartType::Roadbed)
+			{
+				const float left=(part.offsetA_L+part.offsetB_L)*.5f;
+				const float right=(part.offsetA_R+part.offsetB_R)*.5f;
+				for (const auto& lane : edge.lanes)
+				{
+					const float center=lane.centerAt(.5f);
+					if (center>left && center<right) { ++trafficLanes; }
+				}
+			}
 			mdDetail = buildStripMeshTapered(bezier, world,
 				part.offsetA_L, part.offsetA_R,
 				part.offsetB_L, part.offsetB_R,
 				heightOff,
-				partRange.sStart, partRange.sEnd, 1.0f, roadPartSideSkirtDrop(part.type, heightOff), edge.usesDesignHeight());
+				partRange.sStart, partRange.sEnd, 1.0f, roadPartSideSkirtDrop(part.type, heightOff), edge.usesDesignHeight(), trafficLanes);
 			mdLod = buildStripMeshTapered(bezier, world,
 				part.offsetA_L, part.offsetA_R,
 				part.offsetB_L, part.offsetB_R,

@@ -203,7 +203,10 @@ void RoadRenderer::drawClusters(const ViewFrustum& frustum)
 		{
 			const auto& mesh = batch.visual.meshPair.detail;
 			if (!frustum.intersects(mesh.boundingSphere())) { continue; }
-			drawSurface(batch.visual, mesh); ++m_clusterDrawCalls;
+			// 路面標示は影を作らず、縁石・ガードレールなどの立体物だけが影を作る。
+			if (!batch.castsShadow) { drawMarking(mesh, batch.visual.color); }
+			else { drawSurface(batch.visual, mesh); }
+			++m_clusterDrawCalls;
 		}
 	}
 }

@@ -411,7 +411,7 @@ private:
 	                               float heightOffset,
 	                               float sStart, float sEnd, float lodFactor,
 	                               float sideSkirtDrop = 0.0f,
-	                               bool useElevation = false) const;
+	                               bool useElevation = false, int trafficLanes = 0) const;
 
 	/// @brief 全部品のメッシュ配列を生成する
 	Array<PartMeshEntry> buildPartMeshes(const RoadNetwork& network, const RoadEdge& edge, const CubicBezier& bezier,
@@ -602,9 +602,11 @@ private:
 	GameTime m_constructionNow = 0;
 	HashTable<int, ConstructionCache> m_constructionCache;
 	PixelShader m_constructionEarthPS, m_constructionAggregatePS;
-	PixelShader m_asphaltPS, m_pavementPS;
+	PixelShader m_asphaltPS, m_pavementPS, m_paintPS;
 	Texture m_asphaltNormal;
 	void drawSurface(const PartMeshEntry& entry, const Mesh& mesh) const;
+	/// @brief 近景と結合後の路面標示を同じ塗膜で描く。
+	void drawMarking(const Mesh& mesh, const ColorF& color) const;
 	Texture m_constructionSoilNormal, m_constructionGravelNormal;
 	Texture m_constructionSoil, m_constructionGravel, m_constructionConcrete;
 	std::array<Model,4> m_constructionModels;
