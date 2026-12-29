@@ -2,6 +2,7 @@
 #include "RoadSign.hpp"
 #include "SignArtwork.hpp"
 #include "RoadNetwork.hpp"
+#include "RoadMarkingGenerator.hpp"
 #include "ObjParser.hpp"
 #include "../asset/AssetRegistrar.hpp"  // Asset::StopSign 等
 #include "../traffic/TrafficCommon.hpp" // classifyTurnByAngles / TurnType
@@ -351,7 +352,8 @@ Array<RoadSignPlacement> RoadSign::InferAutoForEdge(const RoadEdge& edge, const 
 			RoadSignPlacement sp;
 			sp.type      = RoadSignType::Stop;
 			sp.nodeEndId = nodeId;
-			sp.arcOffset = 0.0f;  // cutoff 位置
+			const auto approach=RoadMarkingGenerator::approachAt(network,edge,nodeId);
+			sp.arcOffset=approach.stopLine ? *approach.stopLine : 0.f;
 			// driver の左側 = Roadbed 左端外側（左右が逆だったため反転 + Roadbed 基準）:
 			//   nodeId == nodeB (driver A→B): driver 左 = 世界 -側 = leftLateral
 			//   nodeId == nodeA (driver B→A): driver 左 = 世界 +側 = rightLateral

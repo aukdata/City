@@ -31,6 +31,9 @@ namespace RoadHierarchy
 	/// @param widen false なら、線路や盛土が決まった後でも安全な「細くする」だけを行う
 	ContinuityReport connect(const Array<MapGenerator::Settlement>& settlements, RoadNetwork& roads, bool widen);
 
+	/// @brief 新規生成の車線確定後、無信号交差点の従道路に一時停止を設定する。
+	void setSideStreetStops(RoadNetwork& roads);
+
 	/// @brief 幅の格。3 = 片側2車線以上、2 = 中央線のある道、1 = それ以外の車道、0 = 対象外（高速道路・農道・歩道）。
 	int rank(const RoadEdge& edge);
 }

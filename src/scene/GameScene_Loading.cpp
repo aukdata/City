@@ -112,7 +112,6 @@ void GameScene::initNewGame()
 		}
 		stage(U"deepBlockLanes");
 		m_districtHierarchy.generate(m_world,m_districts);
-		m_network.recomputeAllAutoSigns();
 		m_roadRenderer.setMunicipalityLookup([this](Vec2 point)
 		{
 			const int id = m_districtHierarchy.at(point, 0);
@@ -144,6 +143,8 @@ void GameScene::initNewGame()
 		{
 			if (node.id >= 0) { m_network.rebuildLaneConnections(node.id); }
 		}
+		RoadHierarchy::setSideStreetStops(m_network);
+		m_network.recomputeAllAutoSigns();
 		stage(U"final lane connections");
 		// 送電線は建物の配置後に、道路・建物・水面を避けて鉄塔を立てる。
 		setLoadingStatus(U"送電線を配置中...");

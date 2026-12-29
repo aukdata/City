@@ -92,6 +92,57 @@ namespace RoadHierarchy
 		return 1;
 	}
 
+	/// @brief 無信号の丁字路・十字路で直進する優先道路を選び、そこへ出る生活道路だけを止める。
+	void setSideStreetStops(RoadNetwork& roads)
+	{
+		int stops=0;
+		for (const auto& node : roads.nodes())
+		{
+			const size_t count=node.attachments.size();
+			if (node.id<0 || node.signalPlacement || count<3 || count>4) { continue; }
+			struct Arm { const RoadEdge* road; Vec2 direction; int grade; };
+			std::array<Arm,4> arms{};
+			size_t used=0;
+			for (const auto& att : node.attachments)
+			{
+				const auto* road=roads.getEdge(att.edgeId);
+				if (!road || att.control!=TrafficControl::None || road->useElevation || road->tunnel
+					|| !road->isRoadbedBuilt() || !rank(*road)) { break; }
+				arms[used++]={road,heading(roads,*road,node.id),rank(*road)};
+			}
+			if (used!=count) { continue; }
+			// 折れ曲がる道の継ぎ目や分流部で本線を止めない。十字路では太さと直進性を合わせて比べる。
+			double best=0;
+			size_t first=0,second=0;
+			for (size_t i=0;i<count;++i)
+			for (size_t j=i+1;j<count;++j)
+			{
+				const double straight=-arms[i].direction.dot(arms[j].direction);
+				if (straight<.87) { continue; }
+				const double score=5*Min(arms[i].grade,arms[j].grade)+straight+
+					Min(arms[i].road->totalWidth(),arms[j].road->totalWidth())*.12;
+				if (score>best) { first=i; second=j; best=score; }
+			}
+			if (best==0) { continue; }
+			const auto& a=arms[first];
+			const auto& b=arms[second];
+			for (size_t i=0;i<count;++i)
+			{
+				if (i==first || i==second) { continue; }
+				const auto& side=*arms[i].road;
+				if (side.roadType!=RoadType::LocalRoad || side.lanes.size()>2 || arms[i].grade>Min(a.grade,b.grade)
+					|| side.totalWidth()>Min(a.road->totalWidth(),b.road->totalWidth())+.5
+					|| side.length-side.cutoffA-side.cutoffB<15.
+					|| Abs(arms[i].direction.dot(a.direction))>.60 || Abs(arms[i].direction.dot(b.direction))>.60) { continue; }
+				if (!node.laneConnections.any([&](const LaneConnection& move)
+					{ return move.fromEdgeId==side.id && (move.toEdgeId==a.road->id || move.toEdgeId==b.road->id); })) { continue; }
+				roads.getNode(node.id)->getAttachment(side.id)->control=TrafficControl::Stop;
+				++stops;
+			}
+		}
+		DBG_LOG(U"[SideStreetStops] approaches={} nodes={}"_fmt(stops,roads.nodes().size()));
+	}
+
 	RuralReport applyRuralStandards(const Array<Settlement>& settlements, const World& world, RoadNetwork& roads)
 	{
 		struct Item { int edge = -1; double length = 0, relief = 0; bool national = false, trunk = false, arterial = false, remote = false; Ground ground = Ground::Flat; };

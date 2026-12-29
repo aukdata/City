@@ -259,7 +259,16 @@ private:
 		for (const auto& attachment : node->attachments)
 		{
 			const auto* other = network.getEdge(attachment.edgeId);
-			if (other && other->id != edge.id && approachTangent.dot(edgeTangentAtNode(network, *other, nodeId)) > 0.80) { return none; }
+			if (!other || other->id==edge.id) { continue; }
+			const Vec2 direction=edgeTangentAtNode(network,*other,nodeId);
+			if (approachTangent.dot(direction)>.80) { return none; }
+			// 無信号の丁字路では小さな路地ごとに本線を二重に横切らない。
+			// 歩道を持つ横道なら、歩道が続く片側にまとめる。
+			if (!controlled && node->attachments.size()==3 && Abs(approachTangent.dot(direction))<.28)
+			{
+				const bool sidewalk=other->parts.any([](const RoadPart& part){ return part.type==RoadPartType::Sidewalk; });
+				if (!sidewalk || approachTangent.x*direction.y-approachTangent.y*direction.x<0) { return none; }
+			}
 		}
 
 		const auto& settings = GenerationSettings::get();
