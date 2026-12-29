@@ -32,6 +32,7 @@ enum class BuildingType : uint8
 	VillageHouse, ///< 古い村の小さな民家
 	IndustrialWarehouse, ///< 工業団地の大きな倉庫
 	FactoryHall, ///< 工業団地の切妻屋根の工場棟
+	NarrowShop, ///< 商店街の狭い間口に単独で建つ小規模な雑居ビル
 	Count,
 };
 
@@ -62,6 +63,7 @@ inline float buildingFootprintXZ(BuildingType type = BuildingType::Detached)
 	case BuildingType::HighApartment:
 	case BuildingType::Office:
 	return GenerationSettings::get().buildings_footprint_Office;
+	case BuildingType::NarrowShop: return 6.4f;
 	case BuildingType::Shop: return GenerationSettings::get().buildings_footprint_Shop;
 	case BuildingType::Factory: return GenerationSettings::get().buildings_footprint_Factory;
 	case BuildingType::PublicFacility: return GenerationSettings::get().buildings_footprint_PublicFacility;
@@ -155,6 +157,11 @@ inline uint8 buildingModelVariant(BuildingType t, int gx, int gz)
 {
 	const uint32 h = (static_cast<uint32>(gx) * 73856093u)
 	               ^ (static_cast<uint32>(gz) * 19349663u);
+	if (t == BuildingType::NarrowShop)
+	{
+		const uint32 variants = GenerationSettings::get().buildings_shopVariants;
+		return static_cast<uint8>(variants + (buildingLayoutHash(gx, gz) >> 10) % variants);
+	}
 	if (t == BuildingType::OfficeTower) { return static_cast<uint8>(buildingLayoutHash(gx, gz) % kOfficeTowerShapes.size()); }
 	if (t == BuildingType::RuralHouse || t == BuildingType::VillageHouse) { return static_cast<uint8>(h % GenerationSettings::get().buildings_ruralHouseVariants); }
 	if (t == BuildingType::UrbanHousePair) { return static_cast<uint8>(h % GenerationSettings::get().buildings_urbanHouseVariants); }
@@ -244,6 +251,7 @@ inline bool isObjBuildingType(BuildingType t)
 	return isResidentialBuildingType(t)
 	    || t == BuildingType::IndustrialWarehouse
 	    || t == BuildingType::FactoryHall
+	    || t == BuildingType::NarrowShop
 	    || t == BuildingType::Shop
 	    || t == BuildingType::Office
 	    || t == BuildingType::PublicFacility
@@ -268,6 +276,7 @@ inline bool tryGetBuildingModelStemForVariant(BuildingType type, uint8 variant, 
 	case BuildingType::RoadsideConvenience: prefix = U"convenience_roadside"; break;
 	case BuildingType::UrbanFuelStation: prefix = U"fuel_urban"; break;
 	case BuildingType::RoadsideFuelStation: prefix = U"fuel_roadside"; break;
+	case BuildingType::NarrowShop:
 	case BuildingType::Shop: prefix = U"shop"; break;
 	case BuildingType::Factory: prefix = U"factory"; break;
 	case BuildingType::PublicFacility: prefix = U"public"; break;
@@ -319,6 +328,7 @@ inline float buildingHeight(BuildingType type)
 	case BuildingType::LowApartment:   return GenerationSettings::get().buildings_height_LowApartment;
 	case BuildingType::MidApartment:   return GenerationSettings::get().buildings_height_MidApartment;
 	case BuildingType::HighApartment:  return GenerationSettings::get().buildings_height_HighApartment;
+	case BuildingType::NarrowShop:     return 12.0f;
 	case BuildingType::Shop:           return GenerationSettings::get().buildings_height_Shop;
 	case BuildingType::Office:         return GenerationSettings::get().buildings_height_Office;
 	case BuildingType::Factory:        return GenerationSettings::get().buildings_height_Factory;

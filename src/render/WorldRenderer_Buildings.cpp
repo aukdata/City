@@ -385,21 +385,24 @@ namespace
 			appendRotatedBox(groups[material], static_cast<float>(position.x),
 				world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y)) + lift, static_cast<float>(position.y), sizeX, sizeY, sizeZ, angle);
 		};
-		for (int line = 0; line < kStalls; ++line)
+		for (int line = 0; line <= kStalls; ++line)
 		{
-			for (const double side : { -1.0, 1.0 }) { place(102, center + along * ((line - kStalls / 2) * stall) + across * (side * 2.6), .045f, .10f, .012f, 5.0f); }
+			for (const double side : { -1.0, 1.0 }) { place(102, center + along * ((line - kStalls / 2) * stall) + across * (side * 6.), .055f, .11f, .012f, 5.0f); }
 		}
 		for (int index = 0; index < kStalls * 2; ++index)
 		{
-			if ((patch.materialVariant >> index) % 3u != 0) { continue; }
-			const Vec2 position = center + along * ((index % kStalls - (kStalls - 1) * .5) * stall) + across * (index < kStalls ? 2.7 : -2.7);
+			// 中央の通路を連続させ、両外側に車室を向かい合わせる。
+			const double side = index < kStalls ? 1. : -1.;
+			const Vec2 position = center + along * ((index % kStalls - (kStalls - 1) * .5) * stall) + across * (side * 6.);
+			place(123, position + across * (side * 1.75), .125f, 1.5f, .16f, .16f);
+			if (((patch.materialVariant >> (index*3)) & 7u) >= 5u) { continue; }
 			place((patch.materialVariant >> (index + 12)) % 3u == 0 ? 108 : 107, position, .62f, 1.7f, .75f, 4.3f);
 			place(109, position, 1.20f, 1.5f, .48f, 2.3f);
 		}
 		// 1組ごとではなく、数組に1本だけ料金の看板を立てる。
 		if (patch.materialVariant % 4u == 0)
 		{
-			const Vec2 position = center + along * (kStalls * .5 * stall - .3) + across * 5.0;
+			const Vec2 position = center + along * (kStalls * .5 * stall - .3) + across * 8.35;
 			BuildingSignage::parking(groups[BuildingSignage::kMaterial], patch.materialVariant,
 				Float3{ static_cast<float>(position.x), world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y)), static_cast<float>(position.y) }, angle);
 		}
@@ -417,7 +420,7 @@ namespace
 			const Chunk* owner = offset == Point{ 0, 0 } ? &chunk : world.getChunk(chunk.coord + offset);
 			if (!owner || (dx == 0 && dz == 0)) { continue; }
 			const BuildingType type = owner->buildingGrid[{ x - offset.x * ZONE_CELLS, z - offset.y * ZONE_CELLS }].type;
-			neighbors += type == BuildingType::Shop || type == BuildingType::Office || type == BuildingType::OfficeTower;
+			neighbors += type == BuildingType::NarrowShop || type == BuildingType::Shop || type == BuildingType::Office || type == BuildingType::OfficeTower;
 		}
 		return neighbors <= kMostNeighbors;
 	}
@@ -727,6 +730,15 @@ namespace
 	Float3 buildingInstanceScale(BuildingType type, const Box& localBounds, float assetScale, bool narrow)
 	{
 		const float scale = normalizedObjScale(type, localBounds, assetScale);
+		// 高さの制限で間口まで縮むと、配置上は隣接する店の間に空地が生じる。
+		// 敷地内で間口と奥行を独立に合わせ、路面店の階高を保つ。
+		if (!narrow && (type == BuildingType::Shop || type == BuildingType::Office || type == BuildingType::NarrowShop)
+			&& localBounds.size.x > .001 && localBounds.size.z > .001)
+		{
+			const float width = buildingFootprintXZ(type);
+			return Float3{width / static_cast<float>(localBounds.size.x),
+				type == BuildingType::NarrowShop ? assetScale : scale, width / static_cast<float>(localBounds.size.z)};
+		}
 		if (!narrow || localBounds.size.x <= 0.001 || localBounds.size.z <= 0.001) { return Float3::All(scale); }
 		if (type == BuildingType::UrbanHousePair)
 		{
@@ -766,7 +778,7 @@ namespace
 	{
 		const uint32 hash = static_cast<uint32>(static_cast<int32>(Floor(position.x * 4))) * 73856093u
 			^ static_cast<uint32>(static_cast<int32>(Floor(position.z * 4))) * 19349663u;
-		const bool strong = type == BuildingType::Shop || type == BuildingType::Office || type == BuildingType::OfficeTower
+		const bool strong = type == BuildingType::NarrowShop || type == BuildingType::Shop || type == BuildingType::Office || type == BuildingType::OfficeTower
 			|| type == BuildingType::MidApartment || type == BuildingType::HighApartment;
 		return strong ? 9 + buildingLayoutHash(static_cast<int>(hash), 0) % 32u : 1 + (hash >> 7) % 8u;
 	}
@@ -1818,7 +1830,7 @@ WorldRenderer::BuildingModelAsset& WorldRenderer::getBuildingModelAsset(Building
 	{
 		preloadModelTextures(asset.model);
 		const bool industrial = type == BuildingType::Factory || type == BuildingType::IndustrialWarehouse || type == BuildingType::FactoryHall;
-		const bool commercialFront = type == BuildingType::Shop || type == BuildingType::Office;
+		const bool commercialFront = type == BuildingType::Shop || type == BuildingType::NarrowShop || type == BuildingType::Office;
 		if (type != BuildingType::Parking && !industrial && !isCompleteSiteBuilding(type) && (commercialFront || !asset.ownEntrance))
 		{
 			const auto& bounds = asset.model.boundingBox();
@@ -2150,7 +2162,7 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 					if (itemAsset.signage.any())
 					{
 						BuildingSignage::Site site;
-						site.type = b.type;
+						site.type = b.type == BuildingType::NarrowShop ? BuildingType::Shop : b.type;
 						site.scale = buildingInstanceScale(b.type, itemAsset.bounds, itemAsset.scale, item.narrow);
 						site.width = static_cast<float>(itemAsset.bounds.size.x) * site.scale.x;
 						site.front = itemAsset.frontWall.value_or(0.0f) * site.scale.z;

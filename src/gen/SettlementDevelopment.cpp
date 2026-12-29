@@ -2071,7 +2071,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 		}
 	}
 	DBG_LOG(U"[BlockCoverage] blocks={} emptyBefore={} infill={} greenIslands={} emptyAfter={}"_fmt(blockCount,emptyBefore,blockInfill,greenTrafficIslands,emptyAfter));
-	int downtownInfill = 0, downtownParking = 0;
+	int downtownInfill = 0, downtownParking = 0, narrowShops = 0;
 	const Stopwatch downtownTimer{ StartImmediately::Yes };
 	{
 		// 16mセルの代表点だけでは、斜めの街路に面した間口が空き地のまま残る。中心街は街路に沿って細かく探し、建物か時間貸し駐車場で埋める。
@@ -2079,7 +2079,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 		constexpr float kArcStep = 2.0f;
 		constexpr double kSetback = 1.3;
 		constexpr double kCornerSetback = 3.2;
-		constexpr uint32 kParkingPercent = 16;
+		constexpr uint32 kParkingPercent = 20;
 		for (const auto& block : blocks)
 		{
 			const MapGenerator::Settlement* town = nullptr;
@@ -2117,18 +2117,27 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 						InitialBuilding::applySettlementContext(building, *town, site, hash);
 						if (street != StreetUse::Default) { applyStreetUse(building, *town, site, *edge, street, hash); }
 						if (building.type == BuildingType::None || building.type == BuildingType::Farmland) { continue; }
-						if ((hash >> 11) % 100u < kParkingPercent) { building.type = BuildingType::Parking; }
+						const bool mainStreet = street == StreetUse::Shopping;
+						const bool nearStation = town->plan.scale == 0 && access.metres(*edge,arc) < 320.;
+						const bool shopFront = mainStreet || (nearStation && downtown);
+						if (shopFront && isResidentialBuildingType(building.type))
+						{
+							building.type = (hash & 3u) ? BuildingType::Shop : BuildingType::Office;
+						}
+						if ((hash >> 11) % 100u < (mainStreet ? 4u : kParkingPercent)) { building.type = BuildingType::Parking; }
 						// 間口が足りない区画には、一回り小さい建物を順に試す。
 						const bool housing = street != StreetUse::Shopping && UrbanMorphology::sample(town->plan, local).district == UrbanMorphology::District::Housing;
-						const bool narrow = housing && street == StreetUse::Lane;
+						const bool narrow = !shopFront && housing && street == StreetUse::Lane;
 						for (const BuildingType type : { building.type, narrow ? BuildingType::UrbanHousePair : BuildingType::Shop,
-							narrow ? BuildingType::Detached : BuildingType::UrbanHousePair })
+							shopFront || (!housing && downtown) ? BuildingType::NarrowShop :
+								narrow ? BuildingType::Detached : BuildingType::UrbanHousePair })
 						{
 							// 駅前や商店街の間口には、戸建てを建てない。
 							if (!housing && (type == BuildingType::UrbanHousePair || type == BuildingType::Detached)) { continue; }
 							building.type = type;
 							const float half = buildingFootprintXZ(type) * .5f;
-							const Vec2 position = Vec2{ point.x, point.z } + direction * (outer + half + (corner ? kCornerSetback : kSetback));
+							const double setback = corner ? kCornerSetback : (shopFront ? GenerationSettings::get().urbanFabric_downtownSetback : kSetback);
+							const Vec2 position = Vec2{ point.x, point.z } + direction * (outer + half + setback);
 							if (!block.contains(position)) { continue; }
 							// 1マスに1棟しか記録できないので、真下のマスが埋まっていれば隣の空いたマスに記録し、建物は間口どおりに詰めて建てる。
 							Point coord{ 0, 0 }; int col = -1, row = -1; Chunk* chunk = nullptr; double nearest = Math::Inf;
@@ -2153,7 +2162,8 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 								|| (corner && roadIndex.overlaps(ParcelGeometry::footprint(position, half + kCornerSetback - .2, building.angle)))) { continue; }
 							if (!hasRoadClearance(m_network, edgeId, position, half, GenerationSettings::get().development_minimumRoadSetback)) { continue; }
 							chunk->buildingGrid[{ col, row }] = building;
-							if (type == BuildingType::Shop || type == BuildingType::Office || type == BuildingType::Parking) { chunk->zoneMap[{ col, row }] = ZoneType::Commercial; }
+							if (type == BuildingType::NarrowShop) { ++narrowShops; }
+							if (type == BuildingType::NarrowShop || type == BuildingType::Shop || type == BuildingType::Office || type == BuildingType::Parking) { chunk->zoneMap[{ col, row }] = ZoneType::Commercial; }
 							chunk->markMeshDirty(); ++downtownInfill; downtownParking += type == BuildingType::Parking;
 							break;
 						}
@@ -2162,7 +2172,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 			}
 		}
 	}
-	DebugLog::print(U"[DowntownInfill] placed={} parking={} elapsedMs={:.0f}"_fmt(downtownInfill, downtownParking, downtownTimer.msF()));
+	DebugLog::print(U"[DowntownInfill] placed={} parking={} narrowShops={} elapsedMs={:.0f}"_fmt(downtownInfill, downtownParking, narrowShops, downtownTimer.msF()));
 	int fieldCells = 0;
 	for (int chunkY = 0; chunkY < WORLD_CHUNKS; ++chunkY)
 	{
@@ -2264,7 +2274,7 @@ int SettlementDevelopment::placeOpenParking(const Array<StreetBlocks::Block>& bl
 	constexpr double kHalfLength = 5.2, kHalfWidth = 8.8, kInset = .1;
 	constexpr double kMinimumIntensity = .35, kMaximumRelief = 1.5;
 	constexpr int kPhases = 4;
-	constexpr size_t kMinimumModules = 3;
+	constexpr size_t kMinimumModules = 1;
 	const Stopwatch timer{ StartImmediately::Yes };
 	int modules = 0, lots = 0, searched = 0;
 	for (const auto& block : blocks)
@@ -2277,7 +2287,7 @@ int SettlementDevelopment::placeOpenParking(const Array<StreetBlocks::Block>& bl
 				&& UrbanMorphology::downtownIntensity(town.plan, local) >= kMinimumIntensity;
 		});
 		if (!downtown || block.outline.size() < 3) { continue; }
-		// 建物のない商業地のマスがまとまって残る街区だけを調べる。
+		// 駅前では1区画分だけ残った商業地も対象にする。
 		int open = 0;
 		for (double z = block.bounds.y + 8; z < block.bounds.y + block.bounds.h; z += 16) for (double x = block.bounds.x + 8; x < block.bounds.x + block.bounds.w; x += 16)
 		{
@@ -2348,7 +2358,7 @@ int SettlementDevelopment::placeOpenParking(const Array<StreetBlocks::Block>& bl
 			}
 			if (centers.size() > best.size()) { best = std::move(centers); }
 		}
-		// 小さな空きは、建物の隣の小さな駐車場として描かれるので対象にしない。
+		// 1組だけ入る間口も独立した小さな時間貸し駐車場として使う。
 		if (best.size() < kMinimumModules) { continue; }
 		++lots;
 		for (const Vec2 center : best)
@@ -2387,7 +2397,7 @@ void SettlementDevelopment::generateLandPatches(bool preserveExisting)
 		}
 		if (buildingType == BuildingType::Office || buildingType == BuildingType::MidApartment || buildingType == BuildingType::HighApartment) { return LandPatchType::ParcelAsphalt; }
 		if (buildingType == BuildingType::Parking) { return LandPatchType::ParcelAsphalt; }
-		if (buildingType == BuildingType::Shop || (zone == ZoneType::Commercial && !isResidentialBuildingType(buildingType)))
+		if (buildingType == BuildingType::NarrowShop || buildingType == BuildingType::Shop || (zone == ZoneType::Commercial && !isResidentialBuildingType(buildingType)))
 		{
 			return ((salt >> 5) % 5u)==0u ? LandPatchType::ParcelGravel : LandPatchType::ParcelAsphalt;
 		}
