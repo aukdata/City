@@ -2500,6 +2500,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 						continue;
 					}
 				}
+				builtRoads.remove(ParcelGeometry::rectangle(center,building.frontage()*.5,building.depth()*.5,building.angle));
 				building = Building{};
 				chunk->markMeshDirty();
 				++blocked;

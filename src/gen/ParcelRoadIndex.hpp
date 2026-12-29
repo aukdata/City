@@ -147,6 +147,19 @@ public:
 	/// @brief 生成中に追加した接道面・敷地を同じ空間索引へ登録する。
 	void add(const ParcelGeometry::Quad& quad) { visitBuckets(quad,[&](int64 key){m_buckets[key] << quad;}); }
 
+	/// @brief 接道を確保できず撤去した建物だけを索引から外す。同じ形の障害物があれば残す。
+	void remove(const ParcelGeometry::Quad& quad)
+	{
+		visitBuckets(quad,[&](int64 key)
+		{
+			const auto found=m_buckets.find(key);
+			if (found==m_buckets.end()) { return; }
+			auto& entries=found->second;
+			const auto entry=std::find(entries.begin(),entries.end(),quad);
+			if (entry!=entries.end()) { entries.erase(entry); }
+		});
+	}
+
 private:
 	template <class Visitor>
 	static void visitBuckets(const ParcelGeometry::Quad& quad, Visitor visitor)

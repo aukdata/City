@@ -29,6 +29,163 @@ namespace DistrictRoads
 			return v;
 		}
 
+		struct Lane { Vec2 from, to; };
+
+		/// @brief 駅近くで街路の向きが変わる大街区を、既存街路と直交する路地で分ける。
+		/// @details 街区の外接矩形には広場・線路も含まれる。道路を引ける連続した奥行きを両側で測る。
+		void stationBackstreets(Array<Lane>& lanes,Vec2 station,const MapGenerator::Settlement& town,
+			ParcelRoadIndex& occupied,const World& world,const RoadNetwork& network,double snap)
+		{
+			constexpr double kSpan=74.,kReach=210.,kDepth=28.;
+			constexpr double kRadius=320.;
+			// 細かく分割された道路でも、既存の交差点を生かして反対側へ接続する。
+			const auto endpoint=[&](Vec2 point,Vec2 into,int id) -> Optional<Vec2>
+			{
+				const auto* edge=network.getEdge(id);
+				if (!edge || !StationAccess::isStreet(*edge) || edge->useElevation || edge->tunnel) { return none; }
+				for (const int end : {edge->nodeA,edge->nodeB})
+				{
+					const auto* node=network.getNode(end);
+					if (node->position.xz().distanceFromSq(point)>=Square(snap)) { continue; }
+					if (node->attachments.size()>=4) { return none; }
+					for (const auto& arm : node->attachments)
+					{
+						const auto path=network.getBezier(arm.edgeId);
+						if (!path) { return none; }
+						const bool start=network.getEdge(arm.edgeId)->nodeA==end;
+						const Vec2 outward=path->tangent(start ? 0.f : 1.f).xz().normalized()*(start ? 1. : -1.);
+						if (outward.dot(into)>.57) { return none; }
+					}
+					return node->position.xz();
+				}
+				return point;
+			};
+			struct Segment { int edgeId; Vec2 a,b; };
+			Array<Segment> sides;
+			Array<int> junctions;
+			for (const auto& edge : network.edges())
+			{
+				if (!StationAccess::isStreet(edge) || edge.useElevation || edge.tunnel) { continue; }
+				const int id=edge.id;
+				const auto* a=network.getNode(edge.nodeA);
+				const auto* b=network.getNode(edge.nodeB);
+				if (Min(a->position.xz().distanceFromSq(station),b->position.xz().distanceFromSq(station))>Square(kRadius+40.)) { continue; }
+				for (const auto* end : {a,b})
+				{
+					// 広場に近い行き止まりと、幹線が細い道に折れる角は新しい道の接続先にする。
+					const auto& arms=end->attachments;
+					if (arms.isEmpty() || arms.size()>2 || arms.front().edgeId!=id || end->position.xz().distanceFromSq(station)>Square(145.)) { continue; }
+					if (arms.size()==2)
+					{
+						const auto direction=[&](int arm)
+						{
+							const auto* road=network.getEdge(arm);
+							const auto neighbor=network.getNode(road->nodeA==end->id ? road->nodeB : road->nodeA);
+							return (neighbor->position-end->position).xz().normalized();
+						};
+						if (direction(id).dot(direction(arms.back().edgeId))<-.47) { continue; }
+					}
+					junctions << end->id;
+				}
+				const auto curve=network.getBezier(id);
+				if (!curve) { continue; }
+				const int count=Max(1,static_cast<int>(Ceil(curve->totalLength/13)));
+				Vec2 previous=curve->p0.xz();
+				for (int i=1;i<=count;++i)
+				{
+					const Vec2 next=curve->evaluate(static_cast<float>(i)/count).xz();
+					sides << Segment{id,previous,next};
+					previous=next;
+				}
+			}
+			struct Option { Lane lane; double score; double minimum; };
+			Array<Option> options;
+			const auto room=[&](const Lane& lane,double inset,double width)
+			{
+				const Vec2 dir=(lane.to-lane.from).normalized(),side{-dir.y,dir.x};
+				const Vec2 a=lane.from+dir*inset,b=lane.to-dir*inset,v=side*width;
+				return !occupied.overlaps(ParcelGeometry::Quad{a-v,b-v,b+v,a+v});
+			};
+			const auto consider=[&](const Lane& lane,bool reconnect)
+			{
+				const Vec2 center=(lane.from+lane.to)*.5;
+				const double length=lane.from.distanceFrom(lane.to);
+				if (length<(reconnect ? 46. : kSpan) || length>kReach || center.distanceFromSq(station)>Square(kRadius)) { return; }
+				const double inset=Min(28.,length*.36);
+				const double minimum=reconnect ? 16. : kDepth;
+				if (!room(lane,11.,4.) || !room(lane,inset,minimum)) { return; }
+				double depth=minimum;
+				while (depth<54. && room(lane,inset,depth+4.)) { depth+=4.; }
+				const auto ground=[&](Vec2 p){ return world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y)); };
+				double previous=ground(lane.from);
+				const int steps=static_cast<int>(Ceil(length/5.));
+				for (int i=1;i<=steps;++i)
+				{
+					const Vec2 p=lane.from.lerp(lane.to,static_cast<double>(i)/steps),delta=p-town.center;
+					const Vec2 local{delta.dot(town.gridAxisX),delta.dot(town.gridAxisZ)};
+					const double h=ground(p);
+					if (Abs(h-previous)>.10*length/steps || h<=world.waterPlanningHeight(p.x,p.y)+1.
+						|| std::isfinite(world.rivers().leveeRoadFloor(p)) || UrbanMorphology::isReservedGreen(town.plan,local)
+						|| UrbanMorphology::inIndustry(town.plan,local) || (town.plan.civic && town.plan.civic->contains(local))) { return; }
+					previous=h;
+				}
+				options << Option{lane,Min(length,144.)*depth+(reconnect ? 8000. : 0.),minimum};
+			};
+			// 駅前広場で街区の輪郭が閉じなくなることがある。各通りの法線上で最初に当たる道を探す。
+			for (const auto& start : sides)
+			{
+				if (start.a.distanceFromSq(start.b)<4.) { continue; }
+				const Vec2 source=(start.a+start.b)*.5,along=(start.b-start.a).normalized();
+				for (const int id : junctions)
+				{
+					const auto* node=network.getNode(id);
+					const Vec2 end=node->position.xz();
+					if (end.distanceFromSq(source)>Square(135.) || end.distanceFromSq(source)<Square(40.)) { continue; }
+					const Vec2 dir=(end-source).normalized();
+					if (Abs(dir.dot(along))>.55 || !endpoint(end,-dir,node->attachments.front().edgeId)) { continue; }
+					if (const auto from=endpoint(source,dir,start.edgeId)) { consider({*from,end},true); }
+				}
+				for (const double sign : {-1.,1.})
+				{
+					const Vec2 normal=Vec2{-along.y,along.x}*sign;
+					const auto from=endpoint(source,normal,start.edgeId);
+					if (!from || !room({*from,*from+normal*kSpan},30.,12.)) { continue; }
+					double span=kReach;
+					int hit=-1;
+					for (const auto& end : sides)
+					{
+						const double a=(end.a-source).dot(along),b=(end.b-source).dot(along);
+						if ((a>0)==(b>0) || Abs(a-b)<1e-6) { continue; }
+						const double d=(end.a.lerp(end.b,a/(a-b))-source).dot(normal);
+						if (d<.01 || d>=span) { continue; }
+						span=d;
+						hit=Abs(a-b)>.72*end.a.distanceFrom(end.b) ? end.edgeId : -1;
+					}
+					if (hit<0 || span<kSpan) { continue; }
+					if (const auto to=endpoint(source+normal*span,-normal,hit)) { consider({*from,*to},false); }
+				}
+			}
+			options.sort_by([](const Option& a,const Option& b){ return a.score>b.score; });
+			for (const auto& option : options)
+			{
+				const auto& lane=option.lane;
+				const double length=lane.from.distanceFrom(lane.to);
+				if (!room(lane,11.,4.) || !room(lane,Min(28.,length*.36),option.minimum)) { continue; }
+				// 候補の採用順で重複する道を除き、同じ交差点に何本も路地を集めない。
+				if (lanes.any([&](const Lane& other)
+				{
+					for (const Vec2 p : {lane.from,lane.to})
+					{
+						if (Min(p.distanceFromSq(other.from),p.distanceFromSq(other.to))<Square(14.)) { return true; }
+					}
+					return false;
+				})) { continue; }
+				const Vec2 dir=(lane.to-lane.from).normalized(),v=Vec2{-dir.y,dir.x}*2.8;
+				occupied.add({lane.from-v,lane.to-v,lane.to+v,lane.from+v});
+				lanes << lane;
+			}
+		}
+
 		uint32 districtHash(uint64 seed, int a, int b, int c = 0)
 		{
 			uint64 value = seed ^ (static_cast<uint64>(a) * 0x9E3779B97F4A7C15ULL);
@@ -2393,6 +2550,14 @@ namespace DistrictRoads
 		const Stopwatch timer{StartImmediately::Yes};
 		HashSet<int> lanesAdded;
 		int added = 0, rejectedCrossing = 0, rejectedTerrain = 0, rejectedEdge = 0;
+		Array<Vec2> stations;
+		for (const auto& station : railway.nodes())
+		{
+			if (station.isPassengerStation() && station.entrance && station.forecourt && RailwaySite::hasTransitCircle(*station.forecourt))
+			{
+				stations << station.entrance->xz();
+			}
+		}
 		// 端点の接続先を探すため、道路の制御点の外接矩形を64m格子へ登録する。分割・追加した道路はその都度登録する。
 		constexpr double kEdgeBucket = 64, kSearchMargin = 40;
 		HashTable<Point, Array<int>> edgeBuckets;
@@ -2438,13 +2603,53 @@ namespace DistrictRoads
 			return best;
 		};
 		double collectMs = 0, attachMs = 0;
-		for (int pass = 0; pass < kPasses; ++pass)
+		const auto attachLanes=[&](const Array<Lane>& lanes,bool station)
+		{
+			int passAdded = 0;
+			const Stopwatch attachTimer{StartImmediately::Yes};
+			for (const auto& lane : lanes)
+			{
+				// 端点を既存の街路へつなぐ。交差点の近くでは新しい節点を作らず既存の節点を使う。
+				const auto attach = [&](Vec2 point) -> int
+				{
+					int edgeId = -1; float parameter = 0;
+					if (nearestOnEdges(point, edgeId, parameter) > 3) { return -1; }
+					const auto* edge = network.getEdge(edgeId);
+					for (const int nodeId : {edge->nodeA, edge->nodeB})
+					{
+						const Vec3 node = network.getNode(nodeId)->position;
+						if (Vec2{node.x, node.z}.distanceFrom(point) < kEndpointSnap) { return nodeId; }
+					}
+					const int split = network.splitEdgeAtParameter(edgeId, parameter);
+					indexNode(split);
+					return split;
+				};
+				const int a = attach(lane.from), b = attach(lane.to);
+				if (a < 0 || b < 0 || a == b) { ++rejectedEdge; continue; }
+				const Vec3 start = network.getNode(a)->position, end = network.getNode(b)->position;
+				if (const auto id = network.addEdge(a, b, start + (end - start) / 3, end - (end - start) / 3, RoadType::LocalRoad, 2))
+				{
+					auto profile = GeneratedStreet::describe(GeneratedStreet::Role::FarmAccess);
+					profile.laneWidth = GenerationSettings::get().districtRoads_alleyLaneWidth; profile.shoulder = GenerationSettings::get().districtRoads_alleyShoulderWidth;
+					GeneratedStreet::apply(*network.getEdge(*id), profile);
+					// 道路の後処理は済んでいるので、ここで供用中にする。
+					network.getEdge(*id)->edgeState = EdgeState::Open;
+					if (station) { DBG_LOG(U"[StationBackstreet] edge={} from={} to={}"_fmt(*id,start,end)); }
+					lanesAdded.insert(*id);
+					indexEdge(*id);
+					++passAdded;
+				}
+			}
+			attachMs += attachTimer.msF();
+			added += passAdded;
+			return passAdded;
+		};
+		for (int pass=0; pass<kPasses; ++pass)
 		{
 			const Stopwatch passTimer{StartImmediately::Yes};
 			ParcelRoadIndex occupied{network, true}; occupied.addRailway(railway,&world);
-			struct Lane { Vec2 from, to; };
 			Array<Lane> lanes;
-			const auto blocks = StreetBlocks::collect(network);
+			const auto blocks=StreetBlocks::collect(network);
 			collectMs += passTimer.msF();
 			for (const auto& block : blocks)
 			{
@@ -2524,43 +2729,28 @@ namespace DistrictRoads
 				const Vec2 from = chosen->from, to = chosen->to;
 				lanes << Lane{from, to};
 			}
-			int passAdded = 0;
-			const Stopwatch attachTimer{StartImmediately::Yes};
-			for (const auto& lane : lanes)
+			if (!attachLanes(lanes,false)) { break; }
+		}
+		// 通常の分割が終わった後に、駅と広場で途切れた街路や、斜めの街区を補完する。
+		if (!stations.isEmpty())
+		{
+			const Stopwatch passTimer{StartImmediately::Yes};
+			ParcelRoadIndex occupied{network,true};
+			occupied.addRailway(railway,&world);
+			Array<Lane> lanes;
+			for (const Vec2 station : stations)
 			{
-				// 端点を既存の街路へつなぐ。交差点の近くでは新しい節点を作らず既存の節点を使う。
-				const auto attach = [&](Vec2 point) -> int
+				for (const auto& town : settlements)
 				{
-					int edgeId = -1; float parameter = 0;
-					if (nearestOnEdges(point, edgeId, parameter) > 3) { return -1; }
-					const auto* edge = network.getEdge(edgeId);
-					for (const int nodeId : {edge->nodeA, edge->nodeB})
-					{
-						const Vec3 node = network.getNode(nodeId)->position;
-						if (Vec2{node.x, node.z}.distanceFrom(point) < kEndpointSnap) { return nodeId; }
-					}
-					const int split = network.splitEdgeAtParameter(edgeId, parameter);
-					indexNode(split);
-					return split;
-				};
-				const int a = attach(lane.from), b = attach(lane.to);
-				if (a < 0 || b < 0 || a == b) { ++rejectedEdge; continue; }
-				const Vec3 start = network.getNode(a)->position, end = network.getNode(b)->position;
-				if (const auto id = network.addEdge(a, b, start + (end - start) / 3, end - (end - start) / 3, RoadType::LocalRoad, 2))
-				{
-					auto profile = GeneratedStreet::describe(GeneratedStreet::Role::FarmAccess);
-					profile.laneWidth = GenerationSettings::get().districtRoads_alleyLaneWidth; profile.shoulder = GenerationSettings::get().districtRoads_alleyShoulderWidth;
-					GeneratedStreet::apply(*network.getEdge(*id), profile);
-					// 道路の後処理は済んでいるので、ここで供用中にする。
-					network.getEdge(*id)->edgeState = EdgeState::Open;
-					lanesAdded.insert(*id);
-					indexEdge(*id);
-					++passAdded;
+					if (town.plan.origin==UrbanMorphology::Origin::Planned) { continue; }
+					const Vec2 delta=station-town.center;
+					if (!UrbanMorphology::inCore(town.plan,{delta.dot(town.gridAxisX),delta.dot(town.gridAxisZ)})) { continue; }
+					stationBackstreets(lanes,station,town,occupied,world,network,kEndpointSnap);
+					break;
 				}
 			}
-			attachMs += attachTimer.msF();
-			added += passAdded;
-			if (passAdded == 0) { break; }
+			collectMs+=passTimer.msF();
+			attachLanes(lanes,true);
 		}
 		DBG_LOG(U"[DeepBlockLanes] added={} rejectedCrossing={} rejectedTerrain={} rejectedEdge={} ms={:.0f} collectMs={:.0f} attachMs={:.0f}"_fmt(added, rejectedCrossing, rejectedTerrain, rejectedEdge, timer.msF(), collectMs, attachMs));
 		return lanesAdded;

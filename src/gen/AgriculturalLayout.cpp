@@ -28,9 +28,9 @@ namespace AgriculturalLayout
 			const Point local{cell.x%ZONE_CELLS,cell.y%ZONE_CELLS};
 			const ZoneType zone=chunk->zoneMap[local];
 			// 日本の平野では田畑が住宅のすぐ裏まで続く。未開発の住宅用地と白地も、宅地化されるまでは耕作地にする。
-			// 公共施設用地（市街化調整区域）だけは耕作地にしない。開発時に農地と決まったセルも耕作できる。
+			// 店舗の裏は車路や駐車場が後から入る。商業地域は空き地の段階から農道・水田・畑の対象外にする。
 			return zone==ZoneType::Agriculture
-				|| (zone!=ZoneType::UrbanControl && (chunk->buildingGrid[local].type==BuildingType::None || chunk->buildingGrid[local].type==BuildingType::Farmland));
+				|| (zone!=ZoneType::UrbanControl && zone!=ZoneType::Commercial && (chunk->buildingGrid[local].type==BuildingType::None || chunk->buildingGrid[local].type==BuildingType::Farmland));
 		}
 		/// @brief 都市計画上の農業地域。一般道沿いの農家を市街地の宅地予定地へ置かないために使う。
 		bool farmingZone(const World& world,Vec2 point)
