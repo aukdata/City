@@ -1,6 +1,7 @@
 ﻿#include "PedestrianManager.hpp"
 #include "../gen/GenerationSettings.hpp"
 #include "../railway/RailTimetable.hpp"
+#include "../debug/DebugLog.hpp"
 
 uint64 PedestrianManager::pairKey(int first, int second)
 {
@@ -88,10 +89,19 @@ void PedestrianManager::rebuild(
 			}
 		}
 	}
+	indexStationParking();
+	DBG_LOG(U"[ParkRideNetwork] spaces={} stations={} origins={} services={}"_fmt(m_walk.spaces().size(),m_stationSpaces.size(),
+		m_driveStation.count_if([](int i) { return i>=0; }),m_railDestinations.size()));
 	m_stationQueues.clear();
 	for (auto& person : m_people)
 	{
-		if (person.state == PedestrianState::RidingCar || person.state == PedestrianState::RidingTrain)
+		if (person.space>=0 && !m_walk.spaces().contains(person.space))
+		{
+			releaseSpace(person);
+			if (person.state==PedestrianState::Parking || person.state==PedestrianState::LeavingParking) { person.finalWalk=true; }
+		}
+		if (person.state == PedestrianState::RidingCar || person.state == PedestrianState::RidingTrain
+			|| ((person.state==PedestrianState::Parking || person.state==PedestrianState::LeavingParking) && person.space>=0))
 		{
 			continue;
 		}
@@ -151,6 +161,7 @@ void PedestrianManager::initialize(const World& world, const RoadNetwork& roads,
 {
 	m_people.clear();
 	m_parking.clear();
+	m_spaceOwners.clear();
 	m_trainPassengers.clear();
 	m_stats = {};
 	m_now = 0;
@@ -204,6 +215,61 @@ void PedestrianManager::refreshServices(const TrainNetwork& trains)
 		}
 	}
 }
+/// @brief 接道のある車室を集め、運行中の路線で別の駅に到達できる乗車駅を駐車場ごとに求める。
+void PedestrianManager::indexStationParking()
+{
+	m_stationSpaces.clear();
+	m_railDestinations.clear();
+	for (const auto& [key,space] : m_walk.spaces())
+	{
+		const auto station=m_walk.stationIndex(space.station);
+		if (!station || m_walk.nodes()[space.node].component!=m_walk.nodes()[m_walk.stations()[*station].node].component) { continue; }
+		m_stationSpaces[static_cast<int>(*station)] << key;
+	}
+	for (auto& [index,keys] : m_stationSpaces)
+	{
+		keys.sort();
+		for (size_t dest=0;dest<m_walk.stations().size();++dest)
+		{
+			if (m_stationSites.contains(static_cast<int>(dest)) && m_servedStations.contains(
+				pairKey(m_walk.stations()[index].stationId,m_walk.stations()[dest].stationId)))
+			{
+				m_railDestinations[index] << static_cast<int>(dest);
+			}
+		}
+	}
+	m_driveStation.assign(m_walk.sites().size(),-1);
+	for (size_t i=0;i<m_walk.sites().size();++i)
+	{
+		const auto& site=m_walk.sites()[i];
+		if (!site.parking) { continue; }
+		double nearest=Square(3500.);
+		for (const auto& [station,destinations] : m_railDestinations)
+		{
+			const auto& target=m_walk.stations()[station];
+			const double distance=site.entrance.distanceFromSq(target.platform);
+			if (destinations.isEmpty() || distance<Square(310.) || distance>=nearest ||
+				m_walk.nodes()[site.node].component!=m_walk.nodes()[target.node].component) { continue; }
+			nearest=distance;
+			m_driveStation[i]=station;
+		}
+	}
+}
+
+bool PedestrianManager::chooseRailTrip(Pedestrian& person,size_t source)
+{
+	const int parking=m_nearParking[source];
+	if (parking<0 || m_driveStation[parking]<0) { return false; }
+	const int station=m_driveStation[parking];
+	if (m_parking[m_walk.sites()[parking].key].available<=0 || m_stationSpaces.at(station).none(
+		[&](int64 key) { return !m_spaceOwners.contains(key); })) { return false; }
+	const auto& lines=m_railDestinations.at(station);
+	const int stop=lines[random()%lines.size()];
+	const auto& candidates=m_stationSites.at(stop);
+	const auto& destination=m_walk.sites()[candidates[random()%candidates.size()]];
+	return beginTrip(person.id,destination.key,PedestrianTripMode::ParkAndRide);
+}
+
 void PedestrianManager::chooseTrip(Pedestrian& person)
 {
 	auto source = m_walk.siteIndex(person.origin);
@@ -219,6 +285,20 @@ void PedestrianManager::chooseTrip(Pedestrian& person)
 	}
 	person.node = m_walk.sites()[*source].node;
 	person.position = m_walk.sites()[*source].entrance;
+	// 用事を終えた運転者は、同じ駅まで列車で戻って自分の車を引き取る。
+	if (person.space>=0)
+	{
+		if (m_walk.siteIndex(person.home) && m_walk.stationIndex(person.toStation) && m_walk.stationIndex(person.fromStation))
+		{
+			if (!person.returning) { std::swap(person.fromStation,person.toStation); }
+			person.returning=true;
+			person.mode=PedestrianTripMode::Train;
+			person.destination=person.home;
+			resumeWalk(person,person.node,false);
+			return;
+		}
+		releaseSpace(person);
+	}
 	const int component = m_walk.nodes()[person.node].component;
 	const auto& local = m_components.at(component);
 	if (local.size() < 2)
@@ -229,6 +309,7 @@ void PedestrianManager::chooseTrip(Pedestrian& person)
 	PedestrianTripMode mode = PedestrianTripMode::Walk;
 	size_t destination = local[random() % local.size()];
 	const uint32 preference = random() % 100;
+	if (m_carsEnabled && preference<18 && chooseRailTrip(person,*source)) { return; }
 	if (preference < 28 && m_nearStation[*source] >= 0 && m_stationSites.size() > 1)
 	{
 		for (int attempt = 0; attempt < 12; ++attempt)
@@ -295,6 +376,7 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 	else if (m_refresh <= 0)
 	{
 		refreshServices(network);
+		indexStationParking();
 		m_refresh = GenerationSettings::get().pedestrians_refreshSeconds;
 	}
 	if (m_people.isEmpty() && m_targetPopulation > 0 && m_walk.sites().size() >= 2)
@@ -302,6 +384,7 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 		populate();
 	}
 	transfers(vehicles, graph, roads, trains);
+	updateParking(vehicles,graph,roads);
 	m_busyCrossings.clear();
 	m_busyJunctions.clear();
 	for (const auto& vehicle : vehicles.vehicles())
@@ -335,7 +418,8 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 			chooseTrip(person);
 		}
 		if (person.state == PedestrianState::WaitingTrain &&
-			m_now - person.waitingSince > GenerationSettings::get().pedestrians_maximumTrainWait)
+			m_now - person.waitingSince > GenerationSettings::get().pedestrians_maximumTrainWait &&
+			(person.space<0 || !m_servedStations.contains(pairKey(person.fromStation,person.toStation))))
 		{
 			startFinalWalk(person, person.node);
 		}

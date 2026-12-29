@@ -16,6 +16,15 @@ struct PedestrianStation
 	int stationId = -1, node = -1;
 	Vec3 platform;
 };
+/// @brief 駅の駐車1台分。車線からの進入経路と、降車後の歩道への接続を共有する。
+struct StationSpace
+{
+	int64 key=-1;
+	int station=-1, node=-1;
+	BuildingAccessPoint road{};
+	Array<Vec3> path;
+	double length=0;
+};
 /// @brief 変更時だけ作る歩道・路肩・横断歩道のグラフ。高速道路と専用線路を含めない。
 class PedestrianNetwork
 {
@@ -48,6 +57,7 @@ public:
 	[[nodiscard]] const Array<Link>& links() const { return m_links; }
 	[[nodiscard]] const Array<PedestrianSite>& sites() const { return m_sites; }
 	[[nodiscard]] const Array<PedestrianStation>& stations() const { return m_stations; }
+	[[nodiscard]] const HashTable<int64,StationSpace>& spaces() const { return m_spaces; }
 	[[nodiscard]] uint64 revision() const { return m_revision; }
 	[[nodiscard]] int lastExpansions() const { return m_lastExpansions; }
 
@@ -63,6 +73,7 @@ private:
 	Array<Shape> m_shapes;
 	Array<PedestrianSite> m_sites;
 	Array<PedestrianStation> m_stations;
+	HashTable<int64,StationSpace> m_spaces;
 	HashTable<int64, size_t> m_siteIndices;
 	HashTable<int, size_t> m_stationIndices;
 	HashTable<Point, Array<int>> m_spatial;

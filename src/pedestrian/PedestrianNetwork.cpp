@@ -108,6 +108,20 @@ void PedestrianNetwork::rebuild(
 	m_shapes.clear();
 	m_sites.clear();
 	m_stations.clear();
+	m_spaces.clear();
+	// 敷地の出入口と同じ道路位置で歩道を分割する。反対側の歩道に直接飛び移らない。
+	HashTable<int,Array<const StationYard*>> gates;
+	HashTable<const StationYard*,std::array<int,2>> yardWalks;
+	for (const auto& node : trains.nodes())
+	{
+		if (!node.concourse) { continue; }
+		for (const auto& yard : node.concourse->yards)
+		{
+			if (yard.edgeId<0) { continue; }
+			gates[yard.edgeId] << &yard;
+			yardWalks[&yard]={-1,-1};
+		}
+	}
 	m_siteIndices.clear();
 	m_stationIndices.clear();
 	m_spatial.clear();
@@ -203,6 +217,7 @@ void PedestrianNetwork::rebuild(
 				float arc;
 				Optional<BuildingAccessPoint> access;
 				int crosswalk = -1;
+				const StationYard* yard=nullptr;
 			};
 			Array<Stop> stops{{start, none}, {end, none}};
 			for (int endIndex = 0; endIndex < 2; ++endIndex)
@@ -227,6 +242,10 @@ void PedestrianNetwork::rebuild(
 				}
 				stops << Stop{Clamp(point.arc, start, end), point};
 			}
+			if (const auto found=gates.find(edge.id);found!=gates.end())
+			{
+				for (const auto* yard : found->second) { stops << Stop{Clamp(yard->arc,start,end),none,-1,yard}; }
+			}
 			stops.sort_by([](const Stop& a, const Stop& b) { return a.arc < b.arc; });
 			int previous = -1, first = -1;
 			float previousArc = start;
@@ -242,6 +261,7 @@ void PedestrianNetwork::rebuild(
 				{
 					addLink({previous, node, shapeId, -1, -1, previousArc, stop.arc, stop.arc - previousArc, side});
 				}
+				if (stop.yard) { yardWalks[stop.yard][side]=node; }
 				if (stop.access)
 				{
 					const auto& point = *stop.access;
@@ -345,6 +365,94 @@ void PedestrianNetwork::rebuild(
 		addLink({doorway, wait});
 		m_stationIndices[station.id] = m_stations.size();
 		m_stations << PedestrianStation{station.id, wait, platform};
+		// 車路は道路端から横断通路を経由し、車室の手前で曲がる。歩行者は車室脇から歩道へ戻る。
+		if (!station.concourse) { continue; }
+		const auto ground=[&](Vec2 local)
+		{
+			Vec3 p=frame->point(local.x,0,local.y);
+			p.y=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z))+.12;
+			return p;
+		};
+		const auto piers=RailwaySite::stationPiers(trains,*frame);
+		int lot=0;
+		for (const auto& yard : station.concourse->yards)
+		{
+			++lot;
+			if (yard.edgeId<0) { continue; }
+			const auto* edge=roads.getEdge(yard.edgeId);
+			const auto walk=yardWalks.find(&yard);
+			if (!edge || walk==yardWalks.end() || edge->useElevation || edge->tunnel) { continue; }
+			const auto curve=roads.getBezier(edge->id);
+			if (!curve || yard.arc>curve->totalLength) { continue; }
+			const Vec3 center=curve->positionAt(yard.arc),right=tangentToRight(curve->tangentAt(yard.arc));
+			const Vec3 curb=ground(yard.curb);
+			if (center.xz().distanceFrom(curb.xz())>edge->totalWidth()*.5+3) { continue; }
+			const double lateral=(curb-center).dot(right);
+			const int sidewalk=walk->second[lateral<0 ? 0 : 1];
+			if (sidewalk<0) { continue; }
+			int lane=-1;
+			double closest=Math::Inf;
+			Vec3 approach{};
+			for (int i=0;i<static_cast<int>(edge->lanes.size());++i)
+			{
+				const auto& candidate=edge->lanes[i];
+				if (!isPassable(*edge,i) || candidate.type==LaneType::ParkingBay || candidate.type==LaneType::KeepOut
+					|| candidate.type==LaneType::TrafficIsland || candidate.type==LaneType::EmergencyStop) { continue; }
+				const double offset=candidate.centerAt(yard.arc/curve->totalLength);
+				if (Abs(lateral-offset)>=closest) { continue; }
+				closest=Abs(lateral-offset); lane=i; approach=center+right*offset;
+			}
+			if (lane<0) { continue; }
+			approach.y=world.sampleHeight(static_cast<float>(approach.x),static_cast<float>(approach.z))+.12;
+			const int gate=addNode(ground(yard.gate));
+			addLink({gate,sidewalk});
+			int bay=0;
+			for (const Vec2 spot : yard.spaces(piers))
+			{
+				StationSpace space;
+				space.key=(static_cast<int64>(station.id+1)<<32)+(lot<<16)+bay++;
+				space.station=station.id;
+				space.road={space.key,edge->id,lane,yard.arc,approach.xz(),BuildingType::Parking};
+				const double aisle=yard.aisle(spot.x);
+				// 出入口が同じ縦車路上にある区画は、横断車路まで行って折り返さない。
+				const bool straight=Abs(yard.gate.x-aisle)<.1;
+				const Vec2 turn{aisle,spot.y},cross{aisle,straight ? yard.gate.y : yard.crossLane(piers)};
+				const double side=spot.x<aisle ? -1. : 1.;
+				Array<Vec3> controls{approach};
+				for (Vec2 point : {yard.gate,Vec2{yard.gate.x,cross.y},cross,turn,spot})
+				{
+					if (controls.back().distanceFrom(ground(point))>.05) { controls << ground(point); }
+				}
+				// 車路の直角部分は二次ベジェで回り込む。距離積算により速度は曲線の刻み数に依存しない。
+				space.path << approach;
+				for (size_t k=1;k+1<controls.size();++k)
+				{
+					const Vec3 p=controls[k],before=controls[k-1]-p,after=controls[k+1]-p;
+					const double radius=Min({3.5,before.length()*.48,after.length()*.48});
+					const Vec3 a=p+before.normalized()*radius,b=p+after.normalized()*radius;
+					for (int sample=0;sample<=5;++sample)
+					{
+						const double t=sample/5.;
+						space.path << a.lerp(p,t).lerp(p.lerp(b,t),t);
+					}
+				}
+				space.path << ground(spot);
+				for (size_t j=1;j<space.path.size();++j) { space.length+=space.path[j].distanceFrom(space.path[j-1]); }
+				const double walkX=aisle+side*2.25;
+				const double walkZ=spot.y+(cross.y<spot.y ? -1.12 : 1.12);
+				space.node=addNode(ground({spot.x,walkZ}));
+				const int beside=addNode(ground({walkX,walkZ})),junction=addNode(ground({walkX,cross.y}));
+				addLink({space.node,beside}); addLink({beside,junction});
+				// 入口の対岸からは駐車車両を横切らず、車路脇をコの字にたどる。
+				if (Abs(yard.gate.x-walkX)>3. && Abs(yard.gate.y-cross.y)>1.)
+				{
+					const int corner=addNode(ground({yard.gate.x,cross.y}));
+					addLink({junction,corner}); addLink({corner,gate});
+				}
+				else { addLink({junction,gate}); }
+				m_spaces.emplace(space.key,std::move(space));
+			}
+		}
 	}
 	components();
 	m_costs.resize(m_nodes.size());

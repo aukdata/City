@@ -10,12 +10,12 @@ bool PedestrianManager::beginTrip(int id, int64 destination, PedestrianTripMode 
 	auto& person = m_people[id];
 	const auto from = m_walk.siteIndex(person.origin), to = m_walk.siteIndex(destination);
 	if (!from || !to || person.origin == destination || person.state == PedestrianState::RidingCar ||
-		person.state == PedestrianState::RidingTrain)
+		person.state == PedestrianState::RidingTrain || person.space>=0)
 	{
 		return false;
 	}
 	// 車の自動生成を無効にした街では、指定された自動車移動も徒歩へ揃える。
-	if (!m_carsEnabled && mode == PedestrianTripMode::Car)
+	if (!m_carsEnabled && (mode == PedestrianTripMode::Car || mode==PedestrianTripMode::ParkAndRide))
 	{
 		mode = PedestrianTripMode::Walk;
 	}
@@ -24,6 +24,18 @@ bool PedestrianManager::beginTrip(int id, int64 destination, PedestrianTripMode 
 	person.finalWalk = false;
 	person.fromStation = person.toStation = -1;
 	person.fromParking = person.toParking = -1;
+	if (mode==PedestrianTripMode::ParkAndRide)
+	{
+		const int a=m_nearParking[*from],b=m_nearStation[*to];
+		const int station=a<0 ? -1 : m_driveStation[a];
+		if (station<0 || b<0 || !m_railDestinations.at(station).contains(b)) { person.mode=PedestrianTripMode::Walk; }
+		else
+		{
+			person.fromStation=m_walk.stations()[station].stationId;
+			person.toStation=m_walk.stations()[b].stationId;
+			person.fromParking=m_walk.sites()[a].key;
+		}
+	}
 	if (mode == PedestrianTripMode::Train)
 	{
 		const int a = m_nearStation[*from], b = m_nearStation[*to];
@@ -79,7 +91,7 @@ bool PedestrianManager::plan(Pedestrian& person)
 			person.finalWalk = true;
 		}
 	}
-	if (!person.finalWalk && person.mode == PedestrianTripMode::Car)
+	if (!person.finalWalk && (person.mode == PedestrianTripMode::Car || person.mode==PedestrianTripMode::ParkAndRide))
 	{
 		const auto parking = m_walk.siteIndex(person.fromParking);
 		if (parking)
@@ -91,12 +103,18 @@ bool PedestrianManager::plan(Pedestrian& person)
 			person.finalWalk = true;
 		}
 	}
+	if (person.returning && person.finalWalk && person.space>=0)
+	{
+		target=m_walk.spaces().at(person.space).node;
+	}
 	const auto route = m_walk.route(person.node, target, GenerationSettings::get().pedestrians_routeExpansionLimit);
 	m_stats.expansions += m_walk.lastExpansions();
 	++m_stats.planned;
 	if (!route)
 	{
 		++m_stats.failedRoutes;
+		// 駅の改築などで車室まで歩けなくなったときは往復の予約も解く。
+		if (person.space>=0) { releaseSpace(person); }
 		person.state = PedestrianState::Inside;
 		person.readyAt = m_now + 15 + (random() % 20);
 		return false;
@@ -136,6 +154,12 @@ void PedestrianManager::arriveOnFoot(Pedestrian& person)
 	person.distance = 0;
 	person.waitingSince = m_now;
 	person.sampledAt = m_now;
+	if (person.returning && person.finalWalk && person.space>=0)
+	{
+		person.state=PedestrianState::LeavingParking;
+		person.carrier=person.parkedVehicle;
+		return;
+	}
 	if (person.finalWalk || person.mode == PedestrianTripMode::Walk)
 	{
 		finish(person);
@@ -153,7 +177,11 @@ void PedestrianManager::arriveOnFoot(Pedestrian& person)
 }
 void PedestrianManager::startFinalWalk(Pedestrian& person, int node)
 {
-	person.finalWalk = true;
+	resumeWalk(person,node,true);
+}
+void PedestrianManager::resumeWalk(Pedestrian& person,int node,bool finalWalk)
+{
+	person.finalWalk=finalWalk;
 	person.node = node;
 	person.position = m_walk.nodes()[node].position;
 	person.carrier = -1;

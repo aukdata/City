@@ -8,7 +8,8 @@ enum class PedestrianTripMode : uint8
 {
 	Walk,
 	Train,
-	Car
+	Car,
+	ParkAndRide
 };
 enum class PedestrianState : uint8
 {
@@ -18,7 +19,9 @@ enum class PedestrianState : uint8
 	WaitingTrain,
 	RidingTrain,
 	WaitingCar,
-	RidingCar
+	RidingCar,
+	Parking,
+	LeavingParking
 };
 struct Pedestrian
 {
@@ -33,6 +36,10 @@ struct Pedestrian
 	Vec3 position;
 	double sampledAt = 0, readyAt = 0, waitingSince = 0;
 	bool finalWalk = false;
+	int64 space=-1, home=-1; ///< 駅の予約車室と帰宅先。復路の降車まで同じ住民が使う。
+	int parkedVehicle=-1;
+	double parkingDistance=0;
+	bool returning=false;
 };
 /// @brief 敷地間の移動、駅・駐車場の乗換、距離別の更新予算を管理する。
 class PedestrianManager
@@ -44,11 +51,14 @@ public:
 		int population = 0, walking = 0, waitingTrain = 0, ridingTrain = 0, waitingCar = 0, ridingCar = 0;
 		int planned = 0, nearUpdates = 0, farUpdates = 0, expansions = 0;
 		int completed = 0, boardedTrains = 0, boardedCars = 0, failedRoutes = 0;
+		int parked=0, parkingArrivals=0, transfersToRail=0, retrieved=0;
 		double updateMs = 0;
 	};
 	void initialize(const World& world, const RoadNetwork& roads, const BuildingAccessIndex& access,
 		const TrainNetwork& trains, int population = -1);
 	void invalidate() { m_dirty = true; }
+	/// @brief 車道を離れた構内走行中・駐車中の車を道路上の車両と一緒に描画する。
+	void appendStationCars(Array<Vehicle>& visible) const;
 	void update(double dt, Vec3 camera, const World& world, const RoadNetwork& roads, const SimGraph& graph,
 		VehicleManager& vehicles, TrainNetwork& network, TrainManager& trains);
 	/// @brief 明示的な目的地変更。通常生成とテストは同じ乗換計画を使う。
@@ -65,6 +75,15 @@ private:
 		int available = 0, reserved = 0;
 	};
 	PedestrianNetwork m_walk;
+	HashTable<int64,int> m_spaceOwners;
+	HashTable<int,Array<int64>> m_stationSpaces;
+	HashTable<int,Array<int>> m_railDestinations;
+	Array<int> m_driveStation;
+	void indexStationParking();
+	bool chooseRailTrip(Pedestrian& person,size_t source);
+	void releaseSpace(Pedestrian& person);
+	void updateParking(VehicleManager& vehicles,const SimGraph& graph,const RoadNetwork& roads);
+	void resumeWalk(Pedestrian& person,int node,bool finalWalk);
 	Array<Pedestrian> m_people;
 	HashTable<int64, Parking> m_parking;
 	Array<int> m_nearStation, m_nearParking;

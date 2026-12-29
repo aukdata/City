@@ -1,6 +1,7 @@
 ﻿#include "PedestrianManager.hpp"
 #include "../gen/GenerationSettings.hpp"
 #include "../railway/TrainConsist.hpp"
+#include "../debug/DebugLog.hpp"
 
 void PedestrianManager::boardTrain(const Train& train, int station)
 {
@@ -38,6 +39,15 @@ void PedestrianManager::boardTrain(const Train& train, int station)
 		person.carrier = train.id;
 		passengers << id;
 		++m_stats.boardedTrains;
+		if (person.space>=0 && !person.returning)
+		{
+			++m_stats.transfersToRail;
+			if (m_stats.transfersToRail<=20)
+			{
+				DBG_LOG(U"[ParkRide] boarded person={} car={} station={} space={} train={} destination={} time={:.1f}"_fmt(
+					person.id,person.parkedVehicle,station,person.space,train.id,person.toStation,m_now));
+			}
+		}
 	}
 	found->second.remove_if([&](int id) { return m_people[id].state != PedestrianState::WaitingTrain; });
 }
@@ -55,6 +65,21 @@ void PedestrianManager::transfers(
 		{
 			continue;
 		}
+		if (person.mode==PedestrianTripMode::ParkAndRide)
+		{
+			if (arrival.arrived && person.space>=0 && arrival.parkingKey==person.space)
+			{
+				person.state=PedestrianState::Parking;
+				person.parkingDistance=0;
+				continue;
+			}
+			releaseSpace(person);
+			person.mode=PedestrianTripMode::Train;
+			const auto origin=m_walk.siteIndex(person.fromParking);
+			if (origin) { resumeWalk(person,m_walk.sites()[*origin].node,false); }
+			else { person.state=PedestrianState::Inside; person.readyAt=m_now+5; }
+			continue;
+		}
 		auto& parking = m_parking[person.toParking];
 		parking.reserved = Max(0, parking.reserved - 1);
 		if (arrival.arrived)
@@ -67,9 +92,14 @@ void PedestrianManager::transfers(
 				continue;
 			}
 		}
-		else
+		else if (m_walk.siteIndex(person.fromParking))
 		{
 			++m_parking[person.fromParking].available;
+		}
+		else
+		{
+			// 復路で街路が消えた場合は車を元の駐車場に戻す。
+			++parking.available;
 		}
 		const auto node = m_walk.nearestNode(arrival.position, 2000);
 		if (node)
@@ -149,6 +179,45 @@ void PedestrianManager::transfers(
 			continue;
 		}
 		person.readyAt = m_now + 1 + (person.id % 7) * .1;
+		if (person.mode==PedestrianTripMode::ParkAndRide)
+		{
+			const auto origin=m_walk.siteIndex(person.fromParking);
+			const auto station=m_walk.stationIndex(person.fromStation);
+			if (!origin || !station || !m_stationSpaces.contains(static_cast<int>(*station))
+				|| m_now-person.waitingSince>GenerationSettings::get().pedestrians_maximumParkingWait)
+			{
+				person.mode=PedestrianTripMode::Train;
+				resumeWalk(person,person.node,false);
+				continue;
+			}
+			auto& source=m_parking[person.fromParking];
+			if (source.available<=0) { continue; }
+			const auto& keys=m_stationSpaces.at(static_cast<int>(*station));
+			const size_t start=random()%keys.size();
+			for (size_t i=0;i<keys.size();++i)
+			{
+				const int64 key=keys[(start+i)%keys.size()];
+				if (m_spaceOwners.contains(key)) { continue; }
+				const auto& spot=m_walk.spaces().at(key);
+				const auto car=vehicles.boardPassenger(person.id,m_walk.sites()[*origin].vehicle,spot.road,graph,roads);
+				if (!car) { break; }
+				--source.available;
+				++source.reserved; // 帰路の車室を他の車で埋めない。
+				m_spaceOwners[key]=person.id;
+				person.space=key;
+				person.home=person.origin;
+				person.carrier=person.parkedVehicle=*car;
+				person.state=PedestrianState::RidingCar;
+				++m_stats.boardedCars;
+				if (m_spaceOwners.size()<=20)
+				{
+					DBG_LOG(U"[ParkRide] driving person={} car={} station={} space={} edge={} time={:.1f}"_fmt(
+						person.id,*car,spot.station,key,spot.road.edgeId,m_now));
+				}
+				break;
+			}
+			continue;
+		}
 		const auto from = m_walk.siteIndex(person.fromParking), to = m_walk.siteIndex(person.toParking);
 		if (!from || !to || m_now - person.waitingSince > GenerationSettings::get().pedestrians_maximumParkingWait)
 		{
@@ -171,6 +240,109 @@ void PedestrianManager::transfers(
 			person.carrier = *vehicle;
 			person.state = PedestrianState::RidingCar;
 			++m_stats.boardedCars;
+		}
+	}
+}
+
+/// @brief 構内での走行は道路の経路探索から分離する。車室と運転者の対応は乗車中も保持する。
+void PedestrianManager::releaseSpace(Pedestrian& person)
+{
+	// 出庫成功時は帰路の到着イベントで予約を消費。それ以外は取り消して元の駐車場へ戻す。
+	if (person.space>=0 && person.fromParking!=person.space)
+	{
+		auto& source=m_parking[person.fromParking];
+		source.reserved=Max(0,source.reserved-1);
+		++source.available;
+	}
+	m_spaceOwners.erase(person.space);
+	person.space=-1;
+	person.home=-1;
+	person.returning=false;
+	person.parkedVehicle=-1;
+	person.parkingDistance=0;
+}
+
+void PedestrianManager::updateParking(VehicleManager& vehicles,const SimGraph& graph,const RoadNetwork& roads)
+{
+	m_stats.parked=0;
+	for (auto& person : m_people)
+	{
+		if (person.space<0 || person.state==PedestrianState::RidingCar) { continue; }
+		const auto& space=m_walk.spaces().at(person.space);
+		if (person.state==PedestrianState::Parking)
+		{
+			person.parkingDistance=Min(space.length,person.parkingDistance+m_stepDt*2.6);
+			if (person.parkingDistance<space.length) { continue; }
+			++m_stats.parkingArrivals;
+			person.mode=PedestrianTripMode::Train;
+			resumeWalk(person,space.node,false);
+			if (m_stats.parkingArrivals<=20)
+			{
+				DBG_LOG(U"[ParkRide] parked person={} car={} station={} space={} position={} time={:.1f}"_fmt(
+					person.id,person.parkedVehicle,space.station,space.key,space.path.back(),m_now));
+			}
+		}
+		else if (person.state==PedestrianState::LeavingParking)
+		{
+			person.parkingDistance=Max(0.,person.parkingDistance-m_stepDt*2.);
+			if (person.parkingDistance>0 || person.readyAt>m_now) { continue; }
+			person.readyAt=m_now+1;
+			const auto target=m_walk.siteIndex(person.fromParking);
+			if (!target || m_now-person.waitingSince>GenerationSettings::get().pedestrians_maximumParkingWait)
+			{
+				const int node=space.node;
+				releaseSpace(person);
+				startFinalWalk(person,node);
+				continue;
+			}
+			const auto vehicle=vehicles.boardPassenger(person.id,space.road,m_walk.sites()[*target].vehicle,graph,roads);
+			if (!vehicle) { continue; }
+			person.toParking=person.fromParking;
+			person.fromParking=space.key;
+			person.carrier=*vehicle;
+			person.state=PedestrianState::RidingCar;
+			person.mode=PedestrianTripMode::Car;
+			if (++m_stats.retrieved<=20)
+			{
+				DBG_LOG(U"[ParkRide] retrieved person={} car={} station={} space={} roadVehicle={} time={:.1f}"_fmt(
+					person.id,person.parkedVehicle,space.station,space.key,*vehicle,m_now));
+			}
+			++m_stats.boardedCars;
+			releaseSpace(person);
+			continue;
+		}
+		++m_stats.parked;
+	}
+}
+
+void PedestrianManager::appendStationCars(Array<Vehicle>& visible) const
+{
+	for (const auto& [key,owner] : m_spaceOwners)
+	{
+		const auto& person=m_people[owner];
+		if (person.state==PedestrianState::RidingCar) { continue; }
+		const auto& space=m_walk.spaces().at(key);
+		double distance=person.parkingDistance;
+		for (size_t i=1;i<space.path.size();++i)
+		{
+			const Vec3 a=space.path[i-1],b=space.path[i];
+			const double length=a.distanceFrom(b);
+			if (distance>length && i+1<space.path.size()) { distance-=length; continue; }
+			Vehicle car;
+			car.id=person.parkedVehicle;
+			car.position=a.lerp(b,Clamp(distance/Max(.001,length),0.,1.));
+			Vec3 tangent=b-a;
+			// 車室からは後退し、構内通路では前向きに出庫する。
+			if (person.state==PedestrianState::LeavingParking)
+			{
+				const Vec3 nose=space.path.back()-space.path[space.path.size()-2];
+				const double turn=Clamp((space.length-person.parkingDistance-2.6)/3.8,0.,1.);
+				tangent=nose.normalized().lerp(-tangent.normalized(),turn);
+			}
+			car.heading=static_cast<float>(Atan2(tangent.x,tangent.z));
+			car.pitch=static_cast<float>(Atan2(tangent.y,tangent.xz().length()));
+			visible << std::move(car);
+			break;
 		}
 	}
 }
