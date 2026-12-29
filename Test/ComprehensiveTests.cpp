@@ -110,6 +110,29 @@ void registerComprehensiveTests(TestRunner& runner)
 		} } }
 		report[U"attempts"]=attempts;report[U"failed"]=failed;report.save(U"TestResults/repeated_road_generation.json");context.expectEqual(failed,0,U"Every repeated request across headings and lengths finds the obvious flat route");
 	});
+	// ほ場の仕上げで撤去される平面交差を接道先にせず、高架下の農道は残す。
+	runner.add(U"Comprehensive.FarmRoadFrontageBeforeHomes", [](TestContext& context)
+	{
+		World world;
+		flatWorld(world);
+		RoadNetwork roads;
+		const auto segment = [&](Vec3 a, Vec3 b, RoadType type)
+		{
+			const int id = *roads.addEdge(roads.addNode(a), roads.addNode(b), a.lerp(b, 1.0 / 3), a.lerp(b, 2.0 / 3), type, 2);
+			auto* edge = roads.getEdge(id);
+			edge->edgeState = EdgeState::Existing;
+			edge->farmAccess = type == RoadType::LocalRoad;
+			return id;
+		};
+		segment({ 32950, 30, 33000 }, { 33050, 30, 33000 }, RoadType::Expressway);
+		const int ground = segment({ 33000, 30, 32950 }, { 33000, 30, 33050 }, RoadType::LocalRoad);
+		const int bridge = segment({ 33250, 40, 33000 }, { 33350, 40, 33000 }, RoadType::Expressway);
+		roads.getEdge(bridge)->useElevation = true;
+		const int under = segment({ 33300, 30, 32950 }, { 33300, 30, 33050 }, RoadType::LocalRoad);
+		AgriculturalLayout::prepare(world, roads, 42);
+		context.expect(!roads.getEdge(ground), U"Remove the conflicting road before it serves any houses");
+		context.expect(roads.getEdge(under) != nullptr, U"Farm access remains under an elevated expressway");
+	});
 	runner.add(U"Comprehensive.GeneratedFarmRoadsOpen",[](TestContext& context)
 	{
 		World world;flatWorld(world);RoadNetwork roads;const Vec3 a{31900,30,33000},b{34200,30,33000};const int id=*roads.addEdge(roads.addNode(a),roads.addNode(b),a.lerp(b,1.0/3),a.lerp(b,2.0/3));roads.getEdge(id)->edgeState=EdgeState::Existing;

@@ -2997,6 +2997,8 @@ SettlementDevelopment::Validation SettlementDevelopment::validateGeneratedCityCo
 					const RoadEdge* edge = m_network.getEdge(building.edgeId);
 					if (!edge || !edge->isRoadbedBuilt())
 					{
+						DBG_LOG(U"[BuildingMissingEdge] reason={} edge={} type={} center=({}, {}) cell=({}, {}, {}, {})"_fmt(
+							edge ? U"unbuilt" : U"deleted", building.edgeId, static_cast<int>(building.type), center.x, center.y, chunkX, chunkY, col, row));
 						++missingEdgeCount;
 						continue;
 					}
@@ -3004,6 +3006,8 @@ SettlementDevelopment::Validation SettlementDevelopment::validateGeneratedCityCo
 					EdgeProjection projection;
 					if (!projectPointToEdgeXZ(m_network, building.edgeId, center, projection))
 					{
+						DBG_LOG(U"[BuildingMissingEdge] reason=projection edge={} type={} center=({}, {}) length={}"_fmt(
+							building.edgeId, static_cast<int>(building.type), center.x, center.y, edge->length));
 						++missingEdgeCount;
 						continue;
 					}

@@ -1668,6 +1668,13 @@ namespace AgriculturalLayout
 				++stats.connections;
 			}
 		}
+		// 高速道路と平面交差する農道は、民家や街区が接道先を選ぶ前に取り除く。
+		// 後から追加される畦道と区画農道は、ほ場の生成後にも検査する。
+		const int crossings = removeExpresswayCrossings(roads);
+		if (crossings > 0)
+		{
+			DBG_LOG(U"[AgriculturalExpressway] seed={} beforeHomes={} reason=gradeCrossing"_fmt(seed, crossings));
+		}
 		stats.homes=prepareHomes(world,roads,seed,railway,frames);stats.drains=stats.tracks*2;return stats;
 	}
 
