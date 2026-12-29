@@ -115,12 +115,16 @@ private:
 	struct HomeCar
 	{
 		int id=-1,driver=-1;
+		int64 lease=-1; ///< 外出中も確保する月極車室。負なら自宅敷地内。
 		VehicleType type=VehicleType::PassengerCar;
 		GarageState state=GarageState::Parked;
 		double distance=0;
 	};
 	bool m_garagesDirty=true;
 	HashTable<int64,HomeCar> m_homeCars;
+	HashSet<int64> m_leasedSpaces;
+	[[nodiscard]] const ParkingSpace* homeSpace(int64 home) const;
+	[[nodiscard]] const ParkingSpace* nearbyLease(size_t site);
 	void updateGarages(VehicleManager& vehicles);
 	Optional<int> departHome(Pedestrian& person,const BuildingAccessPoint& from,const BuildingAccessPoint& to,
 		VehicleType type,VehicleManager& vehicles,const SimGraph& graph,const RoadNetwork& roads);

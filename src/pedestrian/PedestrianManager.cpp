@@ -141,7 +141,8 @@ void PedestrianManager::rebuild(
 			const auto parking = m_walk.siteIndex(person.fromParking);
 			if (parking)
 			{
-				person.node = m_walk.sites()[*parking].node;
+				const auto* garage=homeSpace(person.fromParking);
+				person.node = garage ? garage->node : m_walk.sites()[*parking].node;
 				person.position = m_walk.nodes()[person.node].position;
 				continue;
 			}
@@ -172,6 +173,7 @@ void PedestrianManager::initialize(const World& world, const RoadNetwork& roads,
 	m_busLines.clear();
 	m_busSigns.clear();
 	m_homeCars.clear();
+	m_leasedSpaces.clear();
 	m_stats = {};
 	m_now = 0;
 	m_planCursor = 0;
@@ -433,7 +435,9 @@ void PedestrianManager::chooseTrip(Pedestrian& person)
 	PedestrianTripMode mode = PedestrianTripMode::Walk;
 	size_t destination = local[random() % local.size()];
 	const uint32 preference = random() % 100;
-	const bool canDrive=m_carsEnabled && (person.residence==person.origin || !m_homeCars.contains(person.origin));
+	const auto car=m_homeCars.find(person.origin);
+	const bool canDrive=m_carsEnabled && (car==m_homeCars.end() ||
+		(person.residence==person.origin && car->second.state==GarageState::Parked));
 	if (canDrive && preference<18 && chooseRailTrip(person,*source)) { return; }
 	if (canDrive && preference>=28 && preference<55 && chooseShoppingTrip(person,component)) { return; }
 	if (preference < 28 && m_nearStation[*source] >= 0 && m_stationSites.size() > 1)

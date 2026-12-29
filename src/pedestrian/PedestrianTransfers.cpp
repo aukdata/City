@@ -262,6 +262,40 @@ void PedestrianManager::boardTrain(const Train& train, int station)
 	}
 	found->second.remove_if([&](int id) { return m_people[id].state != PedestrianState::WaitingTrain; });
 }
+/// @brief 道路編集で経路が再構築されるため、駐車位置は毎回キーから引き直す。
+const ParkingSpace* PedestrianManager::homeSpace(int64 home) const
+{
+	const auto car=m_homeCars.find(home);
+	if (car==m_homeCars.end()) { return nullptr; }
+	const int64 lease=car->second.lease;
+	const auto& spaces=lease<0 ? m_walk.garages() : m_walk.spaces();
+	const auto spot=spaces.find(lease<0 ? home : lease);
+	return spot==spaces.end() ? nullptr : &spot->second;
+}
+
+/// @brief 自宅の車庫がない世帯は歩いて通える小規模な駐車場を借りる。遠回りになる対岸や線路の裏は除く。
+const ParkingSpace* PedestrianManager::nearbyLease(size_t site)
+{
+	const auto& house=m_walk.sites()[site];
+	if (!isResidentialBuildingType(house.vehicle.type)) { return nullptr; }
+	for (const int64 lot : m_nearLots[site])
+	{
+		const ParkingSpace* closest=nullptr;
+		double best=Square(86.);
+		for (const int64 key : m_lotSpaces.at(lot))
+		{
+			const auto& spot=m_walk.spaces().at(key);
+			if (!spot.leaseable || m_leasedSpaces.contains(key) || m_spaceOwners.contains(key)) { continue; }
+			const double distance=house.entrance.distanceFromSq(spot.path.back());
+			if (distance<best) { closest=&spot; best=distance; }
+		}
+		if (!closest) { continue; }
+		const auto walk=m_walk.route(house.node,closest->node,192);
+		if (walk && walk->length<=132) { return closest; }
+	}
+	return nullptr;
+}
+
 /// @brief 入居時に一世帯一台を割り当てる。車路の末端で公道に空きができるのを待つ。
 void PedestrianManager::updateGarages(VehicleManager& vehicles)
 {
@@ -272,26 +306,39 @@ void PedestrianManager::updateGarages(VehicleManager& vehicles)
 		Array<int64> removed;
 		for (const auto& [key,car] : m_homeCars)
 		{
-			if (garages.contains(key)) { continue; }
+			const auto* spot=homeSpace(key);
+			const auto site=m_walk.siteIndex(key);
+			if (spot && site && (car.lease<0 || (spot->leaseable &&
+				m_walk.nodes()[spot->node].component==m_walk.nodes()[m_walk.sites()[*site].node].component))) { continue; }
+			if (car.lease>=0) { m_leasedSpaces.erase(car.lease); }
 			removed << key;
 			if (car.state==GarageState::Returning)
 			{
 				auto& passenger=m_people[car.driver];
-				if (const auto site=m_walk.siteIndex(key)) { startFinalWalk(passenger,m_walk.sites()[*site].node); }
+				if (site) { startFinalWalk(passenger,m_walk.sites()[*site].node); }
 				else { passenger.state=PedestrianState::Inside; passenger.carrier=-1; }
 			}
 		}
 		for (const int64 key : removed) { m_homeCars.erase(key); }
 		for (const auto& resident : m_people)
 		{
-			const auto spot=garages.find(resident.residence);
-			if (spot==garages.end() || m_homeCars.contains(resident.residence)) { continue; }
+			if (m_homeCars.contains(resident.residence)) { continue; }
+			const auto site=m_walk.siteIndex(resident.residence);
+			if (!site) { continue; }
+			const auto garage=garages.find(resident.residence);
+			const auto* spot=garage!=garages.end() ? &garage->second : nearbyLease(*site);
+			if (!spot) { continue; }
 			auto& car=m_homeCars[resident.residence];
+			if (spot->leaseable)
+			{
+				car.lease=spot->key;
+				m_leasedSpaces.insert(car.lease);
+			}
 			car.id=vehicles.reserveVehicleId();
 			car.type=resident.id%5<2 ? VehicleType::KeiCar : VehicleType::PassengerCar;
-			car.distance=spot->second.length;
+			car.distance=spot->length;
 		}
-		DBG_LOG(U"[HomeGarage] connected={} households={} time={:.1f}"_fmt(garages.size(),m_homeCars.size(),m_now));
+		DBG_LOG(U"[HomeGarage] connected={} households={} monthly={} time={:.1f}"_fmt(garages.size(),m_homeCars.size(),m_leasedSpaces.size(),m_now));
 	}
 	for (auto& [key,car] : m_homeCars)
 	{
@@ -304,11 +351,11 @@ void PedestrianManager::updateGarages(VehicleManager& vehicles)
 			{
 				car.state=GarageState::Parked;
 				car.driver=-1;
-				car.distance=garages.at(key).length;
+				car.distance=homeSpace(key)->length;
 			}
 			continue;
 		}
-		const auto& spot=garages.at(key);
+		const auto& spot=*homeSpace(key);
 		if (car.state==GarageState::Leaving && rider.state==PedestrianState::WaitingCar)
 		{
 			car.distance=Max(Min(spot.length,2.55),car.distance-m_stepDt*1.65);
@@ -321,8 +368,8 @@ void PedestrianManager::updateGarages(VehicleManager& vehicles)
 			startFinalWalk(rider,spot.node);
 			if (car.driver<1000)
 			{
-				DBG_LOG(U"[HomeGarage] parked person={} car={} home={} position={} time={:.1f}"_fmt(
-					car.driver,car.id,key,spot.path.back(),m_now));
+				DBG_LOG(U"[HomeGarage] parked person={} car={} home={} lease={} position={} time={:.1f}"_fmt(
+					car.driver,car.id,key,car.lease,spot.path.back(),m_now));
 			}
 		}
 		car.state=GarageState::Parked;
@@ -342,7 +389,7 @@ Optional<int> PedestrianManager::departHome(Pedestrian& person,const BuildingAcc
 	// 訪問先の住民の車は使えない。
 	if (person.residence!=from.buildingKey) { return none; }
 	auto& car=found->second;
-	const auto& spot=m_walk.garages().at(from.buildingKey);
+	const auto& spot=*homeSpace(from.buildingKey);
 	if (car.state==GarageState::Parked)
 	{
 		car.driver=person.id;
@@ -357,8 +404,8 @@ Optional<int> PedestrianManager::departHome(Pedestrian& person,const BuildingAcc
 		person.parkedType=car.type;
 		if (person.id<1000)
 		{
-			DBG_LOG(U"[HomeGarage] depart person={} car={} home={} position={} destination={} time={:.1f}"_fmt(
-				person.id,*id,from.buildingKey,spot.path.back(),to.buildingKey,m_now));
+			DBG_LOG(U"[HomeGarage] depart person={} car={} home={} lease={} position={} destination={} time={:.1f}"_fmt(
+				person.id,*id,from.buildingKey,car.lease,spot.path.back(),to.buildingKey,m_now));
 		}
 	}
 	return id;
@@ -610,7 +657,7 @@ bool PedestrianManager::driveToLot(Pedestrian& person, VehicleManager& vehicles,
 	{
 		const auto& keys=m_lotSpaces.at(lot);
 		int available=0;
-		for (const int64 key : keys) { if (!m_spaceOwners.contains(key)) { ++available; } }
+		for (const int64 key : keys) { if (!m_spaceOwners.contains(key) && !m_leasedSpaces.contains(key)) { ++available; } }
 		if (!available) { continue; }
 		const auto& gate=m_walk.spaces().at(keys.front()).path.front();
 		const double walk=gate.distanceFrom(m_walk.sites()[*destination].entrance);
@@ -624,7 +671,7 @@ bool PedestrianManager::driveToLot(Pedestrian& person, VehicleManager& vehicles,
 		for (size_t i=0; i<keys.size(); ++i)
 		{
 			const int64 key=keys[(first+i)%keys.size()];
-			if (m_spaceOwners.contains(key)) { continue; }
+			if (m_spaceOwners.contains(key) || m_leasedSpaces.contains(key)) { continue; }
 			const auto& space=m_walk.spaces().at(key);
 			const auto type=person.id%4==0 ? VehicleType::KeiCar : VehicleType::PassengerCar;
 			const auto car=departHome(person,from,space.road,type,vehicles,graph,roads);
@@ -668,6 +715,10 @@ void PedestrianManager::updateParking(VehicleManager& vehicles,const SimGraph& g
 {
 	m_stats.parked=0;
 	m_stats.lotParked=0;
+	for (const auto& [home,car] : m_homeCars)
+	{
+		if (car.lease>=0 && car.state==GarageState::Parked) { ++m_stats.lotParked; }
+	}
 	// 場内のすれ違いができない車路では、進行中の車が出入りし終わるまで次の出庫を待つ。
 	vehicles.clearBusyParking();
 	HashSet<int64> moving;
@@ -727,8 +778,10 @@ void PedestrianManager::updateParking(VehicleManager& vehicles,const SimGraph& g
 				continue;
 			}
 			const auto& home=m_walk.sites()[*target];
-			const auto garage=m_walk.garages().find(home.key);
-			const auto& arrival=garage!=m_walk.garages().end() ? garage->second.road : home.vehicle;
+			const auto* garage=homeSpace(home.key);
+			auto arrival=garage ? garage->road : home.vehicle;
+			// 到着イベントは世帯へ届ける。月極でも合流する車線と位置は契約車室のものを使う。
+			arrival.buildingKey=home.key;
 			const auto vehicle=vehicles.boardPassenger(person.id,space.lot>=0 ? space.exit : space.road,
 				arrival,graph,roads,person.parkedVehicle,person.parkedType);
 			if (!vehicle) { continue; }
@@ -773,7 +826,9 @@ void PedestrianManager::appendParkingCars(Array<Vehicle>& visible) const
 	for (const auto& [key,home] : m_homeCars)
 	{
 		if (home.state==GarageState::Away) { continue; }
-		const auto& path=m_walk.garages().at(key).path;
+		const auto* spot=homeSpace(key);
+		if (!spot) { continue; }
+		const auto& path=spot->path;
 		const bool parked=home.state==GarageState::Parked;
 		Vehicle car;
 		car.id=home.id;

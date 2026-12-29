@@ -169,7 +169,7 @@ void PedestrianNetwork::rebuild(
 	}
 	// 白線のある敷地を実際の入口で街路に投影し、同じ側の歩道にのみ降車点を接続する。
 	Array<std::array<Vec2,2>> passages;
-	struct Driveway { ParkingLayout layout; int64 key; float arc; int side; };
+	struct Driveway { ParkingLayout layout; int64 key; float arc; int side; bool openLot; };
 	HashTable<int, Array<Driveway>> driveways;
 	HashTable<int64,HomeDriveway> homes;
 	// 全駐車場ごとの全路線探索を避ける。地上街路だけの近傍索引を再構築につき一度用意する。
@@ -248,7 +248,7 @@ void PedestrianNetwork::rebuild(
 			// 落成順・チャンク内の配列順に依存せず、再構築後も同じ車室を参照する。
 			const int64 key = (int64{1} << 62) | (static_cast<int64>(Round(layout->mouth.x*100)) << 32)
 				| (static_cast<int64>(Round(layout->mouth.y*100)) << 8);
-			driveways[edgeId] << Driveway{*layout, key, arc, delta.dot(right) < 0 ? 0 : 1};
+			driveways[edgeId] << Driveway{*layout, key, arc, delta.dot(right) < 0 ? 0 : 1, patch.type==LandPatchType::OpenParking};
 		}
 	}
 	m_siteIndices.clear();
@@ -401,7 +401,7 @@ void PedestrianNetwork::rebuild(
 				if (stop.yard) { yardWalks[stop.yard][side]=node; }
 				if (const auto* lot = stop.driveway)
 				{
-					connectParking(world, edge, *curve, lot->layout, lot->key, lot->arc, node, roads, streets);
+					connectParking(world, edge, *curve, lot->layout, lot->key, lot->arc, node, lot->openLot, roads, streets);
 				}
 				if (stop.access)
 				{
@@ -736,7 +736,7 @@ void PedestrianNetwork::rebuild(
 }
 /// @brief 実車線から入口・場内車路・車室までの往復経路と、車室から歩道への徒歩経路。
 void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge, const CubicBezier& curve,
-	const ParkingLayout& layout, int64 lot, float arc, int sidewalk,
+	const ParkingLayout& layout, int64 lot, float arc, int sidewalk, bool openLot,
 	const RoadNetwork& roads,const RoadPlanSnapIndex& streets)
 {
 	const auto ground = [&](Vec2 p)
@@ -788,6 +788,7 @@ void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge,
 			space.key = lot + i + 1;
 			space.lot = lot;
 			space.direct = true;
+			space.leaseable = openLot;
 			space.road = {space.key,edge.id,lane,start,lanePoint(start),BuildingType::Parking};
 			space.exit = space.road;
 			makeDrivePath({ground(lanePoint(start)),ground(lanePoint(center)),ground(front),ground(spot)},space.path,space.length);

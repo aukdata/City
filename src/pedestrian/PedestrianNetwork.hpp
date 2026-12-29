@@ -31,6 +31,7 @@ struct ParkingSpace
 	BuildingAccessPoint exit{};
 	Array<Vec3> exitPath; ///< 出庫先の車線から車室まで。出庫時は逆順にたどる。
 	double exitLength=0;
+	bool leaseable=false; ///< 住宅が月極で確保できる独立した小区画。駅・店舗の専用駐車場は除く。
 	bool direct=false; ///< 間口の小さな車室では進入した経路を後退して道路へ戻る。
 	BuildingAccessPoint road{};
 	Array<Vec3> path;
@@ -103,7 +104,7 @@ private:
 	void addLink(Link link);
 	Vec3 onShape(int shape, int side, float arc) const;
 	void connectParking(const World& world, const RoadEdge& edge, const CubicBezier& curve,
-		const struct ParkingLayout& layout, int64 lot, float arc, int sidewalk,
+		const struct ParkingLayout& layout, int64 lot, float arc, int sidewalk, bool openLot,
 		const RoadNetwork& roads,const class RoadPlanSnapIndex& streets);
 	void components();
 };
