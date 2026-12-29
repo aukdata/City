@@ -133,6 +133,7 @@ void TrafficGraph::rebuild(const SimGraph& graph, [[maybe_unused]] GameTime now,
 	}
 
 	buildUnionFind();
+	buildSteps();
 }
 
 void TrafficGraph::updateMovedIntersectionNode(const SimGraph& graph, const Array<int>& dirtyNodeIds)
@@ -172,6 +173,7 @@ void TrafficGraph::updateMovedIntersectionNode(const SimGraph& graph, const Arra
 				if (outgoing.type != GraphEdgeType::Forward) continue;
 				outgoing.toNodeId = exitNode->id;
 				outgoing.cost = computeForwardCost(*edge);
+				updateForwardCost(entryNode->id,exitNode->id,outgoing.cost);
 				break;
 			}
 		}
@@ -250,102 +252,123 @@ bool TrafficGraph::sameComponent(int nodeA, int nodeB) const
 	return ufFind(nodeA) == ufFind(nodeB);
 }
 
+void TrafficGraph::buildSteps()
+{
+	// ノード ID は再構築のたびに 0 から振り直す。まず出次数と入次数から格納位置を決める。
+	m_ranges.clear();
+	m_ranges.resize(m_nextNodeId);
+	for (int id=0;id<m_nextNodeId;++id)
+	{
+		const auto* edges=outgoingEdges(id);
+		if (!edges) { continue; }
+		m_ranges[id].reverse=static_cast<int>(edges->size());
+		for (const auto& edge : *edges) { ++m_ranges[edge.toNodeId].end; }
+	}
+	int offset=0;
+	for (auto& range : m_ranges)
+	{
+		range.begin=offset;
+		range.reverse+=offset;
+		range.end+=range.reverse;
+		offset=range.end;
+	}
+	m_steps.resize(offset);
+	// 逆向きは後ろから詰める。コストは元の一方通行・右左折・信号待ちを含む値を使う。
+	auto cursor=m_ranges;
+	for (int id=0;id<m_nextNodeId;++id)
+	{
+		const auto* edges=outgoingEdges(id);
+		if (!edges) { continue; }
+		for (const auto& edge : *edges)
+		{
+			m_steps[cursor[id].begin++]={edge.toNodeId,edge.cost};
+			m_steps[--cursor[edge.toNodeId].end]={id,edge.cost};
+		}
+	}
+}
+
+void TrafficGraph::updateForwardCost(int entry,int exit,float cost)
+{
+	const auto& from=m_ranges[entry];
+	for (int i=from.begin;i<from.reverse;++i)
+	{
+		if (m_steps[i].node==exit) { m_steps[i].cost=cost; }
+	}
+	const auto& to=m_ranges[exit];
+	for (int i=to.reverse;i<to.end;++i)
+	{
+		if (m_steps[i].node==entry) { m_steps[i].cost=cost; }
+	}
+}
+
 // ===== dijkstra =====
 
 PathResult TrafficGraph::dijkstra(int startLaneNodeId, int goalEdgeId, int goalLane) const
 {
-	// 車線ノード上で Dijkstra を回し、ゴールエッジへ入った最初のノードから経路を復元する。
+	// 出発車線から順方向、指定された到着車線すべてから逆方向へ同じ費用で探索する。
 	PathResult result;
+	if (!getLaneNode(startLaneNodeId)) { return result; }
+	result.graphSize=m_nextNodeId;
+	const auto goals=m_edgeEntries.find(goalEdgeId);
+	if (goals==m_edgeEntries.end()) { return result; }
 
-	if (m_laneNodes.find(startLaneNodeId) == m_laneNodes.end())
-		return result;
+	// 全市の距離を問い合わせごとに初期化せず、今回触ったノードだけを書き換える。
+	struct Label { float cost; int previous; uint32 generation; };
+	struct Pair { Label side[2]{}; };
+	static thread_local Array<Pair> labels;
+	static thread_local uint32 generation=0;
+	if (++generation==0) { labels.clear(); ++generation; }
+	if (labels.size()<m_ranges.size()) { labels.resize(m_ranges.size()); }
 
-	// 連結成分チェック: ゴールエッジの任意の entry ノードと start が同成分か
+	using Entry=std::pair<float,int>;
+	std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> queue[2];
+	int meeting=-1;
+	const auto relax=[&](int side,int id,float cost,int previous)
 	{
-		bool reachable = false;
-		if (const auto entries = m_edgeEntries.find(goalEdgeId); entries != m_edgeEntries.end())
+		auto& label=labels[id].side[side];
+		if (label.generation==generation && cost>=label.cost) { return; }
+		label={cost,previous,generation};
+		queue[side].emplace(cost,id);
+		const auto& opposite=labels[id].side[1-side];
+		if (opposite.generation==generation && cost+opposite.cost<result.totalCost)
 		{
-			for (const int node : entries->second)
-			{
-				const auto* laneNode = getLaneNode(node);
-				if (goalLane >= 0 && laneNode->laneIndex != goalLane) { continue; }
-				if (sameComponent(startLaneNodeId, node)) { reachable = true; break; }
-			}
+			result.totalCost=cost+opposite.cost;
+			meeting=id;
 		}
-		if (!reachable)
+	};
+	relax(0,startLaneNodeId,0,-1);
+	for (const int entry : goals->second)
+	{
+		const auto* lane=getLaneNode(entry);
+		if (!lane || (goalLane>=0 && lane->laneIndex!=goalLane) || !sameComponent(startLaneNodeId,entry)) { continue; }
+		relax(1,entry,0,-1);
+		// 出口での車線変更や、目標車線の途中から始まる経路も終点として受け入れる。
+		const int exit=exitNodeId(goalEdgeId,lane->laneIndex);
+		if (exit>=0) { relax(1,exit,0,-1); }
+	}
+	while (!queue[0].empty() && !queue[1].empty())
+	{
+		const float a=queue[0].top().first,b=queue[1].top().first;
+		if (a+b>=result.totalCost) { break; }
+		const int side=a<=b ? 0 : 1;
+		const auto [cost,id]=queue[side].top();
+		queue[side].pop();
+		if (cost>labels[id].side[side].cost) { continue; }
+		++result.nodesVisited;
+		const auto range=m_ranges[id];
+		const int first=side==0 ? range.begin : range.reverse;
+		const int end=side==0 ? range.reverse : range.end;
+		for (int i=first;i<end;++i)
 		{
-			result.graphSize = static_cast<int>(m_laneNodes.size() + m_borderNodes.size());
-			return result;
+			const auto& step=m_steps[i];
+			relax(side,step.node,cost+step.cost,id);
 		}
 	}
-
-	int visited = 0;
-
-	HashTable<int, float> dist;
-	HashTable<int, int>   prev;
-
-	using Entry = std::pair<float, int>;
-	std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> frontier;
-
-	dist[startLaneNodeId] = 0.0f;
-	frontier.push({ 0.0f, startLaneNodeId });
-
-	int goalNode = -1;
-
-	while (!frontier.empty())
-	{
-		const auto [d, u] = frontier.top();
-		frontier.pop();
-
-		const auto distIt = dist.find(u);
-		if (distIt == dist.end() || d > distIt->second) continue;
-
-		++visited;
-
-		const LaneNode* lNode = getLaneNode(u);
-		if (lNode && lNode->edgeId == goalEdgeId && (goalLane < 0 || lNode->laneIndex == goalLane))
-		{
-			goalNode = u;
-			break;
-		}
-
-		const Array<GraphEdge>* edges = outgoingEdges(u);
-		if (!edges) continue;
-
-		for (const auto& ge : *edges)
-		{
-			if (!isNodePassable(ge.toNodeId)) continue;
-
-			const float nc = d + ge.cost;
-			const auto nIt = dist.find(ge.toNodeId);
-			if (nIt == dist.end() || nc < nIt->second)
-			{
-				dist[ge.toNodeId] = nc;
-				prev[ge.toNodeId] = u;
-				frontier.push({ nc, ge.toNodeId });
-			}
-		}
-	}
-
-	result.nodesVisited = visited;
-	result.graphSize    = static_cast<int>(m_laneNodes.size() + m_borderNodes.size());
-
-	if (goalNode == -1) return result;
-
-	result.found     = true;
-	result.totalCost = dist.find(goalNode)->second;
-
-	int cur = goalNode;
-	while (true)
-	{
-		result.nodeIds << cur;
-		if (cur == startLaneNodeId) break;
-		const auto it = prev.find(cur);
-		if (it == prev.end()) break;
-		cur = it->second;
-	}
-	std::reverse(result.nodeIds.begin(), result.nodeIds.end());
-
+	if (meeting<0) { return result; }
+	result.found=true;
+	for (int id=meeting;id>=0;id=labels[id].side[0].previous) { result.nodeIds << id; }
+	std::reverse(result.nodeIds.begin(),result.nodeIds.end());
+	for (int id=labels[meeting].side[1].previous;id>=0;id=labels[id].side[1].previous) { result.nodeIds << id; }
 	return result;
 }
 

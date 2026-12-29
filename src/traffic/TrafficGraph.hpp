@@ -127,6 +127,14 @@ private:
 	HashTable<int64, int>      m_exitNodeIds;   ///< laneKey(edgeId, laneIdx) → nodeId
 	int m_nextNodeId = 0;
 
+	/// @brief 車線 ID ごとの出辺・入辺を隣接して格納し、探索中のハッシュ検索を避ける。
+	struct Range { int begin=0, reverse=0, end=0; };
+	struct Step { int node; float cost; };
+	Array<Range> m_ranges;
+	Array<Step> m_steps;
+	void buildSteps();
+	void updateForwardCost(int entry,int exit,float cost);
+
 	// 連結成分（Union-Find）
 	mutable HashTable<int, int> m_ufParent;
 	mutable HashTable<int, int> m_ufRank;
