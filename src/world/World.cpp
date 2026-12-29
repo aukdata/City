@@ -133,8 +133,9 @@ namespace
 	}
 }
 
-void World::setGenerationParams(uint64 seed, float mapWidth, float mapDepth)
+void World::setGenerationParams(uint64 seed, float mapWidth, float mapDepth, TerrainVersion version)
 {
+	m_terrainVersion = version;
 	// 地形生成で参照する乱数種とマップ寸法をまとめて差し替え、Perlin も同じ種で再初期化する。
 	m_seed     = seed;
 	m_mapWidth = mapWidth;
@@ -157,6 +158,7 @@ void World::setGenerationParams(uint64 seed, float mapWidth, float mapDepth)
 	// 伊勢湾の奥へ木曽川が注ぐように、湾の奥と内陸の盆地を同じ軸に並べる。
 	m_bayCenter = GenerationSettings::get().terrain_mainAxisOffset * Sin(m_terrainPhase) * Min(mapWidth, mapDepth);
 	buildMacroTerrain();
+	buildLandforms();
 }
 
 double World::inlandDistance(Vec2 point) const
@@ -224,6 +226,87 @@ void World::buildMacroTerrain()
 	{
 		for (const Point offset : { Point{ -1, 0 }, Point{ 1, 0 }, Point{ 0, -1 }, Point{ 0, 1 } }) { visit(pending[index] + offset); }
 	}
+}
+
+/// @brief 侵食面の高低差から尾根と支谷を際立たせ、流路を除く平野に段丘を残す。
+/// @details 集水と流路の決定には元の侵食面を使う。補正は全チャンクで共有し、流路を作り直す場合も累積させない。
+void World::buildLandforms()
+{
+	m_landform.clear();
+	if (m_terrainVersion == TerrainVersion::Original) { return; }
+	const auto size = m_macroTerrain.size();
+	m_landform.assign(size, 0.f);
+
+	// 川の両岸に連続した低地を残す。合流点では最も近い岸を使い、大きな川ほど氾濫原を広げる。
+	Grid<float> clearance(size, 1.f);
+	for (const auto& reach : m_rivers.reaches)
+	{
+		const Vec2 p = (reach.start.xz() + reach.end.xz()) * .5;
+		const double width = Max(reach.halfWidth, reach.endHalfWidth);
+		const double inner = width + 100., fringe = 170. + width;
+		const double radius = inner + fringe;
+		const int left = Max(0, static_cast<int>((p.x - radius) / m_macroStepX));
+		const int top = Max(0, static_cast<int>((p.y - radius) / m_macroStepZ));
+		const int right = Min(size.x - 1, static_cast<int>((p.x + radius) / m_macroStepX));
+		const int bottom = Min(size.y - 1, static_cast<int>((p.y + radius) / m_macroStepZ));
+		for (int z = top; z <= bottom; ++z) for (int x = left; x <= right; ++x)
+		{
+			auto& weight = clearance[z][x];
+			if (weight <= 0) { continue; }
+			const double square = Square(p.x - x * m_macroStepX) + Square(p.y - z * m_macroStepZ);
+			if (square < radius * radius)
+			{
+				weight = Min(weight, static_cast<float>(transitionBetween(Sqrt(square) - inner, fringe)));
+			}
+		}
+	}
+	const auto& settings = GenerationSettings::get();
+	const double scale = Min(1., Min(m_mapWidth, m_mapDepth) / settings.terrain_fullReliefMapSize);
+	ParallelJobs::run(size.y, [&](int z)
+	{
+		for (int x = 0; x < size.x; ++x)
+		{
+			const double height = m_macroTerrain[z][x].x, relief = m_macroTerrain[z][x].y;
+			if (height <= 1 || clearance[z][x] == 0) { continue; }
+			// 近くの斜面と数百m先の山腹の両方から相対的に高い所が尾根、低い所が谷筋。
+			const auto prominence = [&](double radius)
+			{
+				const int dx = Max(1, static_cast<int>(Round(radius / m_macroStepX)));
+				const int dz = Max(1, static_cast<int>(Round(radius / m_macroStepZ)));
+				double sum = 0;
+				for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i)
+				{
+					if (i == 0 && j == 0) { continue; }
+					sum += Max(0.f, m_macroTerrain[Clamp(z + j * dz, 0, size.y - 1)][Clamp(x + i * dx, 0, size.x - 1)].x);
+				}
+				return height - sum / 8;
+			};
+			const double spur = prominence(160), ridge = prominence(480);
+			const double mountain = transitionBetween(relief - 32., 125.);
+			const double reliefGain = Clamp(.42 * spur + .27 * ridge, -28., 54.);
+			// 段丘面は緩やかに続き、縁だけが斜面になる。支谷では段丘を途切れさせる。
+			const double u = x * m_macroStepX, v = z * m_macroStepZ;
+			const double belt = m_perlin.noise2D(u / 1750. + 17.3, v / 1750. + 29.7)
+				+ .38 * m_perlin.noise2D(u / 610. + 53., v / 610. - 17.);
+			const double remnant = transitionBetween(belt - .23, .28) * transitionBetween(ridge + 14., 14.);
+			const double terrace = remnant * (10. + 25. * transitionBetween(belt - .45, .38));
+			// 低地では孤立した小さな盛り上がりを均し、田畑や街の続く緩斜面を残す。
+			const double plain = -Clamp(.36 * spur + .16 * ridge, 0., 4.) * (1. - remnant);
+			const double offset = Math::Lerp(terrace + plain, reliefGain, mountain);
+			m_landform[z][x] = static_cast<float>(Max(-height * .25, offset) * scale * clearance[z][x] * transitionBetween(height - 1., 14.));
+		}
+	});
+}
+
+/// @brief 地区境界でも連続する広域の起伏補正 [m]。
+double World::landformHeight(double x, double z) const
+{
+	if (m_landform.isEmpty()) { return 0; }
+	const double u = Clamp(x / m_macroStepX, 0., m_landform.width() - 1.), v = Clamp(z / m_macroStepZ, 0., m_landform.height() - 1.);
+	const int col = Min(static_cast<int>(m_landform.width()) - 2, static_cast<int>(u));
+	const int row = Min(static_cast<int>(m_landform.height()) - 2, static_cast<int>(v));
+	return Math::Lerp(Math::Lerp(m_landform[row][col], m_landform[row][col + 1], u - col),
+		Math::Lerp(m_landform[row + 1][col], m_landform[row + 1][col + 1], u - col), v - row);
 }
 
 void World::computeBiomeParams(float wx, float wz, float& outBase, float& outAmp) const
@@ -320,7 +403,8 @@ void World::generateRivers()
 {
 	m_rivers.generate(m_mapWidth,m_mapDepth,
 		[this](double x,double z) { return riverGroundHeight(x,z); },
-		[this](double x,double z) { return getBiome(static_cast<float>(x),static_cast<float>(z))==BiomeType::Ocean; });
+		[this](double x,double z) { return getBiome(static_cast<float>(x),static_cast<float>(z))==BiomeType::Ocean; },false,true,m_terrainVersion);
+	buildLandforms();
 }
 
 void World::generateSourceWater(bool riversEnabled,bool routedRivers)
@@ -329,7 +413,8 @@ void World::generateSourceWater(bool riversEnabled,bool routedRivers)
 	m_rivers = RiverNetwork{};
 	const auto height = [this](double x,double z) { return riverGroundHeight(x,z); };
 	const auto marine = [this](double x,double z) { return getBiome(static_cast<float>(x),static_cast<float>(z)) == BiomeType::Ocean; };
-	if (riversEnabled) { m_rivers.generate(m_mapWidth,m_mapDepth,height,marine,!routedRivers,routedRivers); }
+	if (riversEnabled) { m_rivers.generate(m_mapWidth,m_mapDepth,height,marine,!routedRivers,routedRivers,m_terrainVersion); }
+	buildLandforms();
 	std::vector<SourceWater::Source> sources;
 	for (const auto& source : m_rivers.waterSources) { sources.push_back({source.position.x,source.position.y,source.rate}); }
 	const auto bed=[this](double x,double z) { return (computeHeight(static_cast<float>(x+8),static_cast<float>(z-8))
@@ -455,7 +540,7 @@ void World::advanceSourceWater(double gameSeconds)
 
 float World::computeHeight(float wx,float wz) const
 {
-	return static_cast<float>(m_rivers.carveHeight({wx,wz},computeBaseHeight(wx,wz)));
+	return static_cast<float>(m_rivers.carveHeight({wx,wz},computeBaseHeight(wx,wz) + landformHeight(wx,wz)));
 }
 
 void World::setGridHeights(const Array<GridHeight>& values)

@@ -92,7 +92,7 @@ namespace
 }
 
 void RiverNetwork::generate(double width, double depth, const std::function<double(double,double)>& height,
-	const std::function<bool(double,double)>& marine, bool sourcesOnly,bool seaOnly)
+	const std::function<bool(double,double)>& marine, bool sourcesOnly,bool seaOnly,TerrainVersion version)
 {
 	waterSources.clear(); reaches.clear(); m_index.clear(); m_fineColumns=m_fineRows=0; m_statistics={};
 	const auto& settings=GenerationSettings::get();
@@ -564,6 +564,21 @@ void RiverNetwork::generate(double width, double depth, const std::function<doub
 	}
 	// 川幅は下流へ向かって狭まらない。峡谷が細ければ、その上流の盆地の川も峡谷の幅に合わせる。
 	for (auto it=queue.rbegin(); it!=queue.rend(); ++it) { if (nodes[*it].parent>=0) { widths[*it]=Min(widths[*it],widths[nodes[*it].parent]); } }
+	// 集水面積の閾値は計算する川の始点を決める。そこで本流と同じ幅の水面を突然始めない。
+	// 上流から流下距離に応じた上限を渡す。合流点では長く育った本流を短い支流で狭めない。
+	if (version == TerrainVersion::RiverTerraces)
+	{
+		const double sourceWidth = Min(8., settings.rivers_minimumHalfWidth);
+		Array<double> limit(nodes.size(), sourceWidth);
+		for (const int id : queue)
+		{
+			widths[id] = Min(widths[id], limit[id]);
+			const int next = nodes[id].parent;
+			if (next < 0) { continue; }
+			const double length = nodes[id].point.distanceFrom(nodes[next].point);
+			limit[next] = Max(limit[next], widths[id] + .018 * length);
+		}
+	}
 	const auto halfWidth=[&](int id) { return widths[id]; };
 	double length=0;
 	for (const int id : queue)

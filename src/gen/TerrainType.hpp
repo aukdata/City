@@ -1,5 +1,12 @@
 ﻿#pragma once
 
+/// @brief 保存した水量と再生成した地形・河道の対応を保つための地形生成方式。
+enum class TerrainVersion : uint8
+{
+	Original = 1, ///< 版番号を記録していない既存の街。
+	RiverTerraces = 2, ///< 細い源流、河岸段丘、侵食地形に沿った起伏。
+};
+
 /// @brief バイオーム種別（表示・分類用）
 enum class BiomeType : uint8
 {

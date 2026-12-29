@@ -150,6 +150,7 @@ SaveResult GameScene::writeGameSnapshot(const FilePath& saveRoot) const
 	JSON meta;
 	meta[U"version"] = kGameSaveVersion;
 	meta[U"roadGeometryVersion"] = 1;
+	meta[U"terrainVersion"] = static_cast<int>(m_world.terrainVersion());
 	meta[U"sourceWaterVersion"] = m_world.sourceWater() ? m_world.sourceWater()->snapshotVersion() : 0;
 	meta[U"sourceWaterBacklog"] = m_world.sourceWaterBacklog();
 	meta[U"zoneDevelopment"] = m_zoneManager.saveState(m_world);
@@ -440,7 +441,10 @@ bool GameScene::loadGame()
 	}
 
 	getData().seed    = meta[U"seed"].get<uint64>();
-	getData().generation = GenerationOptions::load(meta[U"generation"]);
+	// 高速道路の生成設定を追加する前に保存した街には、その項目がない。
+	JSON generation = meta[U"generation"];
+	if (!generation.hasElement(U"expressway")) { generation[U"expressway"] = false; }
+	getData().generation = GenerationOptions::load(generation);
 	m_worldRenderer.setWoodlandEnabled(getData().generation.enabled(GenerationOptions::Element::Trees));
 	const double gameNow    = meta[U"gameNow"].get<double>();
 	const int    timeScale  = meta[U"timeScale"].get<int>();
@@ -453,17 +457,24 @@ bool GameScene::loadGame()
 	const float  camYaw     = meta[U"cameraYaw"].getOr<float>(0.0f);
 	const float  camPitch   = meta[U"cameraPitch"].getOr<float>(static_cast<float>(40.0_deg));
 
-	m_world.setGenerationParams(getData().seed,
-		WORLD_SIZE,
-		WORLD_SIZE);
-	m_world.generateSourceWater(getData().generation.enabled(GenerationOptions::Element::Rivers),meta[U"sourceWaterVersion"].getOr<int>(0)!=1);
+	// 河道の長さ・幅は保存した水量の復元にも必要。旧地形を再保存しても生成方式は変えない。
+	const int terrainVersion = meta.hasElement(U"terrainVersion")
+		? meta[U"terrainVersion"].getOr<int>(0) : static_cast<int>(TerrainVersion::Original);
+	if (terrainVersion < static_cast<int>(TerrainVersion::Original) || terrainVersion > static_cast<int>(TerrainVersion::RiverTerraces))
+	{
+		DBG_LOG(U"[Load] unsupported terrainVersion={} seed={}"_fmt(terrainVersion, getData().seed));
+		return false;
+	}
+	m_world.setGenerationParams(getData().seed, WORLD_SIZE, WORLD_SIZE, static_cast<TerrainVersion>(terrainVersion));
+	const int waterVersion = meta.hasElement(U"sourceWaterVersion") ? meta[U"sourceWaterVersion"].getOr<int>(0) : 0;
+	m_world.generateSourceWater(getData().generation.enabled(GenerationOptions::Element::Rivers), waterVersion != 1);
 	m_world.reserveChunks();
 	DebugLog::print(U"[Load] meta+init: {:.0f}ms"_fmt(step.msF()));
 	step.restart();
 
 	loadTerrainChunks(saveRoot, step);
-	if (meta[U"sourceWaterVersion"].getOr<int>(0)>0 && !m_world.loadSourceWater(saveRoot+U"/global/source_water.bin")) { return false; }
-	m_world.restoreWaterBacklog(meta[U"sourceWaterBacklog"].getOr<double>(0.0));
+	if (waterVersion > 0 && !m_world.loadSourceWater(saveRoot + U"/global/source_water.bin")) { return false; }
+	if (meta.hasElement(U"sourceWaterBacklog")) { m_world.restoreWaterBacklog(meta[U"sourceWaterBacklog"].getOr<double>(0.0)); }
 
 	// 経済
 	if (const JSON eco = JSON::Load(U"{}/global/economy.json"_fmt(saveRoot)))

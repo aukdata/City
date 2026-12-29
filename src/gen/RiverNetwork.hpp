@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "GenerationSettings.hpp"
+#include "TerrainType.hpp"
 #include <Siv3D.hpp>
 #include <functional>
 #include "../sim/ParallelJobs.hpp"
@@ -19,7 +20,8 @@ public:
 	const Statistics& statistics() const { return m_statistics; }
 	/// @brief 集水から水源を選び、連続地形の -grad f を追跡して河道と合流を形成する。
 	void generate(double width, double depth, const std::function<double(double, double)>& height,
-		const std::function<bool(double, double)>& marine = {}, bool sourcesOnly = false,bool seaOnly = true);
+		const std::function<bool(double, double)>& marine = {}, bool sourcesOnly = false,bool seaOnly = true,
+		TerrainVersion version = TerrainVersion::RiverTerraces);
 	Sample nearest(Vec2 point) const
 	{
 		Sample result;

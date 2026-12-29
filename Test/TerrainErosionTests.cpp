@@ -70,6 +70,57 @@ namespace
 		context.expect(pits < land * .03, U"谷は下流へつながり、孤立した窪みは少ない: {} / {}"_fmt(pits, land));
 	}
 
+	/// @brief 生成方式を切り替えても同じ流域を使い、水面付近を盛り上げずに流域の外へ段丘を作る。
+	void testRiverTerraces(TestContext& context)
+	{
+		constexpr uint64 kSeed = 20260316;
+		World legacy, current;
+		legacy.setGenerationParams(kSeed, WORLD_SIZE, WORLD_SIZE, TerrainVersion::Original);
+		current.setGenerationParams(kSeed, WORLD_SIZE, WORLD_SIZE);
+		legacy.generateSourceWater();
+		current.generateSourceWater();
+		// 旧方式も同じ流路を再生成でき、既存の区間別の水量を復元できる。
+		legacy.prepareSourceWaterForNewGame();
+		const double stored = legacy.sourceWater()->ownedVolume();
+		const FilePath path = U"TestResults/legacy_terrain_water.bin";
+		context.expect(legacy.saveSourceWater(path), U"旧地形の水量を保存できる");
+		legacy.generateSourceWater();
+		context.expect(legacy.loadSourceWater(path) && legacy.verifySourceWater(path), U"旧地形の水量を区間ごとに復元できる");
+		context.expectNear(legacy.sourceWater()->ownedVolume(), stored, .001, U"地形再生成後も貯水量を保つ");
+		const auto& old = legacy.rivers().reaches;
+		const auto& now = current.rivers().reaches;
+		context.expect(!now.isEmpty() && old.size() == now.size(), U"段丘で水系を分断しない");
+		if (old.size() != now.size() || now.isEmpty()) { return; }
+		int narrower = 0, unchanged = 0;
+		bool linked = true, downstream = true;
+		for (size_t i = 0; i < now.size(); ++i)
+		{
+			linked &= old[i].start == now[i].start && old[i].end == now[i].end;
+			downstream &= now[i].endHalfWidth >= now[i].halfWidth && now[i].halfWidth > 0;
+			narrower += now[i].halfWidth < GenerationSettings::get().rivers_minimumHalfWidth;
+			unchanged += now[i].halfWidth == old[i].halfWidth;
+		}
+		context.expect(linked && downstream, U"河道と水位を維持し、合流後に川幅が狭まらない");
+		context.expect(narrower > 100 && unchanged > narrower, U"源流は細く、下流は従来の流量に応じた幅に戻る");
+		int terraces = 0, flat = 0, shore = 0;
+		for (int z = 0; z < WORLD_SIZE; z += 256) for (int x = 0; x < WORLD_SIZE; x += 256)
+		{
+			const auto a = legacy.computeHeight(static_cast<float>(x), static_cast<float>(z));
+			const auto b = current.computeHeight(static_cast<float>(x), static_cast<float>(z));
+			const auto river = current.rivers().nearest({x, z});
+			if (river.reach >= 0 && river.distance < river.halfWidth)
+			{
+				shore += b > river.surface + .1;
+				continue;
+			}
+			if (a < 5 || a > 100) { continue; }
+			terraces += b - a > 6;
+			flat += Abs(b - a) < 1;
+		}
+		context.expect(terraces > 100 && flat > terraces, U"平野に宅地や耕地用の平場を残しつつ段丘ができる: 平場={} 段丘={}"_fmt(flat, terraces));
+		context.expectEqual(shore, 0, U"水面を突き抜ける段丘を作らない");
+	}
+
 	void testDeterministic(TestContext& context)
 	{
 		const auto first = survey(42);
@@ -83,5 +134,6 @@ void registerTerrainErosionTests(TestRunner& runner)
 {
 	runner.add(U"Terrain.SlopeDistribution", testSlopeDistribution);
 	runner.add(U"Terrain.ValleysDrain", testValleysDrain);
+	runner.add(U"Terrain.RiverTerraces", testRiverTerraces);
 	runner.add(U"Terrain.ErosionDeterministic", testDeterministic);
 }
