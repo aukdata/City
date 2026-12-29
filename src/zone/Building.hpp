@@ -146,10 +146,15 @@ inline bool isPairedBuilding(BuildingType type, int gx, int gz)
 	return (buildingLayoutHash(gx, gz) % 1000u) < static_cast<uint32>(ratio * 1000.0f);
 }
 
-/// @brief 高層オフィスの模型ごとの高さ [m] と延べ床面積 [m²]。どの場所にどれを建てるかの採算計算に使う。
-struct OfficeTowerShape { double height, floorArea; };
+/// @brief 高層オフィスの採算計算と敷地内配置に使う模型ごとの寸法。
+struct OfficeTowerShape
+{
+	double height, floorArea; ///< 高さ [m]、延べ床面積 [m²]
+	double siteHalfWidth, rearEdge; ///< 外構を含む半幅と原点から奥端までの距離 [m]
+};
 inline constexpr std::array<OfficeTowerShape, 8> kOfficeTowerShapes{{
-	{103, 24000}, {147, 35500}, {49, 6300}, {64.2, 9300}, {41.8, 6200}, {78.6, 11200}, {59.8, 8600}, {71.4, 10300}
+	{103,24000,17.9,17.9}, {147,35500,17.9,17.9}, {49,6300,17.9,3.6}, {64.2,9300,14.3,7.9},
+	{41.8,6200,15.4,10.7}, {78.6,11200,13.2,8.6}, {59.8,8600,11.5,15.0}, {71.4,10300,17.9,2.1}
 }};
 
 /// @brief 建物タイプ + グローバルセル座標から OBJ バリエーション番号を返す

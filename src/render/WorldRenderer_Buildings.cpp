@@ -1326,18 +1326,30 @@ namespace
 				appendRotatedBox(groups[106], static_cast<float>(position.x), ground + .50f, static_cast<float>(position.y), length - .2f, .45f, .60f, building.angle);
 			}
 		}
-		if (building.type == BuildingType::Shop || building.type == BuildingType::Office
+		// 高層ビルの模型には前庭も含まれる。その奥に残る敷地だけを使う。
+		const bool tower = building.type == BuildingType::OfficeTower;
+		if (tower || building.type == BuildingType::Shop || building.type == BuildingType::Office
 			|| building.type == BuildingType::Factory || building.type == BuildingType::Parking)
 		{
-			// 店舗裏は通路が取れる敷地だけに駐車区画を設ける。
-			const bool through = building.type == BuildingType::Parking
-				|| fits(center + along * (half + 1.8), 1.75) || fits(center - along * (half + 1.8), 1.75);
+			const auto site = tower ? kOfficeTowerShapes[buildingModelVariant(building.type,
+				chunk.coord.x*ZONE_CELLS+col,chunk.coord.y*ZONE_CELLS+row)] : OfficeTowerShape{0,0,half,half};
+			const double back=site.rearEdge;
+			// 側面の通路か、裏の車路に接する道路が確保できる場合だけ車室を描く。
+			const auto access = [&](double side)
+			{
+				const Vec2 entry=center+along*(side*(site.siteHalfWidth+1.85));
+				if (fits(entry,1.75) && (!tower || (fits(entry-inward*(half-2),1.75)
+					&& fits(entry+inward*(back+2.5),1.75)))) { return true; }
+				return tower && !clearOfRoad(center+inward*(back+2.5)+along*(side*half),2.5);
+			};
+			const bool through = building.type == BuildingType::Parking || access(1.) || access(-1.);
 			const uint32 seed = cellVisualHash(chunk.coord, col, row, patch.materialVariant);
 			if (groups.surfaces && through)
 			{
-				for (int i = 0; i < 4; ++i)
+				const int bays=tower ? 8 : 4;
+				for (int i = 0; i < bays; ++i)
 				{
-					const Vec2 spot = center + inward * (half + 7.5) + along * ((i - 1.5) * 2.55);
+					const Vec2 spot = center + inward * (back + 7.5) + along * ((i - (bays-1)*.5) * 2.55);
 					if (!fits(spot, 2.9) || !fits(spot - inward * 4.5, 2.1)) { continue; }
 					const auto place = [&](int material, Vec2 pos, float lift, float x, float y, float z)
 					{
@@ -1347,19 +1359,19 @@ namespace
 					};
 					for (const double side : {-1.,1.}) { place(102, spot + along * (side * 1.23), .055f, .09f, .012f, 4.8f); }
 					place(123, spot + inward * 1.68, .13f, 1.5f, .17f, .16f);
-					if (((seed >> (i*3)) & 7u) > 2u) { continue; }
+					if (((seed >> (i*3)) & 7u) > (tower ? 4u : 2u)) { continue; }
 					place(((seed >> (16+i)) & 1u) ? 107 : 108, spot, .62f, 1.7f, .75f, 4.3f);
 					place(109, spot, 1.20f, 1.5f, .48f, 2.3f);
 				}
 			}
 			// 道路と反対側の敷地境界に植え込みを残す。駐車列のある店はその奥に限定する。
-			if (!groups.planting || seed % 4u == 0) { return; }
+			if (!groups.planting || (!tower && seed % 4u == 0)) { return; }
 			const double depth = through ? 13.5 : 5.;
 			for (const double side : {-1.,1.})
 			{
 				const uint32 variation = seed + (side > 0 ? 31u : 0u);
 				const double width = 3.3 + (variation % 9u) * .23;
-				const Vec2 tree = center + inward * (half + depth) + along * (side * half * .65);
+				const Vec2 tree = center + inward * (back + depth) + along * (side * half * .65);
 				if (!fits(tree, TreeGeometry::horizontalClearance(width))) { continue; }
 				appendLandscapeTree(groups, tree, world.sampleHeight(static_cast<float>(tree.x),static_cast<float>(tree.y)),
 					variation, width, width * 1.64, false);
