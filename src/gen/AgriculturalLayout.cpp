@@ -266,7 +266,8 @@ namespace AgriculturalLayout
 				return false;
 			};
 			// 街の出口から続く街道沿いの家並みと、平野に点々とある集落を先に作る。市街地の中は、あとの用途配置に任せる。空き区画には車庫と菜園が入る。
-			constexpr double kLotWidth=19;
+			constexpr double kLotWidth = 19;
+			constexpr double kMinimumRibbon = .05;
 			int roadsideHomes=0;
 			for (const auto& edge:roads.edges())
 			{
@@ -274,24 +275,31 @@ namespace AgriculturalLayout
 				const bool trunk=edge.roadType==RoadType::Arterial;
 				if (!trunk && edge.roadType!=RoadType::LocalRoad) { continue; }
 				const auto curve=roads.getBezier(edge.id);if (!curve || curve->totalLength<kLotWidth*.5) { continue; }
-				const Vec2 middle=horizontal(curve->positionAt(curve->totalLength*.5f));
-				if (settlementDistance(middle,frames)>config.agriculture_maximumRadius || insidePlannedTown(middle,frames) || insideTown(middle,frames)) { continue; }
-				const double hamlet=hamletStrength(seed,middle),ribbon=edge.farmAccess ? 0 : ribbonStrength(middle,frames);
-				if (hamlet<=0 && ribbon<.05) { continue; }
-				const int lots=Max(1,static_cast<int>(curve->totalLength/kLotWidth));
-				for (int lot=0;lot<lots;++lot) { for (const int side:{-1,1})
+				const int lots = Max(1, static_cast<int>(curve->totalLength / kLotWidth));
+				for (int lot = 0; lot < lots; ++lot)
 				{
-					const float arc=curve->totalLength*(lot+.5f)/lots;
-					const uint32 roll=hash(seed^(side>0 ? 0x51DEULL : 0),horizontal(curve->positionAt(arc)));
+					// 交差点間で市街地の縁をまたぐため、町の内外と家並みの密度は各間口で判定する。
+					const float arc = curve->totalLength * (lot + .5f) / lots;
+					const Vec2 frontage = horizontal(curve->positionAt(arc));
+					if (settlementDistance(frontage, frames) > config.agriculture_maximumRadius
+						|| insidePlannedTown(frontage, frames) || insideTown(frontage, frames)) { continue; }
+					const double hamlet = hamletStrength(seed, frontage);
+					const double ribbon = edge.farmAccess ? 0 : ribbonStrength(frontage, frames);
+					if (hamlet <= 0 && ribbon < kMinimumRibbon) { continue; }
+
 					// 集落の中心ほど家が隙間なく並ぶ。農道沿いは一段まばらにする。
-					const double chance=Max(ribbon,hamlet>0 ? (edge.farmAccess ? .3 : .5)+.45*hamlet : 0.0);
-					if ((roll%1000)/1000.0>=chance) { continue; }
-					const uint32 use=(roll/1000)%100;
-					const bool nearTown=ribbon>hamlet;
-					const BuildingType type=use<(trunk ? (nearTown ? 26u : 10u) : (nearTown ? 8u : 3u)) ? BuildingType::Shop
-						: (use<(nearTown ? 78u : 30u) ? BuildingType::Detached : BuildingType::RuralHouse);
-					roadsideHomes+=place(edge,*curve,arc,true,side,false,type);
-				} }
+					const double chance = Max(ribbon, hamlet > 0 ? (edge.farmAccess ? .3 : .5) + .45 * hamlet : 0.0);
+					const bool nearTown = ribbon > hamlet;
+					for (const int side : { -1, 1 })
+					{
+						const uint32 roll = hash(seed ^ (side > 0 ? 0x51DEULL : 0), frontage);
+						if ((roll % 1000) / 1000.0 >= chance) { continue; }
+						const uint32 use = (roll / 1000) % 100;
+						const BuildingType type = use < (trunk ? (nearTown ? 26u : 10u) : (nearTown ? 8u : 3u)) ? BuildingType::Shop
+							: (use < (nearTown ? 78u : 30u) ? BuildingType::Detached : BuildingType::RuralHouse);
+						roadsideHomes += place(edge, *curve, arc, true, side, false, type);
+					}
+				}
 			}
 			DBG_LOG(U"[RoadsideHamlets] buildings={}"_fmt(roadsideHomes));
 			// 日本の平野の農家は等間隔に散らばらず、数軒が道沿いに寄り合う小さな集落をつくる。
