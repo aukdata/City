@@ -1,4 +1,4 @@
-﻿//-----------------------------------------------
+//-----------------------------------------------
 //
 //	This file is part of the Siv3D Engine.
 //
@@ -903,6 +903,34 @@ float3 buildingVariant(float3 albedo, float3 normal, float variant)
 	return lerp(albedo, awnings[(paint / 8 * 3 + paint * 5) % 8] * clamp(lum / .075, .4, 1.6), cloth);
 }
 
+// Glass reflects the skyline along the view ray. The top-down height map also
+// contains the current building, so start outside the wall and soften the horizon.
+float3 glazingReflection(float3 world, float3 normal, float3 ray)
+{
+	float3 sky = lerp(float3(.095,.115,.134),float3(.38,.52,.68),smoothstep(-.38,.48,ray.y));
+	float2 delta = world.xz - g_cover.xy;
+	[branch] if (g_cover.w > 0 && distance(g_eyePosition,world) < 500.)
+	{
+		float2 scale = float2(1,-1)/g_cover.w;
+		float2 base = .5 + (delta + normal.xz*.65)*scale;
+		float blocked = 0.;
+		static const float distances[8] = {3., 6., 10., 15., 21., 29., 40., 54.};
+		[unroll] for (int i=0; i<8; ++i)
+		{
+			float d = distances[i];
+			float2 uv = base + ray.xz*d*scale;
+			float height = (g_landUseOrCover.SampleLevel(g_sampler0,uv,0).r-.5)*1024. + g_cover.z;
+			float2 edge = abs(uv-.5);
+			float fade = 1-smoothstep(.43,.495,max(edge.x,edge.y));
+			float shadow = smoothstep(-.1,.45+d*.035,height-world.y-ray.y*d);
+			blocked = max(blocked,fade*shadow*(1.-d*.006));
+		}
+		blocked *= 1.-smoothstep(340.,500.,distance(g_eyePosition,world));
+		sky = lerp(sky,float3(.043,.055,.064),blocked);
+	}
+	return sky;
+}
+
 float4 shadeBuilding(s3d::PSInput input, float4 house)
 {
 	// Merged distant meshes carry the variant in the integer part of U; instances pass it in a constant buffer.
@@ -915,10 +943,12 @@ float4 shadeBuilding(s3d::PSInput input, float4 house)
 	float glass = g_hasTexture * smoothstep(.008,.035,albedo.b-albedo.r) * (1-smoothstep(.10,.25,albedo.r)) * (1-smoothstep(.1,.4,abs(input.normal.y)));
 	float3 view = normalize(g_eyePosition-input.worldPosition);
 	float3 reflected = reflect(-view,normalize(input.normal));
-	float fresnel = .04+.38*pow(1-saturate(abs(dot(view,normalize(input.normal)))),5);
-	float3 sky = lerp(float3(.13,.16,.18),float3(.34,.47,.59),smoothstep(-.18,.6,reflected.y));
-	float shade = .88+.12*sin(reflected.x*23+reflected.z*11);
-	albedo.rgb = lerp(albedo.rgb,sky*shade,glass*fresnel);
+	[branch] if (glass > .001)
+	{
+		float fresnel = .16+.48*pow(1-saturate(abs(dot(view,normalize(input.normal)))),4);
+		float3 sky = glazingReflection(input.worldPosition,normalize(input.normal),reflected);
+		albedo.rgb = lerp(albedo.rgb,sky,glass*fresnel);
+	}
 	float4 color=shadeCity(input,albedo);
 	[branch] if (g_night.z>0 && g_hasTexture && abs(input.normal.y)<.25)
 	{

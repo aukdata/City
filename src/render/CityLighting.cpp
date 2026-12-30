@@ -75,7 +75,8 @@ void CityLighting::update(const BasicCamera3D& camera, Vec3 focus, Vec3 sunDirec
 	const float day = static_cast<float>(Clamp(daylight, 0.0, 1.0));
 	m_parameters->shadowParameters.w = day * static_cast<float>(1.0 - .75 * m_overcast);
 	const ColorF fog = ColorF{ 0.56, 0.65, 0.70 }.lerp(ColorF{ 0.70, 0.72, 0.74 }, m_overcast).lerp(ColorF{ 0.025, 0.035, 0.065 }, 1.0 - day).removeSRGBCurve();
-	const float fogDensity = 0.000022f * static_cast<float>(1.0 + 2.8 * m_overcast);
+	// 日中は遠景ほど空の色へ寄せ、夜は街灯の届く手前の通りと遠い灯りの明暗を残す。
+	const float fogDensity = (.000060f + .000078f * day) * static_cast<float>(1.0 + 1.5 * m_overcast);
 	m_parameters->fogColorDensity = Float4{ static_cast<float>(fog.r), static_cast<float>(fog.g), static_cast<float>(fog.b), fogDensity };
 	if (!m_shadowsEnabled || eyeDistance > 4400)
 	{
