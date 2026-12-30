@@ -1,6 +1,7 @@
 ﻿#include "WorldRenderer.hpp"
 #include "../road/PierLayout.hpp"
 #include "TerrainSurfaceGeometry.hpp"
+#include "BridgeStructure.hpp"
 #include "TerrainMaterials.hpp"
 #include "RegionalTerrain.hpp"
 #include "../debug/DebugLog.hpp"
@@ -47,6 +48,41 @@ namespace
 			}
 		}
 		return found;
+	}
+
+	/// @brief 橋の取り付けの切断面を元の地面から路床までコンクリートの擁壁で閉じる。
+	/// @details 最後まで残った地面の辺だけを使い、隣の道路に削られた所には壁を立てない。
+	void appendApproachWalls(const Array<Vec2>& rim, double baseY, const Array<Array<TerrainClipVertex>>& pieces,
+		HashTable<int, MeshData>& groups, const auto& onRoad)
+	{
+		for (size_t k = 0; k < rim.size(); ++k)
+		{
+			const Vec2 origin = rim[k], side = rim[(k+1) % rim.size()] - origin;
+			const double length = side.length();
+			if (length < .001) { continue; }
+			const Vec2 axis = side / length, normal{-axis.y, axis.x};
+			for (const auto& piece : pieces)
+			{
+				for (size_t i = 0; i < piece.size(); ++i)
+				{
+					const Vec3 a = piece[i].pos, b = piece[(i+1) % piece.size()].pos;
+					if (Max(a.y,b.y) <= baseY+.003) { continue; }
+					const Vec2 u = a.xz()-origin, v = b.xz()-origin;
+					if (Abs(u.dot(normal)) > 1e-5 || Abs(v.dot(normal)) > 1e-5) { continue; }
+					const double s = u.dot(axis), t = v.dot(axis);
+					const double lo = Max(0.,Min(s,t)), hi = Min(length,Max(s,t));
+					if (hi-lo < .001) { continue; }
+					// 交差点と橋の幅員が接する横断方向の継ぎ目、および三角分割の内側を除く。
+					if (onRoad(origin + axis*((lo+hi)*.5) - normal*.025)) { continue; }
+					Vec3 from = a.lerp(b,(lo-s)/(t-s)), to = a.lerp(b,(hi-s)/(t-s));
+					if (Max(from.y,to.y) <= baseY+.003) { continue; }
+					from.y = Max(from.y,baseY+.001);
+					to.y = Max(to.y,baseY+.001);
+					auto& wall = groups[TerrainMaterials::kUrbanPaving];
+					BridgeStructure::quad(wall, from, Vec3{from.x,baseY,from.z}, Vec3{to.x,baseY,to.z}, to);
+				}
+			}
+		}
 	}
 
 	std::unordered_set<int64> chunkKeysAroundPoint(const Vec3& pos, float radius)
@@ -121,6 +157,12 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 	for (size_t index = 0; index < quads.size(); ++index)
 	{
 		const RectF& bounds = quads[index].bounds;
+		if (quads[index].bridgeApproach)
+		{
+			const Vec2 p = bounds.center();
+			const double cover = chunk.getHeight(static_cast<float>(p.x), static_cast<float>(p.y)) - quads[index].bedBottomY;
+			if (cover >= RoadEnvironment::kRoadTunnelCrown + RoadEnvironment::kMinimumCover) { continue; }
+		}
 		const int minCol = Clamp(static_cast<int>(Floor((bounds.x - worldOrigin.x) / kTerrainCellSize)), 0, HEIGHT_CELLS - 1);
 		const int maxCol = Clamp(static_cast<int>(Floor((bounds.x + bounds.w - worldOrigin.x) / kTerrainCellSize)), 0, HEIGHT_CELLS - 1);
 		const int minRow = Clamp(static_cast<int>(Floor((bounds.y - worldOrigin.z) / kTerrainCellSize)), 0, HEIGHT_CELLS - 1);
@@ -149,6 +191,7 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 
 	auto processTriangle = [&](int materialKey, const Array<size_t>& candidates, const TerrainClipVertex& a, const TerrainClipVertex& b, const TerrainClipVertex& c)
 	{
+		Array<const TerrainSubtractionQuad*> approachCuts;
 		Array<Array<TerrainClipVertex>> pieces;
 		pieces << Array<TerrainClipVertex>{ a, b, c };
 
@@ -165,6 +208,7 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 				++candidateTests;
 				const auto& quad = quads[index];
 				if (!rectIntersects(triBounds, quad.bounds)) continue;
+				if (quad.bridgeApproach) { approachCuts << &quad; }
 				if (!quad.cutPlanes.isEmpty())
 				{
 					Array<Array<TerrainClipVertex>> next;
@@ -228,6 +272,28 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 				pieces = std::move(nextPieces);
 				if (pieces.isEmpty()) break;
 			}
+		}
+
+		const auto onRoad = [&](Vec2 point)
+		{
+			for (const size_t index : candidates)
+			{
+				const auto& other = quads[index];
+				if (!other.bounds.intersects(point) || !other.cutPlanes.isEmpty()) { continue; }
+				const auto& rim = other.footprint;
+				bool inside = true;
+				for (size_t k = 0; k < rim.size(); ++k)
+				{
+					const Vec2 edge = rim[(k+1) % rim.size()] - rim[k], delta = point - rim[k];
+					if (edge.x * delta.y < edge.y * delta.x) { inside = false; break; }
+				}
+				if (inside) { return true; }
+			}
+			return false;
+		};
+		for (const auto* cut : approachCuts)
+		{
+			appendApproachWalls(cut->footprint, cut->bedBottomY-.002, pieces, groups, onRoad);
 		}
 
 		// 同じ三角形を内外に分ける。道路・点字ブロック・駐車枠に別の板を重ねない。
@@ -340,7 +406,8 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 	TerrainBooleanSubtractor subtractor;
 	subtractor.edgeId = edgeId;
 	std::unordered_set<Key> touchedChunkSet;
-	auto registerSubtractionFootprint = [&](Array<Vec2> footprint, float bedBottomY)
+	const bool approach = RoadEnvironment::bridgeApproach(network, *edge);
+	auto registerSubtractionFootprint = [&](Array<Vec2> footprint, float bedBottomY, bool pier = false)
 	{
 		if (footprint.size() < 3) return;
 		if (signedAreaXZ(footprint) < 0.0f)
@@ -354,7 +421,8 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 		quad.footprint = std::move(footprint);
 		quad.bounds = bounds;
 		quad.bedBottomY = bedBottomY;
-		quad.designGrade = edge->designGrade && !edge->useElevation && !edge->tunnel;
+		quad.bridgeApproach = approach && !pier;
+		quad.designGrade = quad.bridgeApproach || (edge->designGrade && !edge->useElevation && !edge->tunnel);
 		subtractor.quads << quad;
 
 		const int chunkX0 = Clamp(static_cast<int>(Math::Floor(bounds.x / kChunkSizeF)), 0, WORLD_CHUNKS - 1);
@@ -382,19 +450,22 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 					footprint << Vec2{p.x,p.z};
 				}
 				// Shallow foundation bed; the simulation heightfield remains unchanged.
-				registerSubtractionFootprint(std::move(footprint),static_cast<float>(column.position.y)+100.0f);
+				registerSubtractionFootprint(std::move(footprint),static_cast<float>(column.position.y)+100.0f,true);
 			}
 		}
-		if(subtractor.quads.isEmpty()) return none;
-		for(const Key key:touchedChunkSet) subtractor.touchedChunkKeys << key;
-		return subtractor;
+		if (!approach)
+		{
+			if (subtractor.quads.isEmpty()) { return none; }
+			for (const Key key : touchedChunkSet) { subtractor.touchedChunkKeys << key; }
+			return subtractor;
+		}
 	}
 
 	const CubicBezier& bez = *bezOpt;
 	const float startArc = edge->edgeState == EdgeState::UnderConstruction ? 0.0f : Max(0.0f, edge->cutoffA - 0.1f);
 	const float endArc = edge->edgeState == EdgeState::UnderConstruction ? bez.totalLength : Min(bez.totalLength, bez.totalLength - edge->cutoffB + 0.1f);
 	const float visibleLength = Max(0.0f, endArc - startArc);
-	const float step = edge->designGrade ? 6.f : kRoadTerrainQuadStep;
+	const float step = approach ? 2.f : (edge->designGrade ? 6.f : kRoadTerrainQuadStep);
 	const int sampleCount = Max(2, static_cast<int>(Math::Ceil(visibleLength / step)) + 1);
 
 	struct EdgeSample
@@ -434,7 +505,7 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 		samples << sample;
 	}
 
-	if (samples.size() < 2)
+	if (samples.size() < 2 && subtractor.quads.isEmpty())
 		return none;
 
 	for (size_t i = 0; i + 1 < samples.size(); ++i)
@@ -479,6 +550,11 @@ Optional<WorldRenderer::TerrainNodeSubtractor> WorldRenderer::makeTerrainNodeSub
 	if (underground) { return none; }
 	const auto layout = JunctionGeometry::build(network, nodeId);
 	if (layout.elevated && !layout.groundConnected) { return none; }
+	const bool approach = layout.elevated && node->attachments.any([&](const auto& link)
+	{
+		const auto* road = network.getEdge(link.edgeId);
+		return road && RoadEnvironment::bridgeApproach(network, *road);
+	});
 	TerrainNodeSubtractor subtractor;
 	subtractor.nodeId = nodeId;
 	std::unordered_set<Key> touchedChunkSet;
@@ -498,6 +574,7 @@ Optional<WorldRenderer::TerrainNodeSubtractor> WorldRenderer::makeTerrainNodeSub
 		quad.bedBottomY = bedBottomY;
 		// 設計高の区間をつなぐ節点も路肩の下の斜面を残す。
 		quad.designGrade = layout.elevated;
+		quad.bridgeApproach = approach;
 		subtractor.quads << quad;
 
 		const int chunkX0 = Clamp(static_cast<int>(Math::Floor(bounds.x / kChunkSizeF)), 0, WORLD_CHUNKS - 1);
@@ -564,7 +641,8 @@ Optional<WorldRenderer::TerrainNodeSubtractor> WorldRenderer::makeTerrainNodeSub
 			polygon << Vec2{ position.x, position.z };
 			floor = Min(floor, position.y);
 		}
-		registerSubtractionFootprint(std::move(polygon), floor - kRoadTerrainRelief);
+		// 接続する地上道路は中心線と路肩で地形に沿う高さが異なる。角の舗装下にも路盤の厚みを取る。
+		registerSubtractionFootprint(std::move(polygon), floor - (approach ? .25f : kRoadTerrainRelief));
 	}
 
 	if (subtractor.quads.isEmpty())

@@ -7,6 +7,7 @@
 #include "BridgeStructure.hpp"
 #include "../debug/DebugLog.hpp"
 #include "../road/JunctionGeometry.hpp"
+#include "../road/RoadEnvironment.hpp"
 #include "MeshGeometry.hpp"
 
 using namespace RoadRenderDetail;
@@ -238,12 +239,25 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 					// 橋脚は床版の幅と中心に合わせる（端で車線を寄せた区間・中央分離帯の片側では道路中心からずれる）。
 					BridgeStructure::append(concrete, BridgeStructure::support(edge, *bez, obj, world, topY - .65));
 				}
+				// 地上交差点の中に橋桁を延ばすと、横道の下り勾配を突き抜ける。路面と同じ位置で止める。
 				const float length = bez->totalLength;
-				const auto spanAt = [&](double arc) { const auto span = edge.structuralSpanAt(length > 0 ? static_cast<float>(arc / length) : 0.0f); return std::pair<double, double>{ span.first, span.second }; };
-				if (!edge.tunnel) { BridgeStructure::append(concrete, BridgeStructure::deckAlong(*bez, spanAt, length)); }
+				const float from = !edge.tunnel && RoadEnvironment::bridgeEnd(network, edge.nodeA) ? marginA : 0.f;
+				const float to = length - (!edge.tunnel && RoadEnvironment::bridgeEnd(network, edge.nodeB) ? marginB : 0.f);
+				CubicBezier bridge = *bez;
+				if (to < length) { bridge = bridge.split(bridge.tFromArcLength(to)).first; }
+				if (from > 0.f) { bridge = bridge.split(bridge.tFromArcLength(from)).second; }
+				const auto spanAt = [&](double arc)
+				{
+					const auto span = edge.structuralSpanAt(length > 0 ? static_cast<float>((from + arc) / length) : 0.f);
+					return std::pair<double, double>{ span.first, span.second };
+				};
+				if (!edge.tunnel) { BridgeStructure::append(concrete, BridgeStructure::deckAlong(bridge, spanAt, bridge.totalLength)); }
 				Array<Mesh> meshes;
-				if (!concrete.indices.isEmpty()) { meshes << Mesh{concrete}; }
-				meshes << Mesh{BridgeStructure::girdersAlong(*bez, spanAt, length)};
+				if (bridge.totalLength > .01f)
+				{
+					if (!concrete.indices.isEmpty()) { meshes << Mesh{concrete}; }
+					meshes << Mesh{BridgeStructure::girdersAlong(bridge, spanAt, bridge.totalLength)};
+				}
 				m_pierMeshCache[edge.id] = std::move(meshes);
 			}
 		}

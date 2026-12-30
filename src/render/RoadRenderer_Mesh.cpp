@@ -1,6 +1,8 @@
 ﻿#include "RoadRenderer.hpp"
 #include "RoadRenderDetail.hpp"
 #include "../road/JunctionGeometry.hpp"
+#include "../road/RoadEnvironment.hpp"
+#include "BridgeStructure.hpp"
 #include "../road/NodeMarkings.hpp"
 
 using namespace RoadRenderDetail;
@@ -484,6 +486,32 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 	// bands against the entire connected pavement, not only the cap polygon.
 	MeshData connectedPavement = layout.asphalt;
 	const RoadNode* capNode = network.getNode(nodeId);
+	// 地上と橋が交わる隅切りでは歩道が地面を離れる。切土と反対の谷側にも床版の厚みを持たせる。
+	if (layout.elevated && layout.groundConnected && capNode && capNode->attachments.any([&](const auto& link)
+	{
+		const auto* road = network.getEdge(link.edgeId);
+		return road && RoadEnvironment::bridgeApproach(network, *road);
+	}))
+	{
+		MeshData fascia;
+		for (const auto& corner : layout.corners)
+		{
+			Optional<Vec3> previous;
+			for (const auto& section : corner.sections)
+			{
+				double width = 0.;
+				for (const auto& band : corner.bands) { width = Max(width, JunctionGeometry::bandSpan(section,band).second); }
+				const Vec3 point = section.position + section.outward * width;
+				if (previous && previous->xz().distanceFromSq(point.xz()) > 1e-6)
+				{
+					const Vec3 thickness{0,.25,0};
+					BridgeStructure::quad(fascia, *previous, point, point-thickness, *previous-thickness);
+				}
+				previous = point;
+			}
+		}
+		addEntry(std::move(fascia), ColorF{.78}, &m_constructionConcrete, RoadPartType::Roadbed, false);
+	}
 	const bool pavedThrough = capNode && (NodeMarkings::automaticApplies(network, *capNode) || crampedJunction(network, *capNode));
 	for (const auto& attachment : network.getNode(nodeId)->attachments)
 	{

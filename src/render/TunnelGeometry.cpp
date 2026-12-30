@@ -192,6 +192,10 @@ Array<TunnelGeometry::Section> TunnelGeometry::buildRoadNetwork(const World& wor
 		if (!edge.hasRoadLanes()) { continue; }
 		if (edge.id<0 || !(edge.useElevation || edge.tunnel) || !edge.isRoadbedBuilt()) { continue; }
 		const auto curve=roads.getBezier(edge.id);if (!curve) { continue; }
+		// 橋の取り付けで坑口の点検路まで掘ると、交差点の歩道と岸の間が抜ける。
+		// 途中で実際に山をくぐる道路だけは、従来どおり坑口と覆工を作る。
+		if (RoadEnvironment::bridgeApproach(roads, edge)
+			&& RoadEnvironment::outdoorSpan(world, *curve, 0.f, curve->totalLength, true)) { continue; }
 		auto geometry=build(*curve,world,edge.totalWidth(),false);if (geometry.openings.isEmpty()) { continue; }
 		sections[edge.id]=result.size(); result<<Section{curve->positionAt(curve->totalLength*.5f),curve->totalLength*.5,std::move(geometry)};
 	}
