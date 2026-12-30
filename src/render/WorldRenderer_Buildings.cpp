@@ -1357,10 +1357,20 @@ namespace
 	{
 		if (chunk.zoneMap.isEmpty() || chunk.heightMap.isEmpty()) { return; }
 		Grid<bool> blocked(ZONE_CELLS,ZONE_CELLS,false);
+		Grid<bool> nearTown(ZONE_CELLS,ZONE_CELLS,false);
 		for (int row = 0; row < ZONE_CELLS; ++row) for (int col = 0; col < ZONE_CELLS; ++col)
 		{
 			// 農業地域でも作付けのない土地には木立を置く。田畑そのものは下の区画マスクで除く。
 			const ZoneType zone=chunk.zoneMap[{col,row}];
+			// 宅地近くの崖線。大きな山林の境界を決める64m格子からこぼれる細い斜面を拾う。
+			if (zone==ZoneType::Residential || zone==ZoneType::LowResidential || zone==ZoneType::Commercial)
+			{
+				for (int dz=-5;dz<=5;++dz) for (int dx=-5;dx<=5;++dx)
+				{
+					const Point cell{col+dx,row+dz};
+					if (dx*dx+dz*dz<=25 && nearTown.inBounds(cell)) { nearTown[cell]=true; }
+				}
+			}
 			// 畑の外周は一律に16m空けず、河畔に限り実際の畦・用水路の輪郭で判定する。
 			if (chunk.buildingGrid[{col,row}].type == BuildingType::Farmland && !rivers.reaches.isEmpty())
 			{
@@ -1405,7 +1415,8 @@ namespace
 				const Vec2 mid=chunkOrigin+Vec2{x*4+2.0,z*4+2.0};
 				const Point cell{x/4,z/4};
 				// 宅地脇では細い車路も避けるため、中心が外でも区画がかすめる格子は使わない。
-				const bool fringe=blocked[cell] && chunk.zoneMap[cell]==ZoneType::Agriculture;
+				const bool fringe=blocked[cell] && (chunk.zoneMap[cell]==ZoneType::Agriculture
+					|| (nearTown[cell] && chunk.zoneMap[cell]==ZoneType::Unzoned));
 				if (fringe ? Circle{mid,2.84}.intersects(shape) : shape.contains(mid)) { covered[{x,z}]=true; }
 			}
 		}
@@ -1423,7 +1434,37 @@ namespace
 		for (int row=0;row<ZONE_CELLS;++row) for (int col=0;col<ZONE_CELLS;++col)
 		{
 			const Vec2 cellCenter{chunk.coord.x*CHUNK_SIZE+(col+.5)*16,chunk.coord.y*CHUNK_SIZE+(row+.5)*16};
-			if (blocked[{col,row}])
+			const auto& h=chunk.heightMap;
+			const double cellRelief=(Max({h[{col,row}],h[{col+1,row}],h[{col,row+1}],h[{col+1,row+1}]})-Min({h[{col,row}],h[{col+1,row}],h[{col,row+1}],h[{col+1,row+1}]}))/16;
+			const Point cell{col,row};
+			if (nearTown[cell] && chunk.zoneMap[cell]==ZoneType::Unzoned && chunk.buildingGrid[cell].type==BuildingType::None
+				&& cellRelief>.075 && cellRelief<.6 && col>0 && row>0 && col+1<ZONE_CELLS && row+1<ZONE_CELLS)
+			{
+				// 上下の宅地の間に残る斜面林。低木の混じる林縁から高い落葉樹へ移行させる。
+				const double cover=VegetationProfile::blend(cellRelief,.075,.19);
+				const double density=(.36+.53*cover)*GenerationSettings::get().vegetation_forestDensityPercent/100.;
+				for (uint32 n=0;n<6;++n)
+				{
+					const uint32 salt=cellVisualHash(chunk.coord,col,row,563u+n*197u);
+					if ((salt%1000)*.001>density) { continue; }
+					const Vec2 p=cellCenter+Vec2{(n%3)*5.3-7.3+((salt>>8)%50)*.08,(n/3)*8.-7.2+((salt>>16)%65)*.10};
+					const float y=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y));
+					if (y<2 || !rivers.vegetationAllowed(p,y,7) || std::isfinite(rivers.leveeRoadFloor(p))) { continue; }
+					const double growth=((salt>>20)%101)*.01;
+					const double width=(blocked[cell] ? 3.8 : 5.4)+growth*(blocked[cell] ? 3.8 : 7.);
+					const double radius=TreeGeometry::horizontalClearance(width);
+					if (!clearOfPatches(p,radius) || nearbyRoads[cell].any([&](size_t i)
+					{
+						const auto& road=roadMasks[i];
+						return Circle{p,(!road.facility && y>road.roadHeight+2.5) ? 15.5 : radius+1.5}.intersects(road.shape);
+					})) { continue; }
+					const bool cedar=!blocked[cell] && salt%11==0;
+					const double height=width*(cedar ? 1.63 : .71+.44*growth+((salt>>12)%13)*.021);
+					appendLandscapeTree(groups,p,y,salt,width,height,cedar,true);
+				}
+				continue;
+			}
+			if (blocked[cell])
 			{
 				// 住宅が迫った農地で、田畑にも庭にもならなかった奥に低い木立を残す。
 				// 区画の外周に沿って小さくまとまり、農道や宅地を越えて連続しないようにする。
@@ -1445,8 +1486,6 @@ namespace
 			}
 			// 平地の木立は森の内部より密に植わり、樹冠がひとかたまりに見える。
 			// 木立を平地に限る判定はこのチャンクの高さだけで行い、隣接チャンクの編集に左右されない。
-			const auto& h=chunk.heightMap;
-			const double cellRelief=(Max({h[{col,row}],h[{col+1,row}],h[{col,row+1}],h[{col+1,row+1}]})-Min({h[{col,row}],h[{col+1,row}],h[{col,row+1}],h[{col+1,row+1}]}))/16;
 			const bool groveGround=cellRelief<GenerationSettings::get().vegetation_flatClearingSlope;
 			// 町の中に残る市街化調整区域の緑地は、草原ではなく雑木林の残る緑地になる。
 			const double groveThreshold=chunk.zoneMap[{col,row}]==ZoneType::UrbanControl ? .5 : .66;

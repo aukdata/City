@@ -702,7 +702,10 @@ float4 Foliage_PS(s3d::PSInput input) : SV_TARGET
 {
 	if (input.uv.y < -.5) { return shadeCity(input,float4(.062,.039,.024,1)); }
 	float3 p=input.worldPosition;
-	float footprint=length(fwidth(p));
+	// Grazing triangles have huge world derivatives precisely at the crown silhouette.
+	// Bound those derivatives with the projected pixel size so the outline can break up too.
+	float pixel=distance(g_eyePosition,p)*.00095;
+	float footprint=min(length(fwidth(p)),pixel*2.0);
 	float detail=1-smoothstep(.062,.21,footprint);
 	float cluster=1-smoothstep(.35,1.36,footprint);
 	float3 color=g_diffuseColor.rgb;
@@ -716,8 +719,8 @@ float4 Foliage_PS(s3d::PSInput input) : SV_TARGET
 		// with the lighter foliage of younger growth, including in the far meshes.
 		float2 slope=float2(.81*p.x+.58*p.z,.81*p.z-.58*p.x);
 		float stand=valueNoise(slope/117.)*.66+valueNoise(slope/33.+9.6)*.34;
-		color*=lerp(float3(.43,.61,.78),float3(1.06,1.14,.83),smoothstep(.21,.8,stand));
-		color*=lerp(float3(.68,.85,.95),float3(1.16,1.08,.78),saturate(input.uv.x-2));
+		color*=lerp(float3(.45,.56,.76),float3(.97,.94,.87),smoothstep(.21,.8,stand));
+		color*=lerp(float3(.72,.84,.99),float3(1.14,1.02,.86),saturate(input.uv.x-2));
 		color*=lerp(.54,1.22,smoothstep(.26,1,input.uv.y))*lerp(.76,1.12,saturate(n.y*.52+.48));
 	}
 	[branch] if (cluster>0)
@@ -725,6 +728,21 @@ float4 Foliage_PS(s3d::PSInput input) : SV_TARGET
 		float2 plane=float2(p.x+.47*p.z-.69*p.y,p.z-.46*p.x+.51*p.y);
 		float shade=valueNoise(plane*1.53);
 		color*=lerp(1,.52+.93*shade,cluster);
+		// Small sprays at middle distance, below the size of a main branch.
+		// Use the same world coordinates at all three mesh resolutions.
+		float spray=1-smoothstep(.15,.56,pixel);
+		[branch] if (crown && spray>0)
+		{
+			float2 q=float2(p.y+.68*p.z-.73*p.x,p.x+.54*p.z+.24*p.y);
+			float twig=valueNoise(q*3.27+shade*.62);
+			float leaf=valueNoise(plane*5.41-twig*.87);
+			float light=saturate((.56*twig+.44*leaf-.5)*2.27+.5);
+			float contrast=spray*(1-.65*detail);
+			color*=lerp(1,lerp(float3(.40,.46,.55),float3(1.53,1.45,1.27),light),contrast);
+			float rim=1-abs(dot(n,normalize(g_eyePosition-p)));
+			clip(twig*.57+leaf*.43-(.21+.195*rim)*contrast);
+			input.normal=normalize(n+float3(leaf-.5,twig-.5,shade-.5)*(.89*contrast));
+		}
 		[branch] if (detail>0)
 		{
 			float2 crossPlane=float2(p.y+.83*p.x+.37*p.z,p.z-.67*p.y-.48*p.x);
@@ -740,7 +758,7 @@ float4 Foliage_PS(s3d::PSInput input) : SV_TARGET
 				float edge=1-abs(dot(n,normalize(g_eyePosition-p)));
 				clip(blade+lobe*.22-(.393+edge*.14)*detail);
 			}
-			input.normal=normalize(n+float3(a-.5,b-.5,lobe-.5)*(.64*detail));
+			input.normal=normalize(input.normal+float3(a-.5,b-.5,lobe-.5)*(.64*detail));
 		}
 	}
 	return shadeCity(input,float4(autumnLeaves(color,p),1));
