@@ -1,4 +1,4 @@
-﻿//-----------------------------------------------
+//-----------------------------------------------
 //
 //	This file is part of the Siv3D Engine.
 //
@@ -526,6 +526,24 @@ float4 Terrain_PS(s3d::PSInput input) : SV_TARGET
 			smoothstep(.25, .75, grove * .65 + crowns * .35)) * (.52 + crowns * .91);
 		canopy = lerp(canopy, autumnLeaves(canopy, float3(ground.x, 0, ground.y)) , .8);
 		float woodland = smoothstep(.10, .85, forest + (crowns - .5) * .42);
+		// 林の中は直射光が届きにくい。個々の木を間引く距離からは枝葉の起伏を地表にも描く。
+		float range = distance(g_eyePosition,input.worldPosition);
+		float thinning = smoothstep(930.,2800.,range);
+		float shade = woodland * (1.-thinning);
+		[branch] if (woodland>.015)
+		{
+			// 斜面でも林冠が引き伸ばされないよう、高さの違う二方向から葉群を投影する。
+			float2 layer = stand + float2(.37,-.64)*input.worldPosition.y;
+			float2 clump = layer/11.5 + float2(grove,crowns)*2.25;
+			float tuft = valueNoise(clump);
+			float light = valueNoise(clump+float2(.88*g_sunDirection.x+.475*g_sunDirection.z,
+				.88*g_sunDirection.z-.475*g_sunDirection.x)*.39);
+			float relief = lerp(.5,tuft,1.-smoothstep(5.,16.,range*.00095));
+			float sprigs = valueNoise(ground*.236+input.worldPosition.y*.136+tuft*.55);
+			float grain = lerp(.5,sprigs,1.-smoothstep(1.8,6.5,range*.00095));
+			float brightness = clamp(.53+.61*relief+.28*grain+(tuft-light)*.88,.39,1.54);
+			canopy *= brightness * lerp(float3(.62,.78,.85),float3(1.04,1.02,.92),smoothstep(.18,.85,grove));
+		}
 		// 林床の落葉と下草は樹冠より細かい粒度。遠くでは林冠の色に収束する。
 		float floorDetail = 1-smoothstep(.25,1.85,footprint);
 		float fern = valueNoise(ground / 2.4 + grove * 6.7);
@@ -533,11 +551,12 @@ float4 Terrain_PS(s3d::PSInput input) : SV_TARGET
 		float3 understory = lerp(float3(.075,.059,.032),float3(.061,.107,.029),
 			smoothstep(.25,.68,.59*fern+.25*litter+.16*crowns));
 		understory *= (.62+.44*crowns)*lerp(.72,1.24,litter)*clamp(detail,.65,1.4);
-		albedo.rgb = lerp(albedo.rgb,lerp(canopy,understory,.92*floorDetail),woodland);
+		float3 forestColor=lerp(canopy,understory,.92*floorDetail)*(1.-.57*shade);
+		albedo.rgb=lerp(albedo.rgb,forestColor,woodland);
 		// Exposed rock and scree interrupt steep forested slopes, away from paved ground.
 		float exposure = smoothstep(.19, .39, steepness + (grove - .5) * .08 + (crowns - .5) * .08);
 		float3 stone = lerp(float3(.065,.064,.048), float3(.145,.139,.112), crowns);
-		albedo.rgb = lerp(albedo.rgb, stone, cover > .625 ? exposure : 0);
+		albedo.rgb = lerp(albedo.rgb, stone, cover > .625 ? exposure*(1.-.80*woodland) : 0);
 	}
 	// 遠景の土地利用も、近景と同じ農地・宅地・道路の範囲を使う。
 	bool preview = (cover > .79 && cover < .875) || (cover > .04 && cover < .12);
@@ -722,6 +741,19 @@ float4 Foliage_PS(s3d::PSInput input) : SV_TARGET
 		color*=lerp(float3(.45,.56,.76),float3(.97,.94,.87),smoothstep(.21,.8,stand));
 		color*=lerp(float3(.72,.84,.99),float3(1.14,1.02,.86),saturate(input.uv.x-2));
 		color*=lerp(.54,1.22,smoothstep(.26,1,input.uv.y))*lerp(.76,1.12,saturate(n.y*.52+.48));
+	}
+	// 軽量な遠景メッシュでも、枝先の明暗と輪郭を数メートルの房に分ける。
+	float lobes=smoothstep(.25,.56,pixel)*(1-smoothstep(.82,2.7,pixel));
+	[branch] if (crown && lobes>0.)
+	{
+		float2 q=float2(p.x+.49*p.z-.66*p.y,p.z-.54*p.x+.75*p.y);
+		float crownShade=valueNoise(q*.50);
+		float fringe=valueNoise(float2(p.y+.60*p.z+.47*p.x,p.x-.35*p.z-.44*p.y)*.93+crownShade*.53);
+		float density=.56*crownShade+.44*fringe;
+		float rim=1-abs(dot(n,normalize(g_eyePosition-p)));
+		clip(density-(.14+.22*rim)*lobes*(1.-.45*smoothstep(.55,1.45,pixel)));
+		color*=lerp(1.,lerp(.43,1.26,smoothstep(.2,.8,density)),lobes);
+		input.normal=normalize(n+float3(crownShade-.5,fringe-.5,density-.5)*(.83*lobes));
 	}
 	[branch] if (cluster>0)
 	{
