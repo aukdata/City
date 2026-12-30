@@ -69,15 +69,17 @@ namespace
 		return false;
 	}
 
-	/// @brief 歩道のある多車線の幹線で横断場所が遠いとき、両側の生活道路をつなぐ十字路を選ぶ。
+	/// @brief 多車線の幹線や駅前の広い歩道が途切れる十字路で、横断場所が遠いときに信号を補う。
 	bool addCrossingSignal(RoadNetwork& roads,const RoadNode& node,const RoadPriority::Through& main)
 	{
-		if (node.attachments.size() != 4 || main.first->lanes.size() < 4
-			|| !hasWalkway(*main.first) || !hasWalkway(*main.second)) { return false; }
+		if (node.attachments.size() != 4 || !hasWalkway(*main.first) || !hasWalkway(*main.second)) { return false; }
 		for (const auto& arm : node.attachments)
 		{
 			const auto* edge = roads.getEdge(arm.edgeId);
 			if (arm.control != TrafficControl::None || edge->farmAccess || edge->length < 38.) { return false; }
+			// 片側一車線では、交差する駅前通りの両側から幅広の歩道が続く地点に限る。
+			if (main.first->lanes.size() < 4 && !main.contains(edge->id) && !edge->parts.any([](const RoadPart& part)
+				{ return part.type == RoadPartType::Sidewalk && part.offsetR() - part.offsetL() >= 3.f; })) { return false; }
 		}
 		if (nearbyCrossing(roads,node.id,main.first) || nearbyCrossing(roads,node.id,main.second)) { return false; }
 		auto* junction = roads.getNode(node.id);

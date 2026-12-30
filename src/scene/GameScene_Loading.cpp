@@ -141,7 +141,18 @@ void GameScene::initNewGame()
 		// 完成した線形で車線接続と信号を確定し、保存後も同じ進路を復元できるようにする。
 		for (const auto& node : m_network.nodes())
 		{
-			if (node.id >= 0) { m_network.rebuildLaneConnections(node.id); }
+			if (node.id < 0) { continue; }
+			// 新規生成の途中で仮の道路幅や車線数を基に付いた信号を、完成時の道路で選び直す。
+			if (node.signalPlacement)
+			{
+				auto* junction = m_network.getNode(node.id);
+				junction->signalPlacement = none;
+				for (auto& arm : junction->attachments)
+				{
+					if (arm.control == TrafficControl::Signal) { arm.control = TrafficControl::None; }
+				}
+			}
+			m_network.rebuildLaneConnections(node.id);
 		}
 		RoadHierarchy::setSideStreetStops(m_network);
 		m_network.recomputeAllAutoSigns();

@@ -35,8 +35,29 @@ namespace RoadPriority
 				sideWidth = Max(sideWidth,edge->totalWidth());
 			}
 		}
-		if (!a || !b || a->lanes.size() != b->lanes.size() || a->lanes.size() < 2
-			|| sideWidth > Min(a->totalWidth(),b->totalWidth()) * .82f) { return none; }
+		if (!a || !b || a->lanes.size() != b->lanes.size() || a->lanes.size() < 2) { return none; }
+		// 駅前の広い歩道で総幅が並んでも、中央線のある幹線に細い生活道路が出る関係は変わらない。
+		if (sideWidth > Min(a->totalWidth(),b->totalWidth()) * .82f)
+		{
+			const auto laneWidth = [&](const RoadEdge& edge)
+			{
+				float width = 0;
+				for (const auto& lane : edge.lanes)
+				{
+					width += edge.nodeA == node.id ? lane.offsetA_R - lane.offsetA_L : lane.offsetB_R - lane.offsetB_L;
+				}
+				return width;
+			};
+			if (a->lanes.front().lineRight == LineType::None || b->lanes.front().lineRight == LineType::None) { return none; }
+			const float mainWidth = Min(laneWidth(*a),laneWidth(*b));
+			for (const auto& arm : node.attachments)
+			{
+				if (arm.edgeId == a->id || arm.edgeId == b->id) { continue; }
+				const auto& side = *network.getEdge(arm.edgeId);
+				if (side.speedLimit >= Min(a->speedLimit,b->speedLimit) || laneWidth(side) > mainWidth - .4f
+					|| (side.lanes.size() == 2 && side.lanes.front().lineRight != LineType::None)) { return none; }
+			}
+		}
 
 		const auto heading = [&](const RoadEdge& road)
 		{
