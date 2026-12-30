@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "JunctionGeometry.hpp"
+#include "RightTurn.hpp"
 #include "RoadMarkingGenerator.hpp"
 #include "JunctionCrossings.hpp"
 
@@ -14,6 +15,12 @@ namespace JunctionGuidance
 		NodeZonePattern pattern;
 	};
 
+	/// @brief 右折内小回りの標示111。二つの道路軸方向の半対角線を持つ。
+	struct Center
+	{
+		Vec2 point, a, b;
+	};
+
 	/// @brief 一つのノードに採用した標示の平面形。
 	struct Plan
 	{
@@ -21,12 +28,13 @@ namespace JunctionGuidance
 		Array<Line> dashes;         ///< 指導線の白い部分
 		Array<Line> waits;          ///< 右折待機位置。交通制御の停止線とは別
 		Array<Island> islands;
+		Optional<Center> center;
 	};
 
 	/// @brief 描画と CPU 試験が共用する、実際の路面へ投影した三角形。
 	struct Paint
 	{
-		MeshData outlines, dashes, waits, islands;
+		MeshData outlines, dashes, waits, islands, diamond, arrows;
 	};
 
 	[[nodiscard]] Paint meshes(const RoadNetwork& network, const RoadNode& node, const World& world);
@@ -116,7 +124,6 @@ namespace JunctionGuidance
 			double widthIn, widthOut;
 			bool straight, turnsRight;
 			Array<Footprint> samples;
-			double clearance;
 
 			Vec2 at(double t) const { return link->path.evaluate(static_cast<float>(t)).xz(); }
 			bool guided() const
@@ -125,13 +132,12 @@ namespace JunctionGuidance
 			}
 		};
 
-		/// @brief ベジェの標本間も車体の通過範囲を確保。待機線には中心軌跡からの離隔だけを使う。
+		/// @brief ベジェの標本間も車体の通過範囲を確保。
 		inline void sample(Movement& move)
 		{
 			const auto& curve = move.link->path;
 			const Vec2 a = (curve.p1 - curve.p0).xz(), b = (curve.p2 - curve.p1).xz(), c = (curve.p3 - curve.p2).xz();
 			const double speed = 3 * Max({ a.length(), b.length(), c.length() });
-			const double acceleration = 6 * Max((b-a).length(), (c-b).length());
 			constexpr double kStep = .36;
 			const int count = Clamp(static_cast<int>(Ceil(speed / kStep)), 8, 512);
 			move.samples.reserve(count+1);
@@ -152,9 +158,6 @@ namespace JunctionGuidance
 					Min(radius, kHalfLength + kVehicleRadius * sinAngle) + length * dt + extra,
 					Min(radius, kVehicleRadius + kHalfLength * sinAngle) + extra };
 			}
-			// 最寄りの標本と弦上の最近点の距離は弦長の半分以内。曲線とのずれは二階微分上限 × Δt² / 8 以下。
-			move.clearance = Sqrt(Square(kVehicleRadius) + Square(speed / (2 * count)))
-				+ acceleration / (8.0 * count * count) + kRounding;
 		}
 
 		/// @brief 横断歩道・停止線は配置側と同じ切り口座標。手動追加分も除外する。
@@ -478,13 +481,74 @@ namespace JunctionGuidance
 			return best;
 		}
 
-		/// @brief 右折専用の接続が扇状に分かれるときも、対向直進に最初に近づく位置の手前まで一組にまとめる。
-		inline bool waitingPosition(Plan& plan, const Arm& arm, const Array<Movement>& moves, const Array<Footprint>& blocked)
+		/// @brief 標示111の中心部。直進と右折の車体を除いた空間に、道路軸を対角線とするひし形を収める。
+		inline void centerMark(Plan& plan, const RoadNode& node, const Array<Arm>& arms,
+			const Array<Movement>& moves, Array<Footprint>& blocked)
+		{
+			constexpr double kMinCut = 15., kParallel = .92, kCross = .40;
+			if (arms.size() != 4 || !node.signalPlacement || !arms.all([&](const Arm& arm)
+			{
+				return arm.marked && arm.signalled && arm.cut >= kMinCut && arm.edge->lanes.size() >= 3
+					&& moves.any([&](const Movement& m) { return m.from == &arm && m.straight && m.guided(); })
+					&& moves.any([&](const Movement& m) { return m.from == &arm && m.turnsRight && m.guided(); });
+			})) { return; }
+
+			const Vec2 center = node.position.xz();
+			const Vec2 a = arms.front().inward;
+			Vec2 b{ 0, 0 };
+			int opposite = 0;
+			for (const auto& arm : arms)
+			{
+				if (arm.inward.dot(a) < -kParallel) { ++opposite; }
+				if (Abs(arm.inward.dot(a)) < kCross && arm.inward.cross(a) > 0) { b = arm.inward; }
+			}
+			if (opposite != 1 || b.isZero() || !arms.any([&](const Arm& arm) { return arm.inward.dot(b) < -kParallel; })) { return; }
+
+			// 各車体と中心の分離軸に対し、正負両側の頂点までの上限を解く。
+			constexpr double kMaxTip = 2.4, kMinTip = .50, kAspect = 2.25;
+			double x = kMaxTip, y = kMaxTip;
+			for (const auto& move : moves)
+			{
+				for (const auto& body : move.samples)
+				{
+					if (center.distanceFromSq(body.center) > Square(10.)) { continue; }
+					// 直進車では車体側面の分離軸を優先。車端への斜めの最近点で長手方向を削らない。
+					const Vec2 normal = right(body.forward);
+					const double lateral = (center - body.center).dot(normal);
+					const Vec2 gap = move.straight && Abs(lateral) > body.width
+						? normal * (lateral - Clamp(lateral, -body.width, body.width)) : center - body.nearest(center);
+					if (gap.lengthSq() < 1e-8) { return; }
+					const auto constrain = [&](Vec2 axis, double& extent)
+					{
+						const double scale = Abs(gap.dot(axis));
+						if (scale > 1e-8) { extent = Min(extent, gap.lengthSq() / scale); }
+					};
+					constrain(a, x);
+					constrain(b, y);
+				}
+			}
+			if (Min(x, y) < kMinTip || Max(x, y) < 1.1) { return; }
+			x = Min(x, kAspect * y);
+			y = Min(y, kAspect * x);
+			constexpr double kKeep = 3.9;
+			const Footprint area{ center, a, kKeep, kKeep };
+			if (blocked.any([&](const Footprint& box) { return box.nearest(center).distanceFromSq(center) < Square(kKeep); })
+				|| plan.waits.any([&](const Line& line) { return area.touches(line); })
+				|| plan.dashes.any([&](const Line& line) { return area.touches(line); })
+				|| plan.islands.any([&](const Island& island)
+				{
+					return island.rim.any([&](Vec2 p) { return area.nearest(p).distanceFromSq(p) < 1e-8; });
+				})) { return; }
+			plan.center = Center{ center, a * x, b * y };
+			blocked << area;
+		}
+
+		/// @brief 運行用の接続弧長に合わせ、同じ右折専用入口の待機位置を一組にまとめる。
+		inline bool waitingPosition(Plan& plan, const RoadNode& node, const Arm& arm, const Array<Movement>& moves, const Array<Footprint>& blocked)
 		{
 			if (!arm.signalled || arm.cut * 2 < kMinSpan || arm.edge->lanes.size() < 3) { return false; }
 			const Movement* selected = nullptr;
-			double first = Math::Inf;
-			constexpr double kStep = .25, kStorage = 4.6, kFront = .65, kTurnPart = .75;
+			float arc = Math::InfF;
 			for (const auto& turn : moves)
 			{
 				if (turn.from != &arm || !turn.guided() || !turn.turnsRight) { continue; }
@@ -493,31 +557,34 @@ namespace JunctionGuidance
 					return other.from == &arm && other.link->fromLaneIndex == turn.link->fromLaneIndex
 						&& (!other.turnsRight || other.to != turn.to);
 				})) { continue; }
-				const auto& path = turn.link->path;
-				for (double arc = 0; arc < Min(first, path.totalLength * kTurnPart); arc += kStep)
+				const auto wait = RightTurn::waiting(node, *turn.link);
+				if (!wait || wait->frontArc > arc) { continue; }
+				if (selected && wait->frontArc == arc)
 				{
-					const Vec2 point = path.positionAt(static_cast<float>(arc)).xz();
-					if (moves.any([&](const Movement& other)
-					{
-						return other.straight && other.to == &arm && other.samples.any([&](const Footprint& box)
-						{
-							return box.center.distanceFromSq(point) <= Square(kVehicleRadius + other.clearance);
-						});
-					}))
-					{
-						first = arc;
-						selected = &turn;
-						break;
-					}
+					const Vec2 side = right(-turn.to->inward);
+					if ((turn.link->path.p3 - selected->link->path.p3).xz().dot(side) <= 0) { continue; }
 				}
+				arc = wait->frontArc;
+				selected = &turn;
 			}
-			if (!selected || first < kStorage + kFront) { return false; }
+			if (!selected) { return false; }
 			const auto& path = selected->link->path;
-			const float arc = static_cast<float>(first - kFront);
 			const Vec2 point = path.positionAt(arc).xz();
 			const Vec2 side = tangentToRight(path.tangentAt(arc)).xz();
 			constexpr double kHalfBar = .41;
-			const double half = selected->widthIn * kHalfBar;
+			double half = Min(1.6, selected->widthIn * kHalfBar);
+			// 車線幅が異なる場合も、横線の端を対向直進の車線内へ出さない。
+			for (const auto& through : moves)
+			{
+				if (through.to != &arm || !through.straight) { continue; }
+				constexpr double kExtra = .20;
+				const double reserve = Max(through.widthIn, through.widthOut) * .5 + kExtra;
+				for (const auto& box : through.samples)
+				{
+					half = Min(half, point.distanceFrom(box.center) - reserve);
+				}
+			}
+			if (half < 1.) { return false; }
 			const Line bar{ point - side * half, point + side * half };
 			if (!clear(plan, blocked, bar)) { return false; }
 			plan.waits << bar;
@@ -591,7 +658,7 @@ namespace JunctionGuidance
 				|| !RoadMarkingGenerator::enters(to->edge->lanes[link.toLaneIndex], !to->atA)) { continue; }
 			const double cosine = from->inward.dot(-to->inward);
 			moves << Movement{ &link, &*from, &*to, from->width(link.fromLaneIndex), to->width(link.toLaneIndex),
-				from != to && cosine >= kStraightCos, from != to && Abs(cosine) < kStraightCos && right(from->inward).dot(-to->inward) > 0, {}, 0 };
+				from != to && cosine >= kStraightCos, from != to && Abs(cosine) < kStraightCos && right(from->inward).dot(-to->inward) > 0, {} };
 			sample(moves.back());
 		}
 
@@ -619,8 +686,12 @@ namespace JunctionGuidance
 			for (const auto& arm : arms)
 			{
 				if (plan.waits.size() >= 2) { break; }
-				waitingPosition(plan, arm, moves, blocked);
+				waitingPosition(plan, node, arm, moves, blocked);
 			}
+		}
+		if (!hidden(RoadMarkingKind::ZebraZone) && !hidden(RoadMarkingKind::DirectionArrow))
+		{
+			centerMark(plan, node, arms, moves, blocked);
 		}
 		// 一つの直進軸だけを強調し、交差方向との格子を避ける。
 		Optional<Vec2> axis;

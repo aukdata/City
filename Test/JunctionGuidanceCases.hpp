@@ -189,7 +189,7 @@ namespace GuidanceCases
 		}
 		for (const auto& batch : stops) { protectedPaint.append(projection(batch.mesh)); }
 		Array<Triangle> previous;
-		for (const auto* mesh : { &paint.outlines, &paint.dashes, &paint.waits, &paint.islands })
+		for (const auto* mesh : { &paint.outlines, &paint.dashes, &paint.waits, &paint.islands, &paint.diamond, &paint.arrows })
 		{
 			const auto triangles = projection(*mesh);
 			context.expect(separate(triangles, protectedPaint), U"交差点の白線は横断歩道と停止線の実メッシュに重ならない");
@@ -204,6 +204,8 @@ namespace GuidanceCases
 			}), U"平地で舗装面上の既定の高さ");
 			previous.append(triangles);
 		}
+		context.expect(plan.center.has_value() == !paint.diamond.indices.isEmpty()
+			&& plan.center.has_value() == !paint.arrows.indices.isEmpty(), U"中央の斜線入りひし形と誘導矢印がともに投影される");
 		context.expect(!previous.isEmpty(), U"投影後に標示が残る");
 		const auto checkArea = [&](const MeshData& mesh, const Array<Line>& lines, double width)
 		{
@@ -232,10 +234,97 @@ namespace GuidanceCases
 		}
 	}
 
+	/// @brief 右折と直進が同時に青になる二方向について、別々の時刻でも12 m車の通過域が分かれるかを調べる。
+	inline void checkVehicles(TestContext& context, const Scene& scene, const JunctionGuidance::Plan& plan)
+	{
+		const auto& node = scene.node();
+		const Vec2 center = node.position.xz();
+		context.expect(plan.center.has_value(), U"広い四差路の中央に標示111を採用");
+		if (!plan.center) { return; }
+		const auto& sign = *plan.center;
+		const Quad diamond{ center + sign.a, center - sign.b, center - sign.a, center + sign.b };
+		const auto extent = [](const CubicBezier& curve, float arc, Vec2 normal)
+		{
+			const Vec2 d = curve.tangentAt(arc).xz().normalized();
+			return 6 * Abs(d.dot(normal)) + 1.25 * Abs(d.cross(normal));
+		};
+		for (const auto& link : node.laneConnections)
+		{
+			const auto& path = link.path;
+			const Vec2 start = path.tangentAt(0).xz(), end = path.tangentAt(path.totalLength).xz();
+			const bool right = start.cross(end) < -.707;
+			const Vec2 axis = (end - start).normalized();
+			const Vec2 sideAxis = Vec2{ axis.y, -axis.x };
+			constexpr int kAngles = 19;
+			std::array<bool, kAngles> separateAxes{};
+			bool safe = true;
+			for (float s = 0; s <= path.totalLength; s += .1f)
+			{
+				const Vec2 p = path.positionAt(s).xz(), d = path.tangentAt(s).xz().normalized();
+				const Vec2 side = Vec2{ -d.y, d.x } * 1.25;
+				const Quad body{ p + d*6 - side, p + d*6 + side, p - d*6 + side, p - d*6 - side };
+				if (body.intersects(diamond)) { safe = false; break; }
+				if (right)
+				{
+					for (int i = 0; i < kAngles; ++i)
+					{
+						if (separateAxes[i]) { continue; }
+						const Vec2 candidate = (axis + sideAxis * ((i - kAngles / 2) * .08)).normalized();
+						if ((p - center).dot(candidate) < extent(path, s, candidate)) { separateAxes[i] = true; }
+					}
+				}
+			}
+			if (right && std::all_of(separateAxes.begin(), separateAxes.end(), [](bool hit) { return hit; })) { safe = false; }
+			context.expect(safe, U"大型車が中央ひし形に入らず、対向右折とは中心の両側を通る");
+			if (!right) { continue; }
+			context.expect(path.minimumHorizontalRadius() >= 7. && Abs((path.positionAt(10) - path.p0).xz().cross(start)) < 1.5,
+				U"切り口から10 mは車線に沿い、急な折返しを作らない");
+			const auto wait = RightTurn::waiting(node, link);
+			if (link.fromEdgeId == scene.edges[0] || link.fromEdgeId == scene.edges[2])
+			{
+				context.expect(wait && wait->connectionId == link.id, U"対向直進との余白がある主道路の接続で待機目安を共有");
+			}
+			if (!wait) { continue; }
+			const float at = wait->frontArc - 6.f;
+			const Vec2 p = path.positionAt(at).xz();
+			if (scene.roads.getEdge(link.fromEdgeId)->lanes[link.fromLaneIndex].type == LaneType::TurnRight)
+			{
+				const Vec2 target = path.positionAt(wait->frontArc).xz();
+				context.expect(target.distanceFrom(center) < 8 && plan.waits.any([&](const Line& bar)
+				{
+					return target.distanceFrom(bar.closest(target)) < .25;
+				}), U"出口が分かれても車両前端と横線は中心寄りで一致する");
+			}
+			for (const auto& opposite : node.laneConnections)
+			{
+				if (opposite.toEdgeId != link.fromEdgeId || opposite.path.tangentAt(0).xz().dot(start) > -.92) { continue; }
+				const Vec2 normal{ start.y, -start.x };
+				const double front = p.dot(normal) + extent(path, at, normal);
+				bool clear = true;
+				for (float s = 0; s < opposite.path.totalLength; s += .1f)
+				{
+					const double nearSide = opposite.path.positionAt(s).xz().dot(normal) - extent(opposite.path, s, normal);
+					if (front >= nearSide) { clear = false; break; }
+				}
+				context.expect(clear, U"待機する大型車が対向直進の大型車に触れない");
+			}
+		}
+	}
+
 	inline void rightTurn(TestContext& context)
 	{
 		Scene scene{ 78, { 5,4,5,4 }, { 2.4f,0,2.4f,0 } };
 		const auto plan = scene.plan();
+		checkVehicles(context, scene, plan);
+		const auto original = scene.node().laneConnections;
+		scene.roads.updateLaneConnectionPaths(scene.center);
+		for (size_t i = 0; i < original.size(); ++i)
+		{
+			const auto& updated = scene.node().laneConnections[i];
+			context.expect(updated.id == original[i].id && updated.path.p1 == original[i].path.p1
+				&& updated.path.p2 == original[i].path.p2 && updated.path.totalLength == original[i].path.totalLength,
+				U"切り口更新と新規接続の経路とIDが一致する");
+		}
 		context.expectEqual(plan.waits.size(), 2, U"複数の出口へ分かれても右折専用入口ごとに待機線一本");
 		context.expectEqual(plan.islands.size(), 2, U"余裕のある中央帯二つだけに斜線");
 		context.expect(!plan.dashes.isEmpty() && plan.dashes.size() < 60, U"全進路を網状に塗らない");
@@ -255,6 +344,15 @@ namespace GuidanceCases
 		}), U"待機線は右折接続曲線上にあり接線と直交する");
 		checkProjection(context, scene, plan);
 		auto& node = *scene.roads.getNode(scene.center);
+		auto& phases = node.signalPlacement->phases;
+		const auto originalPhases = phases;
+		phases.clear();
+		for (const auto& move : node.laneConnections) { phases << SignalPhaseDef{ 10.f, {move.id} }; }
+		context.expect(scene.plan().waits.isEmpty() && node.laneConnections.all([&](const LaneConnection& link)
+		{
+			return !RightTurn::waiting(node, link);
+		}), U"対向直進と青を分離した専用現示には待機位置を設けない");
+		phases = originalPhases;
 		node.attachments.reverse();
 		context.expectEqual(scene.plan().dashes.size(), plan.dashes.size(), U"枝の登録順に依存しない");
 		node.laneConnections.remove_if([&](const LaneConnection& link)
@@ -273,6 +371,7 @@ namespace GuidanceCases
 		context.expect(plan.islands.any([](const auto& zone) { return zone.pattern == NodeZonePattern::Zebra; })
 			&& plan.islands.any([](const auto& zone) { return zone.pattern == NodeZonePattern::Chevron; }), U"中央帯の幅に応じて山形と斜線を使い分ける");
 		checkProjection(context, wide, plan);
+		checkVehicles(context, wide, plan);
 		const Scene skew{ 55, { 6,2,4,4 }, { 2,0,3,0 } };
 		const auto changed = skew.plan();
 		context.expect(changed.dashes.any([](const Line& line) { return Abs(line.begin.y - line.end.y) > .04; }),
@@ -285,7 +384,8 @@ namespace GuidanceCases
 		checkProjection(context, curved, tapered);
 		const Scene thin{ 78, { 5,4,5,4 }, { 1.8f,0,1.8f,0 } };
 		const Scene tight{ 55, { 6,4,6,4 } };
-		context.expect(thin.plan().islands.isEmpty() && tight.plan().islands.isEmpty(), U"車端の張り出し後に余白のない帯を省く");
+		checkProjection(context, thin, thin.plan());
+		context.expect(tight.plan().islands.isEmpty() && !tight.plan().center, U"車端の張り出し後に余白のない帯や強い斜交の中央標示を省く");
 		const Scene split{ 68, { 8,4,4,4 } };
 		context.expect(!split.plan().islands.isEmpty(), U"中央帯がなくても直進と左折の間に十分な余白があれば設ける");
 		checkProjection(context, split, split.plan());
@@ -300,7 +400,7 @@ namespace GuidanceCases
 		Scene scene{ 82, { 1,2,1,2 }, {}, true };
 		const auto plan = scene.plan();
 		context.expectEqual(plan.outlines.size(), 4, U"一方通行の外側線が四隅で曲がる");
-		context.expect(plan.dashes.isEmpty() && plan.waits.isEmpty() && plan.islands.isEmpty(), U"狭い生活道路の中央は空ける");
+		context.expect(!plan.center && plan.dashes.isEmpty() && plan.waits.isEmpty() && plan.islands.isEmpty(), U"狭い生活道路の中央は空ける");
 		checkProjection(context, scene, plan);
 		const World world;
 		Array<Triangle> painted;
@@ -370,7 +470,7 @@ namespace GuidanceCases
 		scene.roads.clearManualMarkings();
 		hidden.kind = RoadMarkingKind::ZebraZone;
 		scene.roads.addManualMarking(hidden);
-		context.expect(scene.plan().islands.isEmpty() && !scene.plan().waits.isEmpty(), U"導流帯だけの抑制");
+		context.expect(!scene.plan().center && scene.plan().islands.isEmpty() && !scene.plan().waits.isEmpty(), U"斜線の抑制時も待機線を維持");
 		scene.roads.clearManualMarkings();
 		hidden.kind = RoadMarkingKind::StopLine;
 		scene.roads.addManualMarking(hidden);
@@ -380,7 +480,7 @@ namespace GuidanceCases
 		node.customMarkings = true;
 		node.markingLines << NodeMarkingLine{ {scene.edges[0],0}, {scene.edges[2],0}, LineType::SolidWhite };
 		context.expectEqual(NodeMarkings::effective(scene.roads, scene.center).lines.size(), 1, U"手動設定は保存された線だけ");
-		context.expect(scene.plan().dashes.isEmpty() && scene.plan().waits.isEmpty(), U"手動設定に自動案内を足さない");
+		context.expect(!scene.plan().center && scene.plan().dashes.isEmpty() && scene.plan().waits.isEmpty(), U"手動設定に自動案内を足さない");
 		node.customMarkings = false;
 		Scene priority{ 90, { 4,2,4,2 } };
 		auto& junction = *priority.roads.getNode(priority.center);

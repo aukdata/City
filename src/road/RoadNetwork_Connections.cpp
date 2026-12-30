@@ -1,5 +1,6 @@
 ﻿#include "RoadNetwork.hpp"
 #include "RoadPriority.hpp"
+#include "RightTurn.hpp"
 #include <array>
 #include <map>
 #include <limits>
@@ -51,6 +52,38 @@ namespace
 		};
 	}
 
+	/// @brief 新規接続と切り口更新で同じ方向・同じ制御点を使う。高速、短い継ぎ目、生活道路は従来形。
+	CubicBezier connectionPath(const RoadNetwork& roads, const RoadNode& node, const RoadEdge& from, const RoadEdge& to,
+		const CubicBezier& fromCurve, const CubicBezier& toCurve, int fromIndex, int toIndex)
+	{
+		const auto& lane = from.lanes[fromIndex];
+		const auto a = calcLaneEndpoint(fromCurve, from, lane, node.id);
+		const auto b = calcLaneEndpoint(toCurve, to, to.lanes[toIndex], node.id);
+		const double handle = connectionHandle(a.worldPos.distanceFrom(b.worldPos));
+		const CubicBezier curve{ a.worldPos, a.worldPos + (a.tangent * a.dirSign).normalized() * handle,
+			b.worldPos - (b.tangent * b.dirSign).normalized() * handle, b.worldPos };
+		if (node.type != NodeType::Intersection || node.attachments.size() < 3 || from.id == to.id
+			|| from.roadType != RoadType::Arterial || to.roadType != RoadType::Arterial
+			|| from.lanes.size() < 3 || to.lanes.size() < 2 || fromCurve.totalLength <= 0 || toCurve.totalLength <= 0
+			|| RoadPriority::through(roads, node)) { return curve; }
+		const float t = from.nodeA == node.id ? from.cutoffA / fromCurve.totalLength : 1.f - from.cutoffB / fromCurve.totalLength;
+		const double width = Math::Lerp(lane.offsetA_R - lane.offsetA_L, lane.offsetB_R - lane.offsetB_L, t);
+		if (a.dirSign * b.dirSign * a.tangent.xz().cross(b.tangent.xz()) >= -RightTurn::kStraightCos) { return curve; }
+		const float u = to.nodeA == node.id ? to.cutoffA / toCurve.totalLength : 1.f - to.cutoffB / toCurve.totalLength;
+		const auto& destination = to.lanes[toIndex];
+		const double offset = destination.centerAt(u);
+		double inner = offset;
+		for (const auto& other : to.lanes)
+		{
+			if (other.dir != destination.dir || !other.allows(TransportMode::Road)
+				|| (other.op != OpState::Open && other.op != OpState::Provisional)
+				|| other.type == LaneType::KeepOut || other.type == LaneType::TrafficIsland
+				|| other.type == LaneType::ParkingBay || other.type == LaneType::EmergencyStop) { continue; }
+			if ((other.centerAt(u) - inner) * b.dirSign > 0) { inner = other.centerAt(u); }
+		}
+		const Vec2 reference = b.worldPos.xz() + tangentToRight(b.tangent).xz() * (inner - offset);
+		return RightTurn::path(curve, node.position.xz(), width, reference);
+	}
 }
 
 HashTable<int, Vec2> RoadNetwork::buildEdgeDirs(int nodeId) const
@@ -223,14 +256,6 @@ void RoadNetwork::rebuildLaneConnections(int nodeId, bool legacyTurns)
 		const auto toBez   = getBezier(to.edgeId);
 		if (!fromBez || !toBez) return;
 
-		const auto exitPt  = calcLaneEndpoint(*fromBez, *fromEdge, fromEdge->lanes[from.laneIndex], nodeId);
-		const auto entryPt = calcLaneEndpoint(*toBez,   *toEdge,   toEdge->lanes[to.laneIndex],     nodeId);
-
-		const double dist   = (exitPt.worldPos - entryPt.worldPos).length();
-		const double handle = connectionHandle(dist);
-		const Vec3 p1 = exitPt.worldPos  + (exitPt.tangent  * exitPt.dirSign).normalized()  * handle;
-		const Vec3 p2 = entryPt.worldPos - (entryPt.tangent * entryPt.dirSign).normalized() * handle;
-
 		LaneConnection conn;
 		const auto key = makeKey(from.edgeId, from.laneIndex, to.edgeId, to.laneIndex);
 		if (const auto it = oldKeyToId.find(key); it != oldKeyToId.end())
@@ -247,7 +272,7 @@ void RoadNetwork::rebuildLaneConnections(int nodeId, bool legacyTurns)
 		conn.fromLaneIndex = from.laneIndex;
 		conn.toEdgeId      = to.edgeId;
 		conn.toLaneIndex   = to.laneIndex;
-		conn.path          = CubicBezier{ exitPt.worldPos, p1, p2, entryPt.worldPos };
+		conn.path = connectionPath(*this, *node, *fromEdge, *toEdge, *fromBez, *toBez, from.laneIndex, to.laneIndex);
 		node->laneConnections << std::move(conn);
 	};
 
@@ -594,15 +619,7 @@ void RoadNetwork::updateLaneConnectionPaths(int nodeId)
 		if (conn.fromLaneIndex >= static_cast<int>(fromEdge->lanes.size())) continue;
 		if (conn.toLaneIndex   >= static_cast<int>(toEdge->lanes.size()))   continue;
 
-		const auto exitPt  = calcLaneEndpoint(*fromBez, *fromEdge, fromEdge->lanes[conn.fromLaneIndex], nodeId);
-		const auto entryPt = calcLaneEndpoint(*toBez,   *toEdge,   toEdge->lanes[conn.toLaneIndex],     nodeId);
-
-		const double dist   = (exitPt.worldPos - entryPt.worldPos).length();
-		const double handle = connectionHandle(dist);
-		const Vec3 p1 = exitPt.worldPos  + (exitPt.tangent  * exitPt.dirSign).normalized()  * handle;
-		const Vec3 p2 = entryPt.worldPos - (entryPt.tangent * entryPt.dirSign).normalized() * handle;
-
-		conn.path = CubicBezier{ exitPt.worldPos, p1, p2, entryPt.worldPos };
+		conn.path = connectionPath(*this, *node, *fromEdge, *toEdge, *fromBez, *toBez, conn.fromLaneIndex, conn.toLaneIndex);
 	}
 }
 

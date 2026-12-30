@@ -1086,6 +1086,64 @@ namespace
 			}
 		}
 	}
+
+	/// @brief 標示111の四つの弧と斜線。内向きに反る外周を扇形に分け、縞を各面内で切り抜く。
+	void paintCenter(JunctionGuidance::Paint& paint, const JunctionGuidance::Center& center)
+	{
+		using namespace JunctionGuidance::Detail;
+		const Vec2 p = center.point;
+		const double radius = Max(center.a.length(), center.b.length());
+		const Vec2 a = center.a.normalized(), b = center.b.normalized();
+		const Vec2 normal = (a + b * .45).normalized();
+		const double pitch = Min(.76, (Abs(normal.dot(center.a)) + Abs(normal.dot(center.b))) * .42);
+		constexpr int kSteps = 10;
+		constexpr double kBow = .36, kRim = .81;
+		const std::array<Vec2, 4> tips{ center.a, -center.b, -center.a, center.b };
+		for (size_t i = 0; i < tips.size(); ++i)
+		{
+			const Vec2 x = tips[i], y = tips[(i + 1) % tips.size()];
+			Vec2 last = x;
+			for (int step = 1; step <= kSteps; ++step)
+			{
+				const double t = static_cast<double>(step) / kSteps;
+				const Vec2 next = x.lerp(y, t) * (1 - kBow * t * (1 - t));
+				fillGuidance(paint.diamond, { p + last, p + next, p + next * kRim, p + last * kRim });
+				for (int j = -3; j <= 3; ++j)
+				{
+					Array<Vec2> slice{ p, p + last * kRim, p + next * kRim };
+					clip(slice, normal, p + normal * (pitch * (j - .19)));
+					clip(slice, -normal, p + normal * (pitch * (j + .19)));
+					fillGuidance(paint.diamond, slice);
+				}
+				last = next;
+			}
+
+			// 入口側から中心の直近内側へ回る短い矢印。対角線を延ばした横断予告記号にはしない。
+			const Vec2 from = x.normalized(), to = y.normalized();
+			const double scale = Clamp(radius * .65, 1., 1.45);
+			const Vec2 start = p + from * (radius + scale) + to * (.20 * scale);
+			const Vec2 tip = p + from * (radius - .25 * scale) + to * (1.07 * scale);
+			const Vec2 control = start - from * (.75 * scale) + to * (.24 * scale);
+			const Vec2 forward = (tip - control).normalized();
+			const Vec2 base = tip - forward * (.59 * scale);
+			const Vec2 wing = right(forward) * (.20 * scale);
+			fillGuidance(paint.arrows, { base + wing, tip, base - wing });
+			constexpr double kShaft = .085;
+			const Vec2 end = tip - forward * (.40 * scale);
+			Vec2 before = start;
+			Vec2 side = right((control - start).normalized()) * (kShaft * scale);
+			for (int step = 1; step <= kSteps; ++step)
+			{
+				const double t = static_cast<double>(step) / kSteps;
+				const Vec2 first = start.lerp(control, t), second = control.lerp(end, t);
+				const Vec2 after = first.lerp(second, t);
+				const Vec2 nextSide = right((second - first).normalized()) * (kShaft * scale);
+				fillGuidance(paint.arrows, { before + side, after + nextSide, after - nextSide, before - side });
+				before = after;
+				side = nextSide;
+			}
+		}
+	}
 }
 
 /// @brief 通常の路面と同じ高さの三角形へ投影する。中央の標示は白の一つの描画バッチにまとめる。
@@ -1095,7 +1153,7 @@ JunctionGuidance::Paint JunctionGuidance::meshes(const RoadNetwork& network, con
 	auto layout = JunctionGeometry::build(network, node.id, true, &world);
 	if (layout.asphalt.indices.isEmpty()) { return {}; }
 	const auto plan = build(network, node, layout);
-	if (plan.dashes.isEmpty() && plan.waits.isEmpty() && plan.islands.isEmpty() && plan.outlines.isEmpty()) { return {}; }
+	if (plan.dashes.isEmpty() && plan.waits.isEmpty() && plan.islands.isEmpty() && plan.outlines.isEmpty() && !plan.center) { return {}; }
 	if (!layout.elevated)
 	{
 		for (auto& vertex : layout.asphalt.vertices)
@@ -1122,8 +1180,9 @@ JunctionGuidance::Paint JunctionGuidance::meshes(const RoadNetwork& network, con
 	bars(paint.dashes, plan.dashes, kGuideWidth);
 	bars(paint.waits, plan.waits, kWaitWidth);
 	for (const auto& zone : plan.islands) { paintIsland(paint.islands, zone); }
+	if (plan.center) { paintCenter(paint, *plan.center); }
 	appendExtensions(layout.asphalt, network, node, world);
-	for (auto* mesh : { &paint.outlines, &paint.dashes, &paint.waits, &paint.islands })
+	for (auto* mesh : { &paint.outlines, &paint.dashes, &paint.waits, &paint.islands, &paint.diamond, &paint.arrows })
 	{
 		*mesh = RoadGeometry::projectMarking(*mesh, layout.asphalt);
 	}
@@ -1155,6 +1214,8 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildNodeCapLaneLines(
 		appendMeshData(paint.outlines, paint.dashes);
 		appendMeshData(paint.outlines, paint.waits);
 		appendMeshData(paint.outlines, paint.islands);
+		appendMeshData(paint.outlines, paint.diamond);
+		appendMeshData(paint.outlines, paint.arrows);
 		if (paint.outlines.indices.isEmpty()) { return {}; }
 		return { LaneLineBatch{ ColorF{ 1 }, paint.outlines } };
 	}
