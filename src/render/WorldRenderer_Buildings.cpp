@@ -918,6 +918,89 @@ namespace
 		}
 	}
 
+	/// @brief school_001 の敷地に合わせた校門、運動場、体育館と校舎の近景。正面は -Z、体育館は -X 側。
+	void appendSchoolGrounds(LandscapeGeometry& groups, Float3 origin, Float3 scale, float angle, uint32 seed)
+	{
+		const Vec2 side{Cos(angle), Sin(angle)}, rear{-side.y, side.x};
+		const Vec2 center{origin.x, origin.z};
+		constexpr int kWall = 145, kSteel = 142, kDark = 123, kPane = 135, kWhite = 141, kGreen = 132;
+		const auto box = [&](int material, double x, double y, double z, double w, double h, double d)
+		{
+			const Vec2 pos = center + side * (scale.x * x) + rear * (scale.z * z);
+			appendRotatedBox(groups[TreeGeometry::materialKey(material, center)], static_cast<float>(pos.x),
+				static_cast<float>(origin.y + y * scale.y), static_cast<float>(pos.y),
+				static_cast<float>(w * scale.x), static_cast<float>(h * scale.y), static_cast<float>(d * scale.z), angle);
+		};
+
+		// 既設の車止めの外側に門柱を置き、引き戸は塀側に引いて中央を開ける。
+		for (double sign : {-1., 1.})
+		{
+			box(kWall, sign * 3.96, 1.03, -24.4, .7, 2.05, .74);
+			box(kDark, sign * 3.96, 2.09, -24.4, .81, .12, .83);
+			box(kDark, sign * 3.96, 1.37, -24.79, .29, .85, .065);
+			box(kWall, sign * 14, .34, -24.4, 19.55, .66, .26);
+			for (int i = 0; i <= 10; ++i) { box(kDark, sign * (4.3 + i * 1.94), 1.17, -24.4, .068, 1.06, .068); }
+			for (double y : {.82, 1.21, 1.67}) { box(kDark, sign * 14, y, -24.4, 19.45, .067, .067); }
+			for (int i = 0; i < 16; ++i) { box(kDark, sign * (3.96 + i * .22), .9, -23.94, .062, 1.6, .07); }
+			box(kDark, sign * 5.61, 1.69, -23.94, 3.4, .09, .09);
+		}
+		box(kWall, 0, .71, 24., 48, 1.4, .16);
+
+		// 既設のゴールを結ぶミニコート。防球ネットはゴール裏に限り、校門から校舎へ抜ける通路を残す。
+		for (double x : {-3., 6., 15.}) { box(kWhite, x, .069, -13.5, .095, .018, 9.6); }
+		for (double z : {-18.3, -8.7}) { box(kWhite, 6., .069, z, 18.1, .018, .095); }
+		for (double x : {-5.9, 17.9})
+		{
+			for (int i = 0; i <= 24; ++i)
+			{
+				const bool pole = i % 8 == 0;
+				const double thickness = pole ? .126 : .018;
+				box(pole ? kDark : kGreen, x, 3.11, -19.5 + .5 * i, thickness, 6.12, thickness);
+			}
+			for (int i = 0; i <= 12; ++i)
+			{
+				const double thickness = i == 12 ? .068 : .018;
+				box(kGreen, x, .16 + .5 * i, -13.5, thickness, thickness, 12.);
+			}
+		}
+
+		// 体育館の高窓、出入口と折板屋根。長辺の採光窓は柱の間に納める。
+		const int trim = (seed & 1u) ? kGreen : kSteel;
+		for (double x : {-23.03, -8.97})
+		{
+			for (int i = 0; i < 6; ++i)
+			{
+				const double z = -14.7 + i * 3.47;
+				box(kPane, x, 5.86, z, .094, 1.74, 2.77);
+				box(kWhite, x, 5.86, z, .14, 1.75, .075);
+				box(trim, x, 4.93, z, .25, .16, 2.98);
+			}
+		}
+		for (double x : {-20.8, -17.6, -14.4, -11.2}) { box(kPane, x, 5.87, -16.55, 2.71, 1.73, .11); }
+		box(kPane, -16., 1.34, -16.57, 4.5, 2.63, .16);
+		box(trim, -16., 2.81, -17.23, 5.7, .22, 1.65);
+		for (int i = 0; i < 13; ++i) { box(kSteel, -23.2 + i * 1.2, 8.77, -6., .065, .088, 21.94); }
+
+		// 校舎の昇降口と屋上の立ち上がり。階段室と室外機の位置は校舎ごとに振り分ける。
+		box(kPane, -5., 1.48, 7.31, 5.95, 2.89, .26);
+		box(kWall, -5., 3.04, 6.41, 6.8, .28, 2.4);
+		for (double x : {-7.97, -2.03}) { box(kWall, x, 1.51, 5.62, .26, 2.95, .26); }
+		for (double z : {7.65, 20.35}) { box(kWall, 0, 11.26, z, 42., .51, .21); }
+		for (double x : {-20.89, 20.89}) { box(kWall, x, 11.26, 14., .21, .51, 12.62); }
+		const double stair = (seed & 2u) ? 14. : -14.;
+		box(kWall, stair, 12.47, 16., 5.4, 2.89, 4.4);
+		box(trim, stair, 13.98, 16., 5.8, .2, 4.8);
+		box(kDark, stair, 12.15, 13.76, 1.18, 2.19, .11);
+		box(kSteel, 0, 11.19, 16., Abs(stair) * 2., .24, .29);
+		for (int i = 0; i < 4; ++i)
+		{
+			const double x = -stair - 2.85 + 1.9 * i;
+			box(kWhite, x, 11.61, 16., 1.43, 1.2, 1.28);
+			box(kPane, x, 12.22, 16., .92, .046, .92);
+			box(kSteel, x, 11.67, 15.35, 1.18, .64, .054);
+		}
+	}
+
 	float targetBuildingModelHeight(BuildingType type)
 	{
 		// 2階建て住宅の階高と屋根を保つ。シミュレーション上の収容人数は変更しない。
@@ -3133,6 +3216,10 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 					(void)appendResidentialAccess(groups,world,input.accessRoads,chunk,col,row,b,{cx,cz},{{entrance,gy+(asset.ownEntrance ? .03f : static_cast<float>(FrontageGeometry::kStepHeight))}},*accessIndex,result.accessRecords);
 				}
 				const uint32 frontageHash = cellVisualHash(chunk.coord,col,row,7231);
+				if (b.type == BuildingType::School && variant == 0)
+				{
+					appendSchoolGrounds(groups, {cx, gy, cz}, buildingInstanceScale(b, asset.bounds, asset.scale, false), b.angle, frontageHash);
+				}
 				const bool roadside = b.type == BuildingType::Shop && !layout.paired() && isRoadsideShop(world, chunk, col, row);
 				for (const auto& item : layout)
 				{
