@@ -121,8 +121,21 @@ public:
 			? settings.roadMarkings_crosswalkSetback + result.crosswalk->length
 				+ (compact ? settings.roadMarkings_compactStopLineGap : settings.roadMarkings_stopLineGap)
 			: settings.roadMarkings_stopLineWithoutCrosswalk;
-		// 両端の停止線の間に車が 1 台も入らない短い道路では、停止線を引かず従来の停止位置に任せる。
-		if (usable >= stopLine * 2 + kMinimumStorage) { result.stopLine = stopLine; }
+		// 反対側が優先道路の途中なら、そこに停止線の余白は要らない。横断歩道手前の停止位置を確保する。
+		const auto* far = network.getNode(edge.nodeA == nodeId ? edge.nodeB : edge.nodeA);
+		const auto through = far && edge.roadType == RoadType::Arterial ? RoadPriority::through(network,*far) : none;
+		const bool oneEnd = through && through->contains(edge.id);
+		// 片端だけなら乗用車一台と停止余裕を見込む。両端で対向車も待つ場合は従来の余裕を残す。
+		constexpr float kSingleCarStorage = 6.5f;
+		const float required = oneEnd ? stopLine + kSingleCarStorage : stopLine * 2 + kMinimumStorage;
+		if (usable >= required) { result.stopLine = stopLine; }
+		else if (controlled && result.crosswalk)
+		{
+			// 車を縞の上に止めるしかない長さなら、その端は停止線だけにする。
+			result.crosswalk = none;
+			const float plain = settings.roadMarkings_stopLineWithoutCrosswalk;
+			if (usable >= (oneEnd ? plain + kSingleCarStorage : plain * 2 + kMinimumStorage)) { result.stopLine = plain; }
+		}
 		return result;
 	}
 
@@ -214,7 +227,14 @@ private:
 		// 高速道路の 1 車線ランプも外側線・中央分離側の線を引く。
 		if (!bezier || (edge.lanes.size() < 2 && edge.roadType != RoadType::Expressway)) { return; }
 		// 停止線がある端では、中央線・車線境界線・外側線を停止線で止め、横断歩道の上を通さない。
-		const auto marginAt = [&](int nodeId) { return approachAt(network, edge, nodeId).stopLine.value_or(-0.1f); };
+		const auto marginAt = [&](int nodeId)
+		{
+			const auto entry = approachAt(network,edge,nodeId);
+			if (entry.stopLine) { return *entry.stopLine; }
+			// 短い街区や手動設定で停止線を引かない場合でも、縞模様を区画線で貫かない。
+			if (entry.crosswalk) { return GenerationSettings::get().roadMarkings_crosswalkSetback + entry.crosswalk->length; }
+			return -.1f;
+		};
 		const float begin = Max(0.0f, edge.cutoffA + marginAt(edge.nodeA));
 		const float end = Min(bezier->totalLength, bezier->totalLength - edge.cutoffB - marginAt(edge.nodeB));
 		if (end - begin < 0.2f) { return; }
