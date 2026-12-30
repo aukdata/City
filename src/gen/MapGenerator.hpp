@@ -83,20 +83,14 @@ private:
 	static Array<std::pair<int,int>> computeMSTSubset(
 		const Array<Settlement>& settlements, const Array<int>& indices);
 
-	/// @brief MST 上の最長パス(diameter)を求める
-	/// @return diameter パス上のインデックス列（indices 配列内のインデックス）
-	static Array<int> findMSTDiameter(
-		const Array<std::pair<int,int>>& mst, int nodeCount);
-
-	/// @brief 2点間の A* 道路を生成する共通ヘルパー
-	/// @param globalOccupied  既存道路が通過するワールド座標セル (cellSize=120m) のセット。
-	///                        生成後、新道路の通過セルが追加される。
-	/// @param outEdgeIds (optional) 生成されたエッジ ID を起点→終点順で追記
 	/// @brief 山地の川が刻む峡谷に沿う国道（国道41号の飛騨川沿いのような道）を通す。
 	/// @details 両岸が高い河道の連続区間を探し、緩い側の岸に沿った中継点を A* でつなぐ。
 	///   下流端は既存道路へ、上流端は近ければ地図端へ接続し、国道として登録する。
 	static void generateMountainRoutes(const World& world, RoadNetwork& network, HashSet<int64>& globalOccupied);
 
+	/// @brief 2点間の A* 道路を生成する共通ヘルパー
+	/// @param globalOccupied 既存道路と新道路が通過するワールド座標セルの集合。
+	/// @param outEdgeIds 生成したエッジを起点から終点の順で追記する。
 	static void buildRoadSegment(
 		const World& world, RoadNetwork& network,
 		int startNodeId, Vec3 startPos, int endNodeId, Vec3 endPos,

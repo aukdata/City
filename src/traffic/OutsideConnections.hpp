@@ -10,6 +10,9 @@
 ///   保存データは持たず、道路網から毎回求める。プレイヤーが地図端まで延ばした道路も同じ扱いになる。
 namespace OutsideConnections
 {
+	/// @brief 地図端に残す車両の出入りに必要な最小区間長 [m]。IC 取付道路の分割判定でも使う。
+	inline constexpr double kMinimumEdgeLength = 30;
+
 	/// @brief 1 つの出入口。流入車線は地図内へ向かう向き、流出車線は地図外へ向かう向き。
 	struct Connection
 	{
@@ -60,7 +63,7 @@ namespace OutsideConnections
 			const auto* edge = graph.getEdge(edgeId);
 			if (!edge || (edge->nodeA != node.id && edge->nodeB != node.id)) { ++d.missingEdge; continue; }
 			if (!edge->isRoadbedBuilt()) { ++d.unbuilt; continue; }
-			if (edge->length < 30) { ++d.short_; continue; }
+			if (edge->length < kMinimumEdgeLength) { ++d.short_; continue; }
 			Connection connection;
 			connection.nodeId = node.id; connection.edgeId = edgeId; connection.position = node.position;
 			connection.roadType = edge->roadType; connection.atNodeA = edge->nodeA == node.id;

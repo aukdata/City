@@ -2,6 +2,7 @@
 #include "DistrictRoads.hpp"
 #include "RoadNodeIndex.hpp"
 #include "StreetProfile.hpp"
+#include "RoadAlignment.hpp"
 #include "StationAccess.hpp"
 #include "SettlementFringe.hpp"
 #include "IndustrialLayout.hpp"
@@ -587,12 +588,19 @@ namespace DistrictRoads
 			return out;
 		}
 
-		/// @brief Ordered membership retained while an interior regional span is replaced.
+		/// @brief 広域生成で地図を横断する都市間幹線に割り当てる番号帯。
+		bool isThroughRoute(const RoadRoute& route)
+		{
+			return route.kind == RoadRouteKind::NationalRoute && route.number > 0 && route.number < 100;
+		}
+
+		/// @brief 市街地の生成で置き換える前の路線順と進行方向。
 		struct ClippedRoute
 		{
 			RoadRoute route;
 			Array<bool> reversed;
 			Array<bool> joinsPrevious;
+			HashTable<size_t, Array<int>> through; ///< 市内で選定済みの区間。キーは元の路線へ復帰する位置。
 		};
 
 		/// @brief Clip the old regional network to the actual rotated town boundary.
@@ -949,7 +957,7 @@ namespace DistrictRoads
 			int startNodeId,
 			int goalNodeId,
 			const HashTable<int, Array<GridAdjEdge>>& graph,
-			float turnPenalty)
+			float turnPenalty, Array<int>* throughNodes = nullptr)
 		{
 			if (startNodeId < 0 || goalNodeId < 0 || startNodeId == goalNodeId) return {};
 			if (!graph.contains(startNodeId) || !graph.contains(goalNodeId)) return {};
@@ -1029,8 +1037,17 @@ namespace DistrictRoads
 						dirIn = safeNormalized(dirIn, Vec2{ 1.0f, 0.0f });
 						dirOut = safeNormalized(dirOut, Vec2{ 1.0f, 0.0f });
 						const double dot = dirIn.dot(dirOut);
-						if (dot < 0.999) penalty += turnPenalty;
-						if (dot < -0.5)  penalty += turnPenalty; // Uターン抑制
+						if (throughNodes)
+						{
+							constexpr double kMinimumTurnCosine = -.25;
+							if (dot < kMinimumTurnCosine) { continue; }
+							penalty = turnPenalty * (1 - Clamp(dot, -1.0, 1.0));
+						}
+						else
+						{
+							if (dot < 0.999) { penalty += turnPenalty; }
+							if (dot < -0.5) { penalty += turnPenalty; }
+						}
 					}
 
 					const double nextCost = cost + adj.length + penalty;
@@ -1051,14 +1068,16 @@ namespace DistrictRoads
 			for (int64 curKey = bestGoalKey; curKey != startKey; )
 			{
 				const auto itParent = parent.find(curKey);
-				if (itParent == parent.end() || itParent->second.parentKey < 0 || itParent->second.edgeId < 0)
+				if (itParent == parent.end() || itParent->second.parentKey < 0 || (!throughNodes && itParent->second.edgeId < 0))
 				{
 					edgePath.clear();
 					break;
 				}
-				edgePath << itParent->second.edgeId;
+				if (throughNodes) { *throughNodes << decodeCur(curKey); }
+				if (itParent->second.edgeId >= 0) { edgePath << itParent->second.edgeId; }
 				curKey = itParent->second.parentKey;
 			}
+			if (throughNodes) { *throughNodes << startNodeId; throughNodes->reverse(); }
 			edgePath.reverse();
 			return edgePath;
 		}
@@ -1091,7 +1110,8 @@ namespace DistrictRoads
 					Array<int> replacement;
 					if (!current.isEmpty() && previousExit!=entry && removed && !originalGap)
 					{
-						replacement=findGridPathTurnPenalty(network,previousExit,entry,graph,GenerationSettings::get().districtRoads_turnPenalty);
+						if (const auto match = saved.through.find(i); match != saved.through.end()) { replacement = match->second; }
+						else { replacement = findGridPathTurnPenalty(network, previousExit, entry, graph, GenerationSettings::get().districtRoads_turnPenalty); }
 						if (replacement.any([&](int member) { return used.contains(member); })) { replacement.clear(); }
 					}
 					if (!current.isEmpty() && (originalGap || (previousExit!=entry && replacement.isEmpty())))
@@ -1108,6 +1128,22 @@ namespace DistrictRoads
 				}
 				if (!current.isEmpty()) { fragments << std::move(current); }
 				if (fragments.isEmpty()) { network.removeRoute(saved.route.id); continue; }
+				if (fragments.size() > 1 && isThroughRoute(saved.route))
+				{
+					// 通り抜けられない場合も道路自体は残す。同じ幹線番号を離れた区間へ複製しない。
+					size_t longest = 0;
+					double bestLength = 0;
+					for (size_t i = 0; i < fragments.size(); ++i)
+					{
+						double length = 0;
+						for (const int id : fragments[i]) { length += network.getEdge(id)->length; }
+						if (length > bestLength) { longest = i; bestLength = length; }
+					}
+					DBG_LOG(U"[RegionalRoute] number={} fragments={} kept={:.0f}m reason=noConnectedStreet"_fmt(
+						saved.route.number, fragments.size(), bestLength));
+					if (longest != 0) { std::swap(fragments.front(), fragments[longest]); }
+					fragments.resize(1);
+				}
 				if (auto* route=network.getRoute(saved.route.id)) { route->edgeIds=std::move(fragments.front()); }
 				for (size_t i=1; i<fragments.size(); ++i)
 				{
@@ -1483,14 +1519,27 @@ namespace DistrictRoads
 				return d;
 			};
 
+			// 枝道の方が偶然直線に近くても、同じ通過国道の二方向を町割の基準にする。
+			const auto throughPair = [&](int a, int b)
+			{
+				const auto& routes = network.getEdge(b)->routeIds;
+				return network.getEdge(a)->routeIds.any([&](int id)
+				{
+					const auto* route = network.getRoute(id);
+					return route && isThroughRoute(*route) && routes.contains(id);
+				});
+			};
+			bool through = false;
 			double bestOpp = 1.0;
 			for (size_t i = 0; i < kaidoAtts.size(); ++i)
 			{
 				for (size_t j = i + 1; j < kaidoAtts.size(); ++j)
 				{
 					const double opp = dirFromCenter(kaidoAtts[i]).dot(dirFromCenter(kaidoAtts[j]));
-					if (opp < bestOpp)
+					const bool pair = throughPair(kaidoAtts[i], kaidoAtts[j]);
+					if ((pair && !through) || (pair == through && opp < bestOpp))
 					{
+						through = pair;
 						bestOpp = opp;
 						edgeA = kaidoAtts[i];
 						edgeB = kaidoAtts[j];
@@ -1561,6 +1610,139 @@ namespace DistrictRoads
 				previous=height;
 			}
 			return true;
+		}
+
+		/// @brief 切り取った通過国道の両側から、同じ幹線へ入る交差点とその間の経路を同時に選ぶ。
+		/// @details 外周の各点への取付費を仮の辺として加える。最寄りの入口を別々に決めてから
+		///   格子を結ぶと、大通りから一街区だけ外れた入口で直角に二度曲がることになる。
+		Array<int> connectThroughStreet(const World& world, RoadNetwork& network,
+			const MapGenerator::Settlement& town, const HashTable<int, Array<GridAdjEdge>>& grid,
+			const HashSet<int>& reserved, const HashSet<int>& used,
+			int start, int end, int before, int after)
+		{
+			constexpr double kReach = 500, kMinimumArm = 20, kCollectorCost = 1.5, kLocalCost = 6;
+			constexpr double kTurnCost = 360, kMaxDetour = 1.65, kMinLaneWidth = 2.4;
+			const auto& settings = GenerationSettings::get();
+			const auto position = [&](int id) { return network.getNode(id)->position; };
+			const Vec2 span = (position(end) - position(start)).xz();
+			if (span.length() < settings.districtRoads_minimumBlockWidth) { return {}; }
+			const Vec2 axis = span.normalized();
+			HashTable<int, Array<GridAdjEdge>> graph;
+			for (const auto& [node, arms] : grid)
+			{
+				for (auto arm : arms)
+				{
+					const auto* edge = network.getEdge(arm.edgeId);
+					if (!edge || used.contains(edge->id) || edge->farmAccess || edge->leveeRoad || !edge->hasRoadLanes()
+						|| edge->lanes.size() < 2 || edge->lanes.front().dir == edge->lanes.back().dir
+						|| edge->lanes.front().nominalWidth < kMinLaneWidth || UrbanMosaic::inherited(network, *edge)) { continue; }
+					const Vec2 step = (position(arm.toNodeId) - position(node)).xz();
+					const double progress = axis.dot(step);
+					if (progress < -step.length() * .5) { continue; }
+					// 用地を広げる必要のある街路は高く見積もり、既存の大通り・集散道路を優先する。
+					const bool local = edge->roadType != RoadType::Arterial;
+					if (local)
+					{
+						if (edge->roadType != RoadType::LocalRoad || edge->useElevation || edge->tunnel || !edge->routeIds.isEmpty()) { continue; }
+						const auto curve = network.getBezier(edge->id);
+						if (!curve || !RoadAlignment::respectsLimits(*curve, RoadType::Arterial)) { continue; }
+					}
+					const double factor = local ? kLocalCost : edge->lanes.size() >= 4 ? 1 : kCollectorCost;
+					arm.length = static_cast<float>(arm.length * factor + Max(0.0, -progress) * kLocalCost);
+					graph[node] << arm;
+				}
+			}
+
+			const auto approaches = [&](int source, int incoming, bool entering)
+			{
+				const Vec3 from = position(source);
+				const auto* edge = network.getEdge(incoming);
+				const Vec2 forward = safeNormalized((from - (edge->nodeA == source ? edge->ctrlA : edge->ctrlB)).xz());
+				// 枝の整理で幹線の端が内側へ移ったときも、外から直接届く交差点を使う。
+				for (const auto& [id, arms] : grid)
+				{
+					const auto* node = network.getNode(id);
+					if (!node || reserved.contains(id) || arms.size() >= 4) { continue; }
+					const Vec3 to = node->position;
+					const Vec2 step = (to - from).xz();
+					const double length = step.length();
+					if (length < kMinimumArm || length > kReach || (entering ? axis : -axis).dot(step) <= 0) { continue; }
+					const double alignment = forward.dot(step / length);
+					if (alignment < 0 || !availableArm(network, id, -step / length)
+						|| !segmentFitsTerrain(world, from, to)) { continue; }
+					const CubicBezier curve{ from, from + (to - from) / 3, to - (to - from) / 3, to };
+					const double cost = RoadAlignment::constructionCost(world, { curve }, RoadType::Arterial);
+					if (!std::isfinite(cost) || RoadAlignment::maximumClearance(world, { curve }) > settings.roads_maximumGeneratedViaductHeight) { continue; }
+					// 取付道がほかの街区や城址を横断する候補は除く。
+					const Line approach{ from.xz(), to.xz() };
+					if (town.plan.civic)
+					{
+						const auto local = [&](Vec3 p)
+						{
+							const Vec2 delta = p.xz() - town.center;
+							return Vec2{ delta.dot(town.gridAxisX), delta.dot(town.gridAxisZ) };
+						};
+						if (Line{ local(from), local(to) }.intersects(town.plan.civic->stretched(kMinimumArm))) { continue; }
+					}
+					bool blocked = false;
+					for (const auto& [other, adjacent] : grid)
+					{
+						if (other == id) { continue; }
+						for (const auto& arm : adjacent)
+						{
+							if (arm.toNodeId == id || arm.toNodeId < other) { continue; }
+							if (approach.intersects(Line{ position(other).xz(), position(arm.toNodeId).xz() }))
+							{
+								blocked = true;
+								break;
+							}
+						}
+						if (blocked) { break; }
+					}
+					if (blocked) { continue; }
+					const double accessCost = cost * kCollectorCost + kTurnCost * (1 - alignment);
+					graph[entering ? source : id] << GridAdjEdge{ entering ? id : source, -1, static_cast<float>(accessCost) };
+				}
+			};
+			approaches(start, before, true);
+			approaches(end, after, false);
+			graph.try_emplace(end);
+			Array<int> nodes;
+			auto edges = findGridPathTurnPenalty(network, start, end, graph, static_cast<float>(kTurnCost), &nodes);
+			// 節点列だけに、未建設の取付道2本分の始点・終点も含まれる。
+			if (edges.isEmpty() || nodes.size() != edges.size() + 3) { return {}; }
+			HashSet<int> visited;
+			double length = 0;
+			for (size_t i = 0; i < nodes.size(); ++i)
+			{
+				if (!visited.insert(nodes[i]).second) { return {}; }
+				if (i > 0) { length += position(nodes[i - 1]).distanceFrom(position(nodes[i])); }
+			}
+			if (length > span.length() * kMaxDetour) { return {}; }
+
+			const bool wide = town.plan.scale == 0 && Max(town.plan.halfExtent.x, town.plan.halfExtent.y) > settings.districtRoads_mainArterialTownSize;
+			const auto profile = GeneratedStreet::describe(wide ? GeneratedStreet::Role::MainArterial : GeneratedStreet::Role::Collector);
+			const auto attach = [&](int a, int b)
+			{
+				const Vec3 p = position(a), q = position(b);
+				return network.addEdge(a, b, p + (q - p) / 3, q - (q - p) / 3, RoadType::Arterial, profile.lanes);
+			};
+			const auto first = attach(start, nodes[1]);
+			if (!first) { return {}; }
+			const auto last = attach(nodes[nodes.size() - 2], end);
+			if (!last) { network.removeEdge(*first); return {}; }
+			edges.insert(edges.begin(), *first);
+			edges << *last;
+			for (const int id : edges)
+			{
+				auto& edge = *network.getEdge(id);
+				if (id == *first || id == *last || edge.roadType != RoadType::Arterial
+					|| (!edge.tunnel && !edge.useElevation && edge.lanes.size() < static_cast<size_t>(profile.lanes)))
+				{
+					GeneratedStreet::apply(edge, profile);
+				}
+			}
+			return edges;
 		}
 
 		/// @brief 駅と拠点を、確定した町割の街区の中央へ合わせる。
@@ -2485,8 +2667,44 @@ namespace DistrictRoads
 			Array<int> connectedOuterGridPoints;
 			HashSet<int> connectedOuterSet;
 			Array<int> newlyAddedArterials;
+			// 一・二桁国道は枝道より先に、元の路線順で対応する入口と出口の組を確保する。
+			HashSet<int> trunkEntrances, trunkStreets;
+			for (auto& saved : clippedRoutes)
+			{
+				const auto& route = saved.route;
+				if (!isThroughRoute(route)) { continue; }
+				Optional<size_t> previous;
+				for (size_t i = 0; i < route.edgeIds.size(); ++i)
+				{
+					if (!saved.joinsPrevious[i]) { previous.reset(); }
+					const auto* next = network.getEdge(route.edgeIds[i]);
+					if (!next) { continue; }
+					const auto prior = previous;
+					previous = i;
+					if (!prior || *prior + 1 == i) { continue; }
+					const auto* last = network.getEdge(route.edgeIds[*prior]);
+					const int start = saved.reversed[*prior] ? last->nodeA : last->nodeB;
+					const int end = saved.reversed[i] ? next->nodeB : next->nodeA;
+					if (start == end || trunkEntrances.contains(start) || trunkEntrances.contains(end)) { continue; }
+					auto path = connectThroughStreet(world, network, settlement, gridGraph,
+						connectedOuterSet, trunkStreets, start, end, last->id, next->id);
+					if (path.isEmpty()) { continue; }
+					trunkEntrances.insert(start);
+					trunkEntrances.insert(end);
+					for (const int entry : { network.getEdge(path.front())->nodeB, network.getEdge(path.back())->nodeA })
+					{
+						connectedOuterSet.insert(entry);
+						connectedOuterGridPoints << entry;
+					}
+					for (const int id : path) { trunkStreets.insert(id); }
+					newlyAddedArterials.append(path);
+					saved.through.emplace(i, std::move(path));
+				}
+			}
+			const size_t trunkGateways = connectedOuterGridPoints.size();
 			for (const int arterialNodeId : arterialWorkNodes)
 			{
+				if (trunkEntrances.contains(arterialNodeId)) { continue; }
 				const RoadNode* src = network.getNode(arterialNodeId);
 				if (!src) continue;
 
@@ -2582,6 +2800,7 @@ namespace DistrictRoads
 		{
 			for (size_t j = i + 1; j < connectedOuterGridPoints.size(); ++j)
 			{
+				if (j < trunkGateways && i + 1 == j) { continue; }
 				const int startNodeId = connectedOuterGridPoints[i];
 				const int goalNodeId = connectedOuterGridPoints[j];
 				const Array<int> edgePath = findGridPathTurnPenalty(
@@ -2611,7 +2830,7 @@ namespace DistrictRoads
 					const int edgeId=findEdgeBetweenNodes(network,a,b);
 					if (auto* edge=network.getEdge(edgeId))
 					{
-						if (!perimeter) { GeneratedStreet::apply(*edge,GeneratedStreet::describe(plan.scale==2 ? GeneratedStreet::Role::Regional
+						if (!perimeter && !trunkStreets.contains(edgeId)) { GeneratedStreet::apply(*edge,GeneratedStreet::describe(plan.scale==2 ? GeneratedStreet::Role::Regional
 						: (plan.scale!=0 || Max(halfExtent.x,halfExtent.y)<=GenerationSettings::get().districtRoads_mainArterialTownSize ? GeneratedStreet::Role::Collector : GeneratedStreet::Role::MainArterial))); }
 						newlyAddedArterials << edgeId;
 					}
@@ -2725,6 +2944,12 @@ namespace DistrictRoads
 				++shortRuns;
 				for (const int id:component)
 				{
+					const auto* road = network.getEdge(id);
+					if (road && road->routeIds.any([&](int routeId)
+						{
+							const auto* route = network.getRoute(routeId);
+							return route && isThroughRoute(*route);
+						})) { continue; }
 					if (auto* edge=network.getEdge(id))
 					{
 						GeneratedStreet::apply(*edge,GeneratedStreet::describe(GeneratedStreet::Role::Local));

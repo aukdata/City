@@ -1,5 +1,6 @@
 ﻿#include "TestCases.hpp"
 #include "TestRunner.hpp"
+#include "RegionalRouteTests.hpp"
 #include "src/world/World.hpp"
 #include "src/gen/SettlementPlacement.hpp"
 #include "src/gen/SettlementNames.hpp"
@@ -19,6 +20,7 @@
 
 void registerGenerationRevisionTests(TestRunner& runner)
 {
+	RegionalRouteTests::registerTests(runner);
 	runner.add(U"GenerationRevision.Benchmark", [](TestContext& context)
 	{
 		World world;

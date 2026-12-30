@@ -132,59 +132,139 @@ Array<std::pair<int,int>> MapGenerator::computeMSTSubset(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// MST diameter（最長パス）
+// 都市間の通過国道
 // ─────────────────────────────────────────────────────────────────────────────
 
-Array<int> MapGenerator::findMSTDiameter(
-	const Array<std::pair<int,int>>& mst, int nodeCount)
+namespace
 {
-	// 最小木の主幹線候補を得るため、2 回 BFS で最長パスを抽出する。
-	if (nodeCount <= 1) return { 0 };
-
-	// 隣接リスト
-	Array<Array<int>> adj(nodeCount);
-	for (const auto& [u, v] : mst)
+	/// @brief 実際に両都市へ届いた幹線。都市番号は中心都市の配列内の位置。
+	struct CityLink
 	{
-		adj[u] << v;
-		adj[v] << u;
-	}
-
-	// BFS で最遠点を見つける
-	auto bfs = [&](int start) -> std::pair<int, Array<int>>
-	{
-		Array<int> dist(nodeCount, -1);
-		Array<int> parent(nodeCount, -1);
-		std::queue<int> q;
-		q.push(start);
-		dist[start] = 0;
-		int farthest = start;
-
-		while (!q.empty())
-		{
-			const int u = q.front(); q.pop();
-			for (const int v : adj[u])
-			{
-				if (dist[v] >= 0) continue;
-				dist[v] = dist[u] + 1;
-				parent[v] = u;
-				q.push(v);
-				if (dist[v] > dist[farthest])
-					farthest = v;
-			}
-		}
-
-		// パスを復元
-		Array<int> path;
-		for (int cur = farthest; cur >= 0; cur = parent[cur])
-			path << cur;
-		path.reverse();
-		return { farthest, path };
+		int from, to;
+		Array<int> edges;
 	};
 
-	// 2回BFS: 任意→最遠u、u→最遠v
-	const auto [u, _] = bfs(0);
-	const auto [v, path] = bfs(u);
-	return path;
+	/// @brief 建設できた最小木の各経路を比較。主要都市を多く通り、端から端へ進み続ける軸を選ぶ。
+	Array<int> throughCities(const Array<CityLink>& links, const Array<Vec2>& centers)
+	{
+		constexpr double kCityWeight = 12000, kTurnWeight = 10000, kMaxDetour = 1.5;
+		Array<Array<int>> neighbors(centers.size());
+		for (const auto& link : links)
+		{
+			neighbors[link.from] << link.to;
+			neighbors[link.to] << link.from;
+		}
+		Array<int> best{ 0 };
+		double bestScore = 0;
+		for (int start = 0; start < static_cast<int>(centers.size()); ++start)
+		{
+			Array<Array<int>> pending{ Array<int>{ start } };
+			while (!pending.isEmpty())
+			{
+				auto path = std::move(pending.back());
+				pending.pop_back();
+				for (const int next : neighbors[path.back()])
+				{
+					if (path.size() > 1 && next == path[path.size() - 2]) { continue; }
+					pending << path;
+					pending.back() << next;
+				}
+				if (path.back() <= start) { continue; }
+
+				const Vec2 span = centers[path.back()] - centers[start];
+				double length = 0, turns = 0;
+				Vec2 previous{ 0, 0 };
+				bool forward = true;
+				for (size_t i = 1; i < path.size(); ++i)
+				{
+					const Vec2 leg = centers[path[i]] - centers[path[i - 1]];
+					if (leg.dot(span) <= 0 || leg.dot(previous) < 0) { forward = false; break; }
+					length += leg.length();
+					if (i > 1) { turns += 1 - previous.dot(leg.normalized()); }
+					previous = leg.normalized();
+				}
+				if (!forward || length > span.length() * kMaxDetour) { continue; }
+				// 配置順の先頭は平野の最大都市。距離が同程度ならこの都市を経由する。
+				const double score = span.length() + kCityWeight * (path.size() + path.contains(0)) - kTurnWeight * turns;
+				if (score > bestScore) { bestScore = score; best = path; }
+			}
+		}
+		return best;
+	}
+
+	/// @brief 町からの進行方向と、海・尾根の横断を考慮した地図端の行き先。
+	struct BorderExit
+	{
+		int side;
+		Vec3 point;
+		double cost;
+	};
+
+	Array<BorderExit> borderExits(const World& world, Vec3 city, Vec2 forward, const Optional<int>& excluded)
+	{
+		constexpr double kStep = 512, kMinRun = 300, kDirectionCost = 22000;
+		constexpr double kWaterCost = 4, kSlopeCost = 3, kCornerMargin = 200;
+		constexpr int kSamples = 32;
+		const auto& settings = GenerationSettings::get();
+		const double inset = settings.network_borderInset;
+		const double grade = RoadDesignLimits::forType(RoadType::Arterial).maximumGrade;
+		const auto height = [&](Vec2 p) { return world.sampleHeight(static_cast<float>(p.x), static_cast<float>(p.y)); };
+		Array<BorderExit> exits;
+		for (int side = 0; side < 4; ++side)
+		{
+			if (excluded && *excluded == side) { continue; }
+			const bool xSide = side < 2;
+			const double boundary = side % 2 == 0 ? inset : WORLD_SIZE - inset;
+			const double perpendicular = boundary - (xSide ? city.x : city.z);
+			const double along = xSide ? city.z : city.x;
+			const double normal = xSide ? forward.x : forward.y;
+			const auto consider = [&](double coordinate)
+			{
+				if (coordinate < kCornerMargin || coordinate > WORLD_SIZE - kCornerMargin) { return; }
+				const Vec2 point = xSide ? Vec2{ boundary, coordinate } : Vec2{ coordinate, boundary };
+				const Vec2 delta = point - city.xz();
+				const double run = delta.length();
+				if (run < kMinRun) { return; }
+				const double alignment = forward.isZero() ? Abs(perpendicular) / run : forward.dot(delta / run);
+				if (alignment < 0) { return; }
+				const double level = height(point);
+				if (level <= world.waterPlanningHeight(point.x, point.y) + settings.crossings_waterBankMargin
+					|| Abs(level - city.y) > grade * run) { return; }
+				double cost = run + kDirectionCost * (1 - alignment);
+				double previous = city.y;
+				for (int i = 1; i <= kSamples; ++i)
+				{
+					const Vec2 p = city.xz() + delta * (static_cast<double>(i) / kSamples);
+					const double ground = height(p);
+					if (ground <= world.waterPlanningHeight(p.x, p.y)) { cost += kWaterCost * run / kSamples; }
+					cost += kSlopeCost * Abs(ground - previous) / grade;
+					previous = ground;
+				}
+				exits << BorderExit{ side, { point.x, level, point.y }, cost };
+			};
+			consider(along);
+			if (normal * perpendicular > 0) { consider(along + perpendicular * (xSide ? forward.y : forward.x) / normal); }
+			for (double at = kStep; at < WORLD_SIZE; at += kStep) { consider(at); }
+		}
+		exits.stable_sort_by([](const BorderExit& a, const BorderExit& b) { return a.cost < b.cost; });
+		return exits;
+	}
+
+	/// @brief 通過国道に1〜99号、支線に101〜400号を割り当てる。既存の国道番号は予約済み。
+	void designateNationalRoad(RoadNetwork& roads, Array<int> edges, uint64 seed, bool through)
+	{
+		if (edges.isEmpty()) { return; }
+		const int first = through ? 1 : 101, count = through ? 99 : 300;
+		const int offset = static_cast<int>(UrbanMorphology::mix(seed) % count);
+		for (int i = 0; i < count; ++i)
+		{
+			const int number = first + (offset + i) % count;
+			if (roads.routes().any([&](const RoadRoute& route)
+				{ return route.id >= 0 && route.kind == RoadRouteKind::NationalRoute && route.number == number; })) { continue; }
+			roads.addRoute(RoadRouteKind::NationalRoute, U"国道{}号"_fmt(number), std::move(edges), number);
+			return;
+		}
+	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -366,8 +446,6 @@ void MapGenerator::buildRoadSegment(
 	const float ex = static_cast<float>(endPos.x);
 	const float ez = static_cast<float>(endPos.z);
 
-	const float minX = Min(sx, ex) - kMargin;
-	const float minZ = Min(sz, ez) - kMargin;
 	const float maxX = Max(sx, ex) + kMargin;
 	const float maxZ = Max(sz, ez) + kMargin;
 
@@ -376,6 +454,27 @@ void MapGenerator::buildRoadSegment(
 	                     : (dist > GenerationSettings::get().network_mediumRouteThreshold) ? GenerationSettings::get().network_mediumRoutingCell
 	                     : RoadPathfinder::defaultCellSize();
 
+	const bool trunk = roadType == RoadType::Arterial && lanes >= 4;
+	if (trunk)
+	{
+		// 中継点はすべて新規。既存の両端にも空きがある区間だけ着工し、片側だけの道路を残さない。
+		for (const int endpoint : { startNodeId, endNodeId })
+		{
+			const auto* node = network.getNode(endpoint);
+			if (!node || node->attachments.size() >= RoadNetwork::kMaxEdgesPerNode) { return; }
+		}
+	}
+	// 地図端10mの終点が120mセルの中心に丸められて地図外になると、平野でも探索に失敗する。
+	// 外端のセルを内側にそろえる。目標点自体は動かさない。
+	const auto origin = [&](float lower, float upper)
+	{
+		if (!trunk) { return lower - kMargin; }
+		if (lower < cellSize) { return 0.0f; }
+		if (upper > WORLD_SIZE - cellSize) { return WORLD_SIZE - Ceil((WORLD_SIZE - lower + kMargin) / cellSize) * cellSize; }
+		return lower - kMargin;
+	};
+	const float minX = origin(Min(sx, ex), Max(sx, ex));
+	const float minZ = origin(Min(sz, ez), Max(sz, ez));
 	const int pfW = Max(2, static_cast<int>(Ceil((maxX - minX) / cellSize)));
 	const int pfH = Max(2, static_cast<int>(Ceil((maxZ - minZ) / cellSize)));
 
@@ -403,18 +502,23 @@ void MapGenerator::buildRoadSegment(
 	pf.setRoadType(roadType);
 	const Array<Point> path = pf.findPath(gs, ge, forbiddenStartDirs, forbiddenGoalDirs, localOccupied);
 
-	if (path.isEmpty() || path.size()<2)
+	Optional<RoadAlignment::Result> selected;
+	if (path.size() >= 2)
+	{
+		auto points = pf.samplePath(path, sampleStep);
+		points.front() = startPos;
+		points.back() = endPos;
+		selected = RoadAlignment::fitTerrain(world, points, roadType);
+	}
+	else if (!trunk)
 	{
 		DBG_LOG(U"[RoadGeneration] no feasible coarse path from={} to={}"_fmt(startNodeId,endNodeId));
 		return;
 	}
-	Array<Vec3> wps=pf.samplePath(path,sampleStep);
-	wps.front()=startPos; wps.back()=endPos;
-	Optional<RoadAlignment::Result> selected=RoadAlignment::fitTerrain(world,wps,roadType);
 	const double maximumHeight=GenerationSettings::get().roads_maximumGeneratedViaductHeight;
 	if (selected && RoadAlignment::maximumClearance(world,selected->curves)>maximumHeight) { selected.reset(); }
 	// 距離による検証の省略をしない。成立しない粗い回廊は地形・方位・高さを再探索する。
-	if (!selected || selected->cost>distance*RoadConstructionCost::Earthwork())
+	if (!selected || selected->cost > distance * (trunk ? 1.0 : RoadConstructionCost::Earthwork()))
 	{
 		RouteSearches uncached;
 		if (const auto& route=(routeSearches ? *routeSearches : uncached).find(world,{startPos,endPos,roadType}); route && (!selected || route->cost<selected->cost)) { selected=route; }
@@ -428,6 +532,19 @@ void MapGenerator::buildRoadSegment(
 	{
 		if (const auto natural=RoadAlignment::meander(world,selected->curves,roadType);
 			natural && natural->cost<selected->cost*kMeanderCostLimit && RoadAlignment::maximumClearance(world,natural->curves)<=maximumHeight) { selected=natural; }
+	}
+	// 平坦地の最安線形が1本の長い直線でも、沿道の町村が途中で取り付ける節点を残す。
+	if (trunk && selected->curves.size() == 1 && selected->curves.front().totalLength > cellSize)
+	{
+		auto curve = selected->curves.front();
+		selected->curves.clear();
+		for (int parts = static_cast<int>(Ceil(curve.totalLength / cellSize)); parts > 1; --parts)
+		{
+			auto [piece, rest] = curve.split(1.0f / parts);
+			selected->curves << piece;
+			curve = rest;
+		}
+		selected->curves << curve;
 	}
 	int previous=startNodeId;
 	for (size_t i=0; i<selected->curves.size(); ++i)
@@ -454,7 +571,7 @@ void MapGenerator::buildRoadSegment(
 // ─────────────────────────────────────────────────────────────────────────────
 
 void MapGenerator::generateGlobalRoads(
-	[[maybe_unused]] uint64 seed,
+	uint64 seed,
 	const Array<Settlement>& settlements,
 	const World& world,
 	RoadNetwork& network,
@@ -501,176 +618,83 @@ void MapGenerator::generateGlobalRoads(
 	// =====================================================================
 	swStep.restart();
 
-	// 国道指定用の edge ID 収集
-	Array<int> chainEdges;   // diameter チェーンの連続 edge 群
-	Array<int> frontExtEdges; // diameter.front() 側の map 延伸 (城下町 → map edge 順で格納)
-	Array<int> backExtEdges;  // diameter.back() 側の map 延伸
-	Array<Array<int>> branchRoutes;  // MST 枝線 (diameter に含まれないもの)
-
-	if (castleTownIdx.size() >= 2)
+	// 最小木は市同士の接続候補。探索に失敗した区間を飛び越えて同じ路線にはしない。
+	if (!castleTownIdx.isEmpty())
 	{
-		// 城下町のみで MST を計算
-		auto castleTownMST = computeMSTSubset(settlements, castleTownIdx);
-
-		// MST 上の diameter（最長パス）を求める
-		Array<int> diameter = findMSTDiameter(castleTownMST, static_cast<int>(castleTownIdx.size()));
-
-		// diameter 上のノードをセットに登録（枝線判定用）
-		HashSet<int> diameterSet;
-		for (const int di : diameter)
-			diameterSet.insert(di);
-
+		constexpr int kTrunkLanes = 4, kExitAttempts = 3;
+		constexpr double kExitSeparation = 1500;
+		const auto tree = computeMSTSubset(settlements, castleTownIdx);
+		const auto townNode = [&](int i) { return nodeIds[castleTownIdx[i]]; };
+		const auto position = [&](int i) { return network.getNode(townNode(i))->position; };
+		Array<Vec2> centers;
+		for (const int index : castleTownIdx) { centers << settlements[index].center; }
+		Array<RouteSearches::Request> requests;
+		for (const auto& [a, b] : tree) { requests << RouteSearches::Request{ position(a), position(b), RoadType::Arterial }; }
+		routeSearches->prepare(world, requests);
+		Array<CityLink> links;
+		for (const auto& [a, b] : tree)
 		{
-			Array<RouteSearches::Request> requests;
-			const auto request = [&](int a, int b)
-			{
-				const RoadNode* from = network.getNode(nodeIds[castleTownIdx[a]]);
-				const RoadNode* to = network.getNode(nodeIds[castleTownIdx[b]]);
-				if (from && to) { requests << RouteSearches::Request{ from->position, to->position, RoadType::Arterial }; }
-			};
-			for (size_t i = 0; i + 1 < diameter.size(); ++i) { request(diameter[i], diameter[i + 1]); }
-			for (const auto& [parent, child] : castleTownMST) { if (!diameterSet.contains(parent) || !diameterSet.contains(child)) { request(parent, child); } }
-			routeSearches->prepare(world, requests);
-		}
-		// diameter チェーンを A* で接続
-		for (int i = 0; i + 1 < static_cast<int>(diameter.size()); ++i)
-		{
-			const int si = castleTownIdx[diameter[i]];
-			const int ei = castleTownIdx[diameter[i + 1]];
-			const RoadNode* sn = network.getNode(nodeIds[si]);
-			const RoadNode* en = network.getNode(nodeIds[ei]);
-			if (!sn || !en) continue;
-
-			buildRoadSegment(world, network,
-				nodeIds[si], sn->position, nodeIds[ei], en->position,
-				RoadType::Arterial, 4, globalOccupied,
-				{}, {}, &chainEdges);
+			CityLink link{ a, b, {} };
+			buildRoadSegment(world, network, townNode(a), position(a), townNode(b), position(b),
+				RoadType::Arterial, kTrunkLanes, globalOccupied, {}, {}, &link.edges);
+			if (!link.edges.isEmpty()) { links << std::move(link); }
 		}
 
-		// MST 枝線（diameter に含まれない城下町 → diameter 上の親へ接続）
-		for (const auto& [parentLocal, childLocal] : castleTownMST)
-		{
-			if (diameterSet.contains(parentLocal) && diameterSet.contains(childLocal))
-				continue;  // diameter 上の辺は既に処理済み
-
-			const int si = castleTownIdx[parentLocal];
-			const int ei = castleTownIdx[childLocal];
-			const RoadNode* sn = network.getNode(nodeIds[si]);
-			const RoadNode* en = network.getNode(nodeIds[ei]);
-			if (!sn || !en) continue;
-
-			Array<int> branchEdges;
-			buildRoadSegment(world, network,
-				nodeIds[si], sn->position, nodeIds[ei], en->position,
-				RoadType::Arterial, 4, globalOccupied,
-				{}, {}, &branchEdges);
-			if (!branchEdges.isEmpty())
-				branchRoutes << std::move(branchEdges);
-		}
-		// diameter 両端からマップ外端への幹線延伸。幹線の二桁国道は地図の外から外へ通る（両端は別の辺）。
-		const float worldSize = WORLD_SIZE;
-		const int endIndices[2] = { diameter.front(), diameter.back() };
-		int usedSide = -1;
-		for (int ei2 = 0; ei2 < 2; ++ei2)
-		{
-			const int di = endIndices[ei2];
-			const int si = castleTownIdx[di];
-			const RoadNode* sn = network.getNode(nodeIds[si]);
-			const RoadNode* other = network.getNode(nodeIds[castleTownIdx[endIndices[1 - ei2]]]);
-			if (!sn) continue;
-
-			const float sx = static_cast<float>(sn->position.x);
-			const float sz = static_cast<float>(sn->position.z);
-
-			// 反対側の端から離れる向きに最も開いた辺を選ぶ（近さも少し考える）。もう一方の端と同じ辺は使わない。
-			const Vec2 away = other ? Vec2{ sx - other->position.x, sz - other->position.z }.normalized() : Vec2{ 0, 0 };
-			const std::array<std::pair<Vec2, float>, 4> sides{ { { Vec2{ -1, 0 }, sx }, { Vec2{ 1, 0 }, worldSize - sx }, { Vec2{ 0, -1 }, sz }, { Vec2{ 0, 1 }, worldSize - sz } } };
-			int side = 0; double bestScore = -1e18;
-			for (int k = 0; k < 4; ++k)
-			{
-				if (k == usedSide) { continue; }
-				const double score = sides[k].first.dot(away) - sides[k].second / worldSize;
-				if (score > bestScore) { bestScore = score; side = k; }
-			}
-			usedSide = side;
-
-			float edgeX, edgeZ;
-			if (side == 0)        { edgeX = 0.0f;      edgeZ = sz; }
-			else if (side == 1)   { edgeX = worldSize;  edgeZ = sz; }
-			else if (side == 2)   { edgeX = sx;         edgeZ = 0.0f; }
-			else                  { edgeX = sx;         edgeZ = worldSize; }
-
-			// マップ端に少し余裕を持たせる（10m内側）
-			edgeX = Clamp(edgeX, GenerationSettings::get().network_borderInset, worldSize - GenerationSettings::get().network_borderInset);
-			edgeZ = Clamp(edgeZ, GenerationSettings::get().network_borderInset, worldSize - GenerationSettings::get().network_borderInset);
-
-			const float ey = world.sampleHeight(edgeX, edgeZ);
-			const Vec3 edgePos{ edgeX, ey, edgeZ };
-			const int edgeNodeId = network.addNode(edgePos, NodeType::Endpoint);
-
-			Array<int>& extOut = (ei2 == 0) ? frontExtEdges : backExtEdges;
-			buildRoadSegment(world, network,
-				nodeIds[si], sn->position, edgeNodeId, edgePos,
-				RoadType::Arterial, 4, globalOccupied,
-				{}, {}, &extOut);
-		}
-	}
-	else if (castleTownIdx.size() == 1)
-	{
-		// 城下町が1つだけ → 最も近い辺と、その反対の辺の両方へ延ばし、地図の外から外へ通す。
-		const float worldSize = WORLD_SIZE;
-		const int si = castleTownIdx[0];
-		const RoadNode* sn = network.getNode(nodeIds[si]);
-		if (sn)
-		{
-			const Vec3 town = sn->position;
-			const float sx = static_cast<float>(town.x);
-			const float sz = static_cast<float>(town.z);
-			const float inset = GenerationSettings::get().network_borderInset;
-			const bool horizontal = Min(sx, worldSize - sx) <= Min(sz, worldSize - sz);
-			const bool nearLow = horizontal ? sx <= worldSize - sx : sz <= worldSize - sz;
-			for (const bool low : { nearLow, !nearLow })
-			{
-				const float ex = horizontal ? (low ? inset : worldSize - inset) : sx;
-				const float ez = horizontal ? sz : (low ? inset : worldSize - inset);
-				const float ey = world.sampleHeight(ex, ez);
-				const Vec3 ep{ ex, ey, ez };
-				const int enid = network.addNode(ep, NodeType::Endpoint);
-				Array<int>& extOut = low == nearLow ? frontExtEdges : backExtEdges;
-				buildRoadSegment(world, network, nodeIds[si], town, enid, ep,
-					RoadType::Arterial, 4, globalOccupied,
-					{}, {}, &extOut);
-			}
-		}
-	}
-
-	// Layer 1 幹線を国道として登録
-	// 主要国道: frontExt (逆順) + chain + backExt を 1 本の route として
-	{
+		const auto path = throughCities(links, centers);
 		Array<int> mainRoute;
-		mainRoute.reserve(frontExtEdges.size() + chainEdges.size() + backExtEdges.size());
-		// frontExt は 城下町→map_edge 順で格納されているので、route 先頭に持ってくるには逆順
-		for (int i = static_cast<int>(frontExtEdges.size()) - 1; i >= 0; --i)
-			mainRoute << frontExtEdges[i];
-		for (const int eid : chainEdges)    mainRoute << eid;
-		for (const int eid : backExtEdges)  mainRoute << eid;
-
-		if (!mainRoute.isEmpty())
+		for (size_t i = 1; i < path.size(); ++i)
 		{
-			// 地図を貫く幹線は二桁国道（10〜99 号）。並行する高速道路はこの番号を路線番号に使う。
-			const int number = Random(10, 99);
-			network.addRoute(RoadRouteKind::NationalRoute, U"国道{}号"_fmt(number), std::move(mainRoute), number);
+			for (auto& link : links)
+			{
+				if (link.from == path[i] && link.to == path[i - 1]) { link.edges.reverse(); }
+				else if (link.from != path[i - 1] || link.to != path[i]) { continue; }
+				mainRoute.append(link.edges);
+				link.edges.clear();
+				break;
+			}
 		}
+
+		// 直前の都市間区間の延長上を優先。海側や峠で不成立なら、別の陸地の候補を試す。
+		Optional<int> usedSide;
+		Vec2 opposite{ 0, 0 };
+		int extensions = 0;
+		for (const bool front : { true, false })
+		{
+			const int town = front ? path.front() : path.back();
+			const Vec3 from = position(town); // addNode でノードの配列が再確保される前にコピーする。
+			const Vec2 forward = path.size() == 1 ? opposite
+				: (centers[town] - centers[front ? path[1] : path[path.size() - 2]]).normalized();
+			Array<Vec2> tried;
+			for (const auto& exit : borderExits(world, from, forward, usedSide))
+			{
+				if (tried.any([&](Vec2 p) { return p.distanceFrom(exit.point.xz()) < kExitSeparation; })) { continue; }
+				if (tried.size() >= kExitAttempts) { break; }
+				tried << exit.point.xz();
+				const int end = network.addNode(exit.point, NodeType::Endpoint);
+				Array<int> extension;
+				buildRoadSegment(world, network, townNode(town), from, end, exit.point,
+					RoadType::Arterial, kTrunkLanes, globalOccupied, {}, {}, &extension);
+				if (extension.isEmpty()) { network.removeNode(end); continue; }
+				if (front) { mainRoute.insert(mainRoute.begin(), extension.rbegin(), extension.rend()); }
+				else { mainRoute.append(extension); }
+				usedSide = exit.side;
+				opposite = (from - exit.point).xz().normalized();
+				++extensions;
+				break;
+			}
+		}
+
+		// 片側で止まった街道は支線。地図端同士を結ぶ一本だけを高速道路の番号の候補にする。
+		designateNationalRoad(network, std::move(mainRoute), seed, extensions == 2);
+		int branches = 0;
+		for (auto& link : links)
+		{
+			if (link.edges.isEmpty()) { continue; }
+			designateNationalRoad(network, std::move(link.edges), seed + ++branches, false);
+		}
+		DBG_LOG(U"[Roads] Layer1 cities={} links={}/{} throughCities={} exits={} branches={}"_fmt(
+			centers.size(), links.size(), tree.size(), path.size(), extensions, branches));
 	}
-	// 支線国道（MST 枝線）
-	for (auto& br : branchRoutes)
-	{
-		if (!br.isEmpty())
-			network.addRoute(RoadRouteKind::NationalRoute, U"", std::move(br));
-	}
-	DebugLog::print(U"[Roads] Layer1 国道指定: main={} branches={}"_fmt(
-		(chainEdges.size() + frontExtEdges.size() + backExtEdges.size() > 0 ? 1 : 0),
-		branchRoutes.size()));
 
 	generateMountainRoutes(world, network, globalOccupied);
 
@@ -1022,6 +1046,27 @@ void MapGenerator::generateDistrictRoads(
 	}
 
 	LeveeRoad::generate(seed,world,network);
+
+	// 入口の拡幅・街区分割・郊外の減車線を反映した最終断面で、交差点の両方向の接続を作り直す。
+	HashSet<int> trunkNodes;
+	for (const auto& route : network.routes())
+	{
+		if (route.id < 0 || route.kind != RoadRouteKind::NationalRoute || route.number < 1 || route.number > 99) { continue; }
+		for (const int id : route.edgeIds)
+		{
+			if (auto* edge = network.getEdge(id))
+			{
+				edge->laneVehicles.resize(edge->lanes.size());
+				trunkNodes.insert(edge->nodeA);
+				trunkNodes.insert(edge->nodeB);
+			}
+		}
+	}
+	for (const int id : trunkNodes)
+	{
+		network.updateNodeCutoffs(id);
+		network.rebuildLaneConnections(id);
+	}
 
 	Array<int> emptyNodes;
 	for (const auto& node : network.nodes())

@@ -1,5 +1,6 @@
 ﻿#include "ExpresswayNetwork.hpp"
 #include "../road/PierLayout.hpp"
+#include "../traffic/OutsideConnections.hpp"
 #include "../road/RoadEnvironment.hpp"
 #include "ExpresswayCrossSection.hpp"
 #include "GenerationSettings.hpp"
@@ -2134,19 +2135,18 @@ namespace
 		return best;
 	}
 
-	/// @brief 高速道路の路線番号。並行する二桁国道の番号を取る（E19 中央道と国道19号、E20 と国道20号のように）。
-	/// @details 二桁国道（10〜99 号）のうち、高速道路から 4km 以内で向きがそろう区間の長さが最も長いものを選ぶ。
-	///   二桁国道が並行しなければ、近くで平行する他の国道、それもなければ種から決める。
+	/// @brief 高速道路の路線番号。並行する一・二桁国道の番号を取る。
+	/// @details 高速道路から4km以内で向きがそろう延長が最も長いものを選び、なければ近くの他の国道、種の順に使う。
 	int routeNumber(const RoadNetwork& roads, const Line& line, uint64 seed, const HashSet<int>& used)
 	{
 		int best = 0; double bestScore = 0;
-		for (const bool twoDigit : { true, false })
+		for (const bool trunk : { true, false })
 		{
 			for (const auto& route : roads.routes())
 			{
 				if (route.id < 0 || route.kind != RoadRouteKind::NationalRoute || route.number <= 0 || used.contains(route.number)) { continue; }
-				if (twoDigit != (route.number >= 10 && route.number <= 99)) { continue; }
-				const double reach = twoDigit ? 4000 : 1500;
+				if (trunk != (route.number <= 99)) { continue; }
+				const double reach = trunk ? 4000 : 1500;
 				double parallel = 0;
 				for (const int id : route.edgeIds)
 				{
@@ -2218,6 +2218,129 @@ namespace ExpresswayNetwork
 		for (const StringView suffix : { U"自動車道", U"高速道路", U"高速" }) { if (result.ends_with(suffix)) { result = result.substr(0, result.size() - suffix.size()); } }
 		if (result.size() > 1 && result.ends_with(U"市")) { result.pop_back(); }
 		return result.isEmpty() ? String{ U"中央" } : result;
+	}
+
+	/// @brief 料金所から順に、分割後の交差点で実際に出入りできる国道を探す。立体交差は含めない。
+	static int connectedNationalRoute(const RoadNetwork& roads, const Array<int>& ids)
+	{
+		for (const int id : ids)
+		{
+			const auto* edge = roads.getEdge(id);
+			if (!edge) { continue; }
+			const auto& moves = roads.getNode(edge->nodeB)->laneConnections;
+			for (const auto& turn : moves)
+			{
+				if (turn.fromEdgeId != id) { continue; }
+				const auto* arm = roads.getEdge(turn.toEdgeId);
+				if (!arm) { continue; }
+				for (const int routeId : arm->routeIds)
+				{
+					const auto* route = roads.getRoute(routeId);
+					if (!route || route->kind != RoadRouteKind::NationalRoute || route->number <= 0) { continue; }
+					if (moves.any([&](const LaneConnection& back)
+					{
+						const auto* from = roads.getEdge(back.fromEdgeId);
+						return back.toEdgeId == id && from && from->routeIds.contains(routeId);
+					})) { return route->number; }
+				}
+			}
+		}
+		return 0;
+	}
+
+	Optional<int> connectAccess(RoadNetwork& roads, const World& world, int outer, Vec2 outward,
+		const RoadSpans& motorway, Array<int>& accessEdges, StringView name)
+	{
+		const auto& c = settings();
+		RoadEdge connector;
+		connector.roadType = RoadType::Arterial;
+		GeneratedStreet::apply(connector, GeneratedStreet::describe(GeneratedStreet::Role::Street16));
+		struct Target { int node; double score; };
+		const auto* terminal = roads.getNode(outer);
+		if (!terminal) { return none; }
+		const Vec3 outerPosition = terminal->position;
+		// 失敗した接続先のすぐ隣は同じ理由で失敗しやすいので、離れた接続先へ順に替える。
+		Array<Vec2> tried;
+		HashSet<int> cutsOutside;
+		for (const double radius : { c.expressway_accessConnectRadius, c.expressway_accessConnectRadius * 4 })
+		{
+			Array<Target> targets;
+			Array<int> outsideEnds;
+			for (const auto& candidate : roads.nodes())
+			{
+				if (candidate.id < 0 || candidate.id == outer || candidate.attachments.isEmpty() || cutsOutside.contains(candidate.id)) { continue; }
+				// 地図端の出入口に直結すると、分岐点になって外部流入が失われる。
+				if (candidate.attachments.size() == 1 && OutsideConnections::borderDistance(candidate.position) <= c.traffic_outsideBorderDistance)
+				{
+					const auto* edge = roads.getEdge(candidate.attachments.front().edgeId);
+					if (edge && edge->hasRoadLanes() && edge->length >= OutsideConnections::kMinimumEdgeLength)
+					{
+						outsideEnds << candidate.id;
+						continue;
+					}
+				}
+				const double distance = flat(candidate.position).distanceFrom(flat(outerPosition));
+				if (distance > radius || distance < 30) { continue; }
+				bool ordinary = false, arterial = false;
+				for (const auto& attachment : candidate.attachments)
+				{
+					const auto* edge = roads.getEdge(attachment.edgeId);
+					if (!edge || edge->roadType == RoadType::Expressway || edge->useElevation || !edge->hasRoadLanes() || accessEdges.contains(edge->id)) { ordinary = false; break; }
+					ordinary = true; arterial |= edge->roadType == RoadType::Arterial;
+				}
+				if (!ordinary) { continue; }
+				const double toward = (flat(candidate.position) - flat(outerPosition)).normalized().dot(outward);
+				targets << Target{ candidate.id, distance * (arterial ? .6 : 1.0) * (toward > -.2 ? 1.0 : 2.5) };
+			}
+			targets.sort_by([](const Target& a, const Target& b) { return a.score < b.score; });
+			constexpr double kTargetSeparation = 300;
+			constexpr int kAttemptsPerRadius = 8;
+			int attempts = 0;
+			for (const Target& target : targets)
+			{
+				if (attempts >= kAttemptsPerRadius) { break; }
+				const Vec3 goal = roads.getNode(target.node)->position;
+				if (tried.any([&](Vec2 point) { return point.distanceFrom(flat(goal)) < kTargetSeparation; })) { continue; }
+				tried << flat(goal);
+				++attempts;
+				const auto found = RoadAlignment::find(world, outerPosition, goal, RoadType::Arterial, 30000);
+				const bool blocked = found && motorway.blocks(found->curves, connector.totalWidth() * .5, world);
+				if (!found || blocked) { DBG_LOG(U"[ExpresswayAccess] name={} target=({:.0f},{:.0f}) reason={}"_fmt(name, goal.x, goal.z, blocked ? U"crosses-mainline" : U"no-route")); continue; }
+
+				// 端部に届き得る線形だけを仮設し、交差分割で残る実弧長を判定する。高架や曲線の近接だけでは棄却しない。
+				constexpr float kSnap = .5f;
+				const double inset = c.traffic_outsideBorderDistance + OutsideConnections::kMinimumEdgeLength + kSnap;
+				Optional<RoadNetwork> trial;
+				if (!outsideEnds.isEmpty() && found->curves.any([&](const CubicBezier& curve)
+				{
+					return !insideWorld(flat(curve.p0), inset) || !insideWorld(flat(curve.p1), inset)
+						|| !insideWorld(flat(curve.p2), inset) || !insideWorld(flat(curve.p3), inset);
+				})) { trial.emplace(roads); }
+				auto& network = trial ? *trial : roads;
+				auto ids = RoadAutoPlace::buildAlignment(network, world, found->curves, connector, kSnap);
+				if (ids.isEmpty()) { DBG_LOG(U"[ExpresswayAccess] name={} target=({:.0f},{:.0f}) reason=placement"_fmt(name, goal.x, goal.z)); continue; }
+				for (const int id : ids) { network.getEdge(id)->edgeState = EdgeState::Open; }
+				network.resolveIntersections(*std::min_element(ids.begin(), ids.end()), &ids);
+				if (trial && outsideEnds.any([&](int nodeId)
+				{
+					const auto* node = std::as_const(network).getNode(nodeId);
+					if (!node || node->attachments.size() != 1) { return true; }
+					const auto* edge = std::as_const(network).getEdge(node->attachments.front().edgeId);
+					return !edge || edge->length < OutsideConnections::kMinimumEdgeLength;
+				}))
+				{
+					DBG_LOG(U"[ExpresswayAccess] name={} target=({:.0f},{:.0f}) reason=outside-end"_fmt(name, goal.x, goal.z));
+					// 分割位置は少しの向きの違いでも変わるため、同じ接続先だけを再試行から外す。
+					cutsOutside.insert(target.node);
+					tried.pop_back();
+					continue;
+				}
+				if (trial) { roads = std::move(*trial); }
+				for (const int id : ids) { if (auto* edge = roads.getEdge(id)) { edge->edgeState = EdgeState::Open; accessEdges << id; } }
+				return connectedNationalRoute(roads, ids);
+			}
+		}
+		return none;
 	}
 
 	Summary generate(uint64 seed, World& world, RoadNetwork& roads, const Array<MapGenerator::Settlement>& settlements)
@@ -2489,7 +2612,6 @@ namespace ExpresswayNetwork
 		}
 
 		// ---- IC（トランペット型: 遠い側の流出はループ、連絡路は本線を跨いで料金所へ） ----
-		HashSet<int> mainlineSet(mainlineEdges.begin(), mainlineEdges.end());
 		// ---- 変速車線: 分流点の手前に減速車線、合流点の先に加速車線（平行式、すり付け付き） ----
 		// 本線エッジごとに A 端・B 端の変速車線の幅を集め、路側設備を作り直すときに断面へ反映する。
 		HashTable<int, std::pair<float, float>> auxiliary;
@@ -2550,19 +2672,6 @@ namespace ExpresswayNetwork
 			if (second) { places << placeOf(*second); }
 			return places;
 		};
-		// 取付道路の行き先の節点を通る国道の番号（なければ 0）。出口の標識に添える。
-		const auto nationalRouteAt = [&](int node) -> int
-		{
-			for (const auto& route : roads.routes())
-			{
-				if (route.id < 0 || route.kind != RoadRouteKind::NationalRoute || route.number <= 0) { continue; }
-				if (route.edgeIds.any([&](int id) { const auto* edge = roads.getEdge(id); return edge && (edge->nodeA == node || edge->nodeB == node); })) { return route.number; }
-			}
-			return 0;
-		};
-		RoadEdge connector;
-		connector.roadType = RoadType::Arterial;
-		GeneratedStreet::apply(connector, GeneratedStreet::describe(GeneratedStreet::Role::Street16));
 		for (size_t index = 0; index < routes.size(); ++index)
 		{
 			auto& route = routes[index];
@@ -2713,55 +2822,7 @@ namespace ExpresswayNetwork
 				const int outer = roads.addNode(lift(outerPoint, groundAt(world, outerPoint)), NodeType::Joint);
 				const auto accessId = addBypass(roads, middle, nearTerminal, ExpresswayCrossSection::BypassVariant::OneOne, accessEdges);
 				addBypass(roads, outer, middle, ExpresswayCrossSection::BypassVariant::OneOne, accessEdges);
-				struct Target { int node; double score; };
-				const Vec3 outerPosition = roads.getNode(outer)->position;
-				// 取付道路は近い一般道へつなぐ。町から離れた IC は探索半径を 4 倍まで広げる。
-				bool connected = false;
-				Optional<int> connectedNode;
-				// 失敗した接続先のすぐ隣は同じ理由で失敗しやすいので、離れた接続先へ順に替える。
-				Array<Vec2> tried;
-				for (const double radius : { c.expressway_accessConnectRadius, c.expressway_accessConnectRadius * 4 })
-				{
-					if (connected) { break; }
-					Array<Target> targets;
-					for (const auto& candidate : roads.nodes())
-					{
-						if (candidate.id < 0 || candidate.attachments.isEmpty()) { continue; }
-						bool ordinary = false, arterial = false;
-						for (const auto& attachment : candidate.attachments)
-						{
-							const auto* edge = roads.getEdge(attachment.edgeId);
-							if (!edge || mainlineSet.contains(edge->id) || edge->roadType == RoadType::Expressway || edge->useElevation || !edge->hasRoadLanes()) { ordinary = false; break; }
-							ordinary = true; arterial |= edge->roadType == RoadType::Arterial;
-						}
-						if (!ordinary || accessEdges.any([&](int id) { const auto* e = roads.getEdge(id); return e && (e->nodeA == candidate.id || e->nodeB == candidate.id); })) { continue; }
-						const double distance = flat(candidate.position).distanceFrom(flat(outerPosition));
-						if (distance > radius || distance < 30) { continue; }
-						const double toward = (flat(candidate.position) - flat(outerPosition)).normalized().dot(outward);
-						targets << Target{ candidate.id, distance * (arterial ? .6 : 1.0) * (toward > -.2 ? 1.0 : 2.5) };
-					}
-					targets.sort_by([](const Target& a, const Target& b) { return a.score < b.score; });
-					constexpr double kTargetSeparation = 300;
-					constexpr int kAttemptsPerRadius = 8;
-					int attempts = 0;
-					for (const Target& target : targets)
-					{
-						if (connected || attempts >= kAttemptsPerRadius) { break; }
-						const Vec3 goal = roads.getNode(target.node)->position;
-						if (tried.any([&](Vec2 point) { return point.distanceFrom(flat(goal)) < kTargetSeparation; })) { continue; }
-						tried << flat(goal);
-						++attempts;
-						const auto found = RoadAlignment::find(world, outerPosition, goal, RoadType::Arterial, 30000);
-						const bool blocked = found && motorway.blocks(found->curves, connector.totalWidth() * .5, world);
-						if (!found || blocked) { DBG_LOG(U"[ExpresswayAccess] name={} target=({:.0f},{:.0f}) reason={}"_fmt(ic.name, goal.x, goal.z, blocked ? U"crosses-mainline" : U"no-route")); continue; }
-						auto ids = RoadAutoPlace::buildAlignment(roads, world, found->curves, connector, .5f);
-						if (ids.isEmpty()) { DBG_LOG(U"[ExpresswayAccess] name={} target=({:.0f},{:.0f}) reason=placement"_fmt(ic.name, goal.x, goal.z)); continue; }
-						for (const int id : ids) { roads.getEdge(id)->edgeState = EdgeState::Open; }
-						roads.resolveIntersections(*std::min_element(ids.begin(), ids.end()), &ids);
-						for (const int id : ids) { if (auto* edge = roads.getEdge(id)) { edge->edgeState = EdgeState::Open; accessEdges << id; } }
-						connected = true; connectedNode = target.node;
-					}
-				}
+				const auto connectedRoute = connectAccess(roads, world, outer, outward, motorway, accessEdges, ic.name);
 				roads.addNamedDestination(nearTerminal, ic.name, ic.reading, 1);
 				++summary.interchanges;
 				const size_t farIndex = index * 2 + (townSide > 0 ? 0 : 1), nearIndex = index * 2 + (townSide > 0 ? 1 : 0);
@@ -2773,7 +2834,7 @@ namespace ExpresswayNetwork
 				for (const auto& [carriageway, signNode] : { std::pair{ farIndex, farSignNode }, std::pair{ nearIndex, nearSignNode } })
 				{
 					pendingSigns << ExitSigns{ .kind = ExitSigns::Kind::Interchange, .carriageway = carriageway, .index = signNode, .number = number, .fullName = ic.name,
-						.place = exitPlace, .destinations = destinations, .nationalRoute = connectedNode ? nationalRouteAt(*connectedNode) : 0 };
+						.place = exitPlace, .destinations = destinations, .nationalRoute = connectedRoute.value_or(0) };
 				}
 				builtExits[index] << BuiltExit{ s, number, exitPlace, placeOf(static_cast<size_t>(ic.town)) };
 				pendingMerges << std::pair{ farIndex, farWay.indexAt(stationOf(plan.farMerge)) } << std::pair{ nearIndex, nearWay.indexAt(stationOf(-plan.nearRamp)) };
@@ -2781,7 +2842,7 @@ namespace ExpresswayNetwork
 				divergeIndices[farIndex] << farSignNode;
 				divergeIndices[nearIndex] << nearSignNode;
 				DBG_LOG(U"[ExpresswayInterchange] name={} type=trumpet station={:.0f} townSide={} underpass={} connected={} plaza=({:.0f},{:.0f}) loop=({:.0f},{:.0f})"_fmt(
-					ic.name, s, townSide, geometry.underpass, connected, plazaPoint.x, plazaPoint.y, flat(loopTop).x, flat(loopTop).y));
+					ic.name, s, townSide, geometry.underpass, connectedRoute.has_value(), plazaPoint.x, plazaPoint.y, flat(loopTop).x, flat(loopTop).y));
 			}
 		}
 
