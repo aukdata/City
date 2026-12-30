@@ -544,31 +544,42 @@ void PedestrianNetwork::rebuild(
 		{
 			const auto& forecourt = *station.forecourt;
 			const RailwaySite::Frame surface{forecourt.origin,frame->along,frame->right};
-			const auto waypoint=[&](double x,double z)
+			const auto waypoint=[&](double x,double z,double lift=.14)
 			{
 				Vec3 p=surface.point(x,0,z);
-				p.y=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z))+.14;
+				p.y=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z))+lift;
 				return addNode(p);
 			};
-			const Vec3 offset=forecourt.streetAccess-forecourt.origin;
 			const double left=4.-forecourt.size.x;
-			if (RailwaySite::hasTransitCircle(forecourt) && offset.dot(surface.right)<left+2.4)
+			if (RailwaySite::hasTransitCircle(forecourt))
 			{
-				// 回転広場を横断せず、進入路の駅舎側の歩道を通り、屋根付きの通路から改札へ。
-				const auto curbZ=Clamp(offset.dot(surface.along)-4.55,1.,forecourt.size.y-1.);
-				const int curb=waypoint(offset.dot(surface.right),curbZ);
-				const int sideWalk=waypoint(left+1.,curbZ),corner=waypoint(left+1.,1.);
-				const int shelter=waypoint(left+RailwaySite::kTransitCircleWidth+4.,1.);
-				const int gate=waypoint(0,2.75);
-				addLink({*street,curb}); addLink({curb,sideWalk}); addLink({sideWalk,corner});
-				addLink({corner,shelter}); addLink({gate,doorway});
-				// ロータリーの反対側にも街路が接していれば、軒下と駅舎前を歩いて抜けられる。
-				// 道路の歩道上にある既存ノードだけに接続し、裏庭や建物の玄関には近道を作らない。
+				// 進入路が短辺に接続する場合も、車道の中心やロータリーの島を経由しない。
+				const auto circle=RailwaySite::transitCircle(surface,forecourt);
+				const auto walk=RailwaySite::transitWalk(circle);
+				const auto curbNode=nearestNode(surface.point(walk.curb.x,0,walk.curb.y),12.);
+				int previousWalk=curbNode.value_or(*street);
+				const int segments=Max(1,static_cast<int>(Ceil(walk.curb.distanceFrom(walk.landing)/3.)));
+				for (int stepIndex=0;stepIndex<=segments;++stepIndex)
+				{
+					const Vec2 at=walk.curb.lerp(walk.landing,static_cast<double>(stepIndex)/segments);
+					const int next=waypoint(at.x,at.y,.25);
+					addLink({previousWalk,next});
+					previousWalk=next;
+				}
+				if (walk.west)
+				{
+					const int corner=waypoint(left+1.2,1.2);
+					addLink({previousWalk,corner});
+					previousWalk=corner;
+				}
 				const double width=forecourt.size.x-RailwaySite::kTransitCircleWidth;
 				const double aisle=left+RailwaySite::kTransitCircleWidth+4.65;
+				const int shelter=waypoint(aisle,walk.far ? forecourt.size.y-1.2 : 1.2);
+				const int gate=waypoint(0,2.75);
 				const int branch=waypoint(aisle,3.);
-				addLink({shelter,branch});
-				const auto circle=RailwaySite::transitCircle(surface,forecourt);
+				addLink({previousWalk,shelter});
+				if (!walk.far) { addLink({shelter,branch}); }
+				addLink({gate,doorway});
 				const double stopZ=circle.bayZ(circle.stops/2)-3.91;
 				const int turn=waypoint(aisle,stopZ);
 				busNode=waypoint(circle.pavement.x+circle.pavement.w+1.,stopZ);
@@ -616,6 +627,7 @@ void PedestrianNetwork::rebuild(
 				}
 				else { addLink({branch,gate}); }
 				if (lastCross<stopZ && busSide!=turn) { addLink({busSide,turn}); busSide=turn; }
+				if (walk.far) { addLink({shelter,busSide}); }
 				if (width>=26.)
 				{
 					const auto port=[&](double x,bool far)

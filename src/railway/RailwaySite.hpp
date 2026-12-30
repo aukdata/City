@@ -90,6 +90,37 @@ namespace RailwaySite
 		return {pavement,radius,gate,span,Max(1,static_cast<int>(span/11.5)),street};
 	}
 
+	/// @brief 回転広場への進入路。敷地の確保幅は片側4.5m、駅寄りの1.35mを歩道に使う。
+	struct TransitWalk
+	{
+		static constexpr double outer=kTransitApproachWidth*.5+1.;
+		static constexpr double inner=outer-1.35;
+		Vec2 curb, landing; ///< 街路端から外周歩道に合流するまでの歩道中心。
+		double side;        ///< 進入路を街路へ向いて見た左右。
+		bool west, far;     ///< 外周の長辺から入るか、短辺なら改札の反対側か。
+	};
+
+	/// @brief 車道の向きに直交する方向に歩道を取り、広場外周の歩道との交点を求める。
+	[[nodiscard]] inline TransitWalk transitWalk(const TransitCircle& circle)
+	{
+		const Vec2 start{circle.pavement.center().x,circle.gateZ};
+		const Vec2 delta=circle.street-start;
+		const Vec2 direction=delta/Max(.001,delta.length());
+		const double depth=circle.pavement.h+4.8;
+		const bool west=circle.street.x<circle.pavement.x &&
+			Abs(delta.x)*circle.pavement.h>=Abs(delta.y)*circle.pavement.w;
+		const bool far=!west && delta.y>0;
+		const double side=far ? 1. : -1.;
+		const Vec2 curb=circle.street+Vec2{direction.y,-direction.x}*(side*(TransitWalk::inner+TransitWalk::outer)*.5);
+		const double end=far ? depth-1.2 : 1.2;
+		const double run=west ? (circle.pavement.x-1.2-curb.x)/Min(-.001,direction.x)
+			: (end-curb.y)/(far ? Max(.001,direction.y) : Min(-.001,direction.y));
+		Vec2 landing=curb+direction*Clamp(run,-delta.length(),0.);
+		if (west) { landing.x=circle.pavement.x-1.2; }
+		else { landing.y=end; }
+		return {curb,landing,side,west,far};
+	}
+
 	/// @brief 駅前広場の舗装・保護範囲。入口の位置はサイズ変更で動かさない。
 	ParcelGeometry::Quad forecourtFootprint(const Frame& station,const StationForecourt& forecourt);
 	/// @brief 地上・高架線路と施設の除草範囲。深いトンネル上の森林は残す。

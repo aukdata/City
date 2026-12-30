@@ -416,24 +416,40 @@ namespace RailFacilities
 			if (length > .1)
 			{
 				along /= length; const RailwaySite::Frame path{start,along,{along.z,0,-along.x}};
-				for (double z = 0; z < length + 1.3; z += 1)
+				const auto walk=RailwaySite::transitWalk(rotary);
+				const double inner=RailwaySite::TransitWalk::inner,outer=RailwaySite::TransitWalk::outer;
+				const double walkStart=(walk.landing-walk.curb).length();
+				const double lower=walk.side<0 ? -inner : -RailwaySite::kTransitApproachWidth*.5;
+				const double upper=walk.side>0 ? inner : RailwaySite::kTransitApproachWidth*.5;
+				// 街路の歩道は連続させる。斜めの進入路も白線と舗装を歩道の手前で止め、乗入れ部は舗石でつなぐ。
+				const double threshold=Max(0.,length-1.25);
+				for (double z = 0; z < length; z += 1)
 				{
 					const Vec3 delta = path.point(0,0,z + .5) - surface.origin;
 					const Vec2 local{delta.dot(surface.right),delta.dot(surface.along)};
 					if (circle.stretched(-.5).contains(local)) { continue; }
 					// 歩行者の広場を横切る向きにしか道がないときは、車道を引かず歩道だけでつなぐ。
 					if (local.x > circle.x + circle.w) { break; }
-					const double half=RailwaySite::kTransitApproachWidth*.5;
-					const double finish=Min(length+1.3,z+1.);
+					const double finish=Min(length,z+1.);
 					if (finish-z<.02) { continue; }
-					groundTile(geometry.parts[Asphalt],world,path,-half,half,z,finish,.205);
-					if (z+.6<length)
+					if (finish>threshold)
 					{
-						groundTile(geometry.parts[WhiteLine],world,path,-.075,.075,z,finish,.23);
-						for (const double side : {-1.,1.})
+						groundTile(geometry.parts[Paving],world,path,lower,upper,Max(z,threshold),finish,.195);
+					}
+					const double end=Min(finish,threshold);
+					if (end>z) { groundTile(geometry.parts[Asphalt],world,path,lower,upper,z,end,.205); }
+					if (z<length && finish>length-walkStart-.65)
+					{
+						const double curb=walk.side*inner;
+						groundTile(geometry.parts[Paving],world,path,Min(curb,walk.side*outer),Max(curb,walk.side*outer),z,finish,.24);
+						if (end>z) { groundTile(geometry.parts[Concrete],world,path,curb-.09,curb+.09,z,end,.29); }
+					}
+					if (end>z)
+					{
+						groundTile(geometry.parts[WhiteLine],world,path,-.075,.075,z,end,.23);
+						for (const double edge : {lower+.22,upper-.22})
 						{
-							const double edge=side*(half-.22);
-							groundTile(geometry.parts[WhiteLine],world,path,edge-.06,edge+.06,z,finish,.23);
+							groundTile(geometry.parts[WhiteLine],world,path,edge-.06,edge+.06,z,end,.23);
 						}
 					}
 				}
