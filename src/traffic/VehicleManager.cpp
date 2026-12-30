@@ -103,6 +103,7 @@ void VehicleManager::init(const SimGraph& simGraph, const RoadNetwork& network, 
 	m_busyParking.clear();
 	m_busReturns.clear(); m_busMerges.clear(); m_busArrivals.clear();
 	m_pedestrianCrossings.clear();
+	m_crossingSections.clear();
 	m_waitingPassengerCount=0;
 	m_spawnCredit = GenerationSettings::get().traffic_burst;
 	if (m_world) { m_buildingAccess.rebuild(*m_world, network, simGraph); }
@@ -560,6 +561,21 @@ void VehicleManager::advanceOnConnection(Vehicle& v, double dt,
 	}
 }
 
+/// @brief 進入元と退出先の横断歩道で歩行者に譲る。進路が未確定なら全方向の横断を待つ。
+bool VehicleManager::crossesPedestrians(const Vehicle& v,int nodeId,const SimGraph& graph) const
+{
+	if (!m_pedestrianCrossings.contains(nodeId)) { return false; }
+	if (m_crossingSections.empty() || m_crossingSections.contains(crossingKey(nodeId,v.currentEdge))) { return true; }
+	const auto* node=graph.getNode(nodeId);
+	if (!node) { return true; }
+	const int turn=findPlannedConnectionId(v,*node);
+	for (const auto& connection : node->laneConnections)
+	{
+		if (connection.id==turn) { return m_crossingSections.contains(crossingKey(nodeId,connection.toEdgeId)); }
+	}
+	return true;
+}
+
 /// @brief OnLane 状態の車両を IDM + 交通制御で進める
 void VehicleManager::advanceOnLane(Vehicle& v, double dt,
                                    const SimGraph& simGraph, const RoadNetwork& network)
@@ -639,7 +655,7 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 			}
 		}
 	}
-	if (m_pedestrianCrossings.contains(exitNId) && distToStop > 0)
+	if (distToStop > 0 && crossesPedestrians(v,exitNId,simGraph))
 	{
 		// 横断中は停止線に仮想の先行車を置き、車両の通常の制動処理で待つ。
 		accel = Min(accel, idmFollowingAcceleration(v.speed, params, stopLine ? distToStop : distToStop + params.s0, 0));

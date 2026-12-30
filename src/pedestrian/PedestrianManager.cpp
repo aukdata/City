@@ -592,7 +592,18 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 	{
 		if (vehicle.location == VehicleLocation::OnConnection)
 		{
-			m_busyJunctions.insert(vehicle.connectionNodeId);
+			// 交差点内では車が通る二つの横断歩道を保護し、平行する横断は妨げない。
+			const auto* joint=roads.getNode(vehicle.connectionNodeId);
+			bool resolved=false;
+			if (joint) for (const auto& turn : joint->laneConnections)
+			{
+				if (turn.id!=vehicle.connectionId) { continue; }
+				m_busyCrossings.insert(pairKey(joint->id,turn.fromEdgeId));
+				m_busyCrossings.insert(pairKey(joint->id,turn.toEdgeId));
+				resolved=true;
+				break;
+			}
+			if (!resolved) { m_busyJunctions.insert(vehicle.connectionNodeId); }
 			continue;
 		}
 		const auto* edge = roads.getEdge(vehicle.currentEdge);
@@ -612,6 +623,7 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 	}
 	const double nearSq = Square(GenerationSettings::get().pedestrians_nearDistance);
 	HashSet<int> crossingPedestrians;
+	HashSet<uint64> crossingSections;
 	for (auto& person : m_people)
 	{
 		if (person.state==PedestrianState::Resting && person.readyAt<=m_now)
@@ -662,6 +674,7 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 			if (link.crossingNode >= 0 && person.distance > .01f)
 			{
 				crossingPedestrians.insert(link.crossingNode);
+				crossingSections.insert(VehicleManager::crossingKey(link.crossingNode,link.crossingEdge));
 			}
 		}
 	}
@@ -670,7 +683,7 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 		queue.remove_if([&](int id)
 		{ return m_people[id].state != PedestrianState::WaitingTrain || m_people[id].fromStation != station; });
 	}
-	vehicles.setPedestrianCrossings(std::move(crossingPedestrians));
+	vehicles.setPedestrianCrossings(std::move(crossingPedestrians),std::move(crossingSections));
 	const int budget = GenerationSettings::get().pedestrians_routesPerUpdate;
 	for (size_t scanned = 0; scanned < m_people.size() && m_stats.planned < budget; ++scanned)
 	{

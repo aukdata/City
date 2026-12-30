@@ -84,9 +84,18 @@ public:
 	/// @brief 自由運転車を交通の障害物として公開する。降車時は none。
 	void setDrivenVehicle(Optional<Vehicle> vehicle,const World* world=nullptr) { m_drivenVehicle=std::move(vehicle);m_drivingWorld=world; }
 	const Array<Vehicle>& vehicles() const { return m_vehicles; }
-	/// @brief 横断中の歩行者がいる交差点。歩行者側から毎フレーム更新する。
 	void setPassengerDemand(int count) { m_waitingPassengerCount=Max(0,count); }
-	void setPedestrianCrossings(HashSet<int> nodes) { m_pedestrianCrossings=std::move(nodes); }
+	/// @brief 横断中の歩行者がいる交差点と横断先の道路。区間指定がなければ交差点全体を保護する。
+	void setPedestrianCrossings(HashSet<int> nodes, HashSet<uint64> sections = {})
+	{
+		m_pedestrianCrossings=std::move(nodes);
+		m_crossingSections=std::move(sections);
+	}
+	/// @brief 同じ道路の両端にある横断歩道を区別する。
+	static uint64 crossingKey(int node,int edge)
+	{
+		return (static_cast<uint64>(node)<<32) | static_cast<uint32>(edge);
+	}
 	int vehicleCount() const { return static_cast<int>(m_vehicles.size()); }
 
 	/// @brief 人口・用途から算出済みの交通需要を反映する
@@ -153,6 +162,8 @@ private:
 	HashTable<int,BuildingAccessPoint> m_busMerges;
 	Array<BusArrival> m_busArrivals;
 	HashSet<int> m_pedestrianCrossings;
+	HashSet<uint64> m_crossingSections;
+	bool crossesPedestrians(const Vehicle& vehicle,int node,const SimGraph& graph) const;
 	int m_waitingPassengerCount=0;
 	Optional<Vehicle> m_drivenVehicle;
 	const World* m_drivingWorld=nullptr;
