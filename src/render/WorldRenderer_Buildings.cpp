@@ -1516,11 +1516,14 @@ namespace
 		constexpr int kPatchCells=CHUNK_SIZE/4;
 		Grid<bool> covered(kPatchCells,kPatchCells,false);
 		const Vec2 chunkOrigin{chunk.coord.x*CHUNK_SIZE,chunk.coord.y*CHUNK_SIZE};
-		for (const auto& patch:chunk.landPatches)
+		const RectF chunkBounds{chunkOrigin, CHUNK_SIZE, CHUNK_SIZE};
+		const auto markOccupied = [&](const LandPatch& patch)
 		{
 			// 市街化調整区域の公共緑地には木立を残す。
-			if (patch.polygon.size()<3 || (patch.type==LandPatchType::GardenSoil && patch.sourceParcelKey<0)) { continue; }
-			const Polygon shape{patch.polygon};const RectF bounds=shape.boundingRect().stretched(4);
+			if (patch.polygon.size()<3 || (patch.type==LandPatchType::GardenSoil && patch.sourceParcelKey<0)) { return; }
+			const RectF bounds = Geometry2D::BoundingRect(patch.polygon).stretched(4);
+			if (!bounds.intersects(chunkBounds)) { return; }
+			const Polygon shape{patch.polygon};
 			const int left=Clamp(static_cast<int>(Floor((bounds.x-chunkOrigin.x)/4)),0,kPatchCells-1),right=Clamp(static_cast<int>(Floor((bounds.x+bounds.w-chunkOrigin.x)/4)),0,kPatchCells-1);
 			const int top=Clamp(static_cast<int>(Floor((bounds.y-chunkOrigin.y)/4)),0,kPatchCells-1),bottom=Clamp(static_cast<int>(Floor((bounds.y+bounds.h-chunkOrigin.y)/4)),0,kPatchCells-1);
 			for (int z=top;z<=bottom;++z) for (int x=left;x<=right;++x)
@@ -1533,6 +1536,12 @@ namespace
 					|| (nearTown[cell] && chunk.zoneMap[cell]==ZoneType::Unzoned));
 				if (fringe ? Circle{mid,2.84}.intersects(shape) : shape.contains(mid)) { covered[{x,z}]=true; }
 			}
+		};
+		for (const auto& patch : chunk.landPatches) { markOccupied(patch); }
+		for (const auto& neighbor : world.chunks)
+		{
+			if (neighbor.coord == chunk.coord) { continue; }
+			for (const auto& patch : neighbor.landPatches) { markOccupied(patch); }
 		}
 		const auto clearOfPatches=[&](Vec2 point,double radius)
 		{
@@ -3692,9 +3701,9 @@ WorldRenderer::LandscapeSnapshot WorldRenderer::buildingSnapshot(Key key, const 
 		input.accessRoads.edges.emplace(building.edgeId, *assigned);
 		input.accessRoads.curves.emplace(building.edgeId, *curve);
 	}
-	if (!input.accessRoads.edges.empty())
+	if (!input.accessRoads.edges.empty() || (!m_asyncTerrain && input.woodland))
 	{
-		// The access index also avoids neighboring parcels, so their land patches join the snapshot.
+		// 同期描画時の植栽も、住宅の進入路と同様に隣接する敷地を避ける。
 		for (auto& copy : input.heights)
 		{
 			if (const auto* neighbor = world.getChunk(copy.coord)) { copy.landPatches = neighbor->landPatches; }

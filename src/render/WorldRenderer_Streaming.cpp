@@ -78,6 +78,18 @@ void WorldRenderer::startStreamingJobs(Key key, const Chunk& chunk, const World&
 			heights.coord = neighbor->coord;
 			heights.heightMap = neighbor->heightMap;
 			heights.zoneMap = neighbor->zoneMap;
+			// 区画をまたぐ農地や宅地だけを植栽判定用に渡す。地表の描画は所有チャンクが行う。
+			if (startTrees && m_woodlandEnabled && neighbor->coord != chunk.coord)
+			{
+				const RectF bounds{chunk.coord.x * CHUNK_SIZE, chunk.coord.y * CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE};
+				for (const auto& patch : neighbor->landPatches)
+				{
+					if (patch.polygon.size() >= 3 && Geometry2D::BoundingRect(patch.polygon).intersects(bounds))
+					{
+						heights.landPatches << patch;
+					}
+				}
+			}
 			snapshot->heights << std::move(heights);
 		}
 	}
