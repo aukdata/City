@@ -200,18 +200,20 @@ void GameScene::handleInput()
 
 	if (m_sandboxActive && GameInput::pressed(KeyControl) && GameInput::down(KeyR))
 	{
-		if (m_mode == EditMode::RoadPlan)
-			clearDraftRoadPlan();
+		// 通常の下書き・履歴を保持し、ドラッグ中の仮位置だけを取り消す。
+		m_draftRoadPlan.draggedPoint = none;
+		m_draftRoadPlan.dragPoints.clear();
+		m_roadPlanCursor = none;
+		m_autoPlaceStart = none;
+		m_panelManager.hide(U"draw_template");
 		m_mode = (m_mode == EditMode::RoadDraw) ? EditMode::None : EditMode::RoadDraw;
 		m_drawStartNode = none;
 		m_drawElevation = 0.0f;
 		m_rectStart     = none;
 		if (m_mode == EditMode::RoadDraw)
-			m_panelManager.show(U"draw_template", U"道路敷設デバッグ", panelRightPos(U"draw_template"));
-		else
-			m_panelManager.hide(U"draw_template");
+			m_panelManager.show(U"draw_template", U"道路敷設デバッグ  [Ctrl+R]", panelRightPos(U"draw_template"));
 	}
-	else if (GameInput::down(KeyR))
+	else if (GameInput::down(KeyR) && !GameInput::pressed(KeyControl))
 	{
 		const bool enable = (m_mode != EditMode::RoadPlan || !m_panelManager.isVisible(U"draw_template"));
 		if (!enable)
@@ -226,8 +228,8 @@ void GameScene::handleInput()
 			m_drawStartNode = none;
 			m_drawElevation = 0.0f;
 			m_rectStart = none;
-			m_autoPlaceMode = false;
 			m_autoPlaceStart = none;
+			m_panelManager.hide(U"draw_template");
 			m_panelManager.show(U"draw_template", U"道路計画  [R]", panelRightPos(U"draw_template"));
 			m_roadPlanSnapIndex.rebuild(m_network);
 			if (m_draftRoadPlan.editor.points().isEmpty()) { m_drawTemplate = RoadPlanDraft::makeRoadTemplate(m_draftRoadPlan.preset); }
@@ -1067,10 +1069,10 @@ void GameScene::handleRoadDraw()
 			const RoadEdge* src = m_network.getEdge(*hitEdge);
 			if (src)
 			{
-				m_drawTemplate.roadType   = src->roadType;
-				m_drawTemplate.speedLimit = src->speedLimit;
-				m_drawTemplate.parts      = src->parts;
-				m_drawTemplate.lanes      = src->lanes;
+				m_debugDrawTemplate.roadType   = src->roadType;
+				m_debugDrawTemplate.speedLimit = src->speedLimit;
+				m_debugDrawTemplate.parts      = src->parts;
+				m_debugDrawTemplate.lanes      = src->lanes;
 			}
 		}
 	}
@@ -1118,12 +1120,12 @@ void GameScene::handleRoadDraw()
 			if (from != nodeId)
 			{
 				const auto [ctrlA, ctrlB] = calcRoadDrawControlPoints(from, m_network.getNode(nodeId)->position);
-				const int numLanes = static_cast<int>(m_drawTemplate.lanes.size());
+				const int numLanes = static_cast<int>(m_debugDrawTemplate.lanes.size());
 				auto newEdgeId = m_network.addEdgeWithIntersection(
-					from, nodeId, ctrlA, ctrlB, m_drawTemplate.roadType, numLanes);
+					from, nodeId, ctrlA, ctrlB, m_debugDrawTemplate.roadType, numLanes);
 				if (newEdgeId)
 				{
-					m_network.applyEdgeTemplate(*newEdgeId, m_drawTemplate);
+					m_network.applyEdgeTemplate(*newEdgeId, m_debugDrawTemplate);
 					m_network.smoothCurveAt(*newEdgeId, from);
 					m_network.updateEdgeElevation(*newEdgeId, m_world);
 					if (RoadEdge* newEdge = m_network.getEdge(*newEdgeId))
@@ -1163,7 +1165,7 @@ void GameScene::handleRoadDraw()
 
 void GameScene::invokeAutoPlace(Vec3 start, Vec3 goal)
 {
-	const Array<int> edgeIds = RoadAutoPlace::buildPlanned(m_network, m_world, start, goal, m_pendingRouteIds, m_drawTemplate);
+	const Array<int> edgeIds = RoadAutoPlace::buildPlanned(m_network, m_world, start, goal, m_pendingRouteIds, m_debugDrawTemplate);
 
 	if (edgeIds.isEmpty())
 	{

@@ -37,7 +37,7 @@ bool GameScene::generateDraftRoadPlan()
 	const bool valid = m_draftRoadPlan.editor.generate(m_world,m_drawTemplate);
 	m_draftRoadPlan.error = !valid;
 	m_soundEffects.play(valid ? SoundEffects::Cue::Confirm : SoundEffects::Cue::Reject);
-	m_draftRoadPlan.message = valid ? U"点や線をドラッグして調整できます" : U"経路が見つかりません。始点・終点を調整してください";
+	m_draftRoadPlan.message = valid ? U"" : U"経路が見つかりません。始点か終点を移動";
 	DBG_LOG(U"[RoadPlan] generate valid={} points={} elapsedMs={:.3f}"_fmt(valid,m_draftRoadPlan.editor.points().size(),timer.msF()));
 	return valid;
 }
@@ -47,7 +47,7 @@ bool GameScene::rebuildDraftRoadPlan()
 	const Stopwatch timer{StartImmediately::Yes};
 	const bool valid = m_draftRoadPlan.editor.generated() && m_draftRoadPlan.editor.rebuild(m_world,m_drawTemplate);
 	m_draftRoadPlan.error = !valid && m_draftRoadPlan.editor.generated();
-	m_draftRoadPlan.message = m_draftRoadPlan.error ? U"勾配・接続条件を満たしません。点を調整してください" : U"";
+	m_draftRoadPlan.message = m_draftRoadPlan.error ? U"勾配か接続に問題があります。点を移動" : U"";
 	DBG_LOG(U"[RoadPlan] preview points={} valid={} length={:.1f} elapsedMs={:.3f}"_fmt(
 		m_draftRoadPlan.editor.points().size(),valid,m_draftRoadPlan.editor.length(),timer.msF()));
 	return valid;
@@ -56,11 +56,10 @@ bool GameScene::rebuildDraftRoadPlan()
 bool GameScene::commitDraftRoadPlan()
 {
 	if (!m_draftRoadPlan.editor.valid() || !m_draftRoadPlan.editor.generated() || m_draftRoadPlan.draggedPoint) { return false; }
-	if (m_draftRoadPlan.appendToExistingRoute && !m_draftRoadPlan.routeId)
+	if (m_draftRoadPlan.appendToExistingRoute && (!m_draftRoadPlan.routeId || !m_network.getRoute(*m_draftRoadPlan.routeId)))
 	{
 		m_soundEffects.play(SoundEffects::Cue::Reject);
-		m_draftRoadPlan.message = roadPlanErrorMessage(RoadPlanConstruction::Error::MissingRoute);
-		m_draftRoadPlan.error = true;
+		// パネルが現在の路線選択から案内を出す。選択後に古いエラーを残さない。
 		return false;
 	}
 	const Stopwatch timer{ StartImmediately::Yes };
@@ -128,6 +127,11 @@ void GameScene::handleRoadPlan()
 	const auto screen = [&](Vec3 point) { return m_camera.camera3D().worldToScreenPoint(point+Vec3{0,1,0}).xy(); };
 	const auto result = RoadPlanInput::update(m_draftRoadPlan.editor, m_draftRoadPlan.draggedPoint,
 		m_draftRoadPlan.dragPoints, frame, screen);
+	// 始終点の選択後はドラッグ中だけ吸着位置を示す。空き地のクリックでは点は増えない。
+	if (m_draftRoadPlan.editor.points().size() >= 2 && !m_draftRoadPlan.draggedPoint)
+	{
+		m_roadPlanCursor = none;
+	}
 	if (result == RoadPlanInput::Result::Changed)
 	{
 		rebuildDraftRoadPlan();

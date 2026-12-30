@@ -923,7 +923,7 @@ void GameScene::renderEditModeOverlays()
 				{
 					const auto [ctrlA, ctrlB] = calcRoadDrawControlPoints(*m_drawStartNode, pB);
 					CubicBezier preview{ pA, ctrlA, ctrlB, pB };
-					const float halfW = m_drawTemplate.totalWidth() * 0.5f;
+					const float halfW = m_debugDrawTemplate.totalWidth() * 0.5f;
 					const ColorF previewCol = ColorF{ 1, 1, 1, 0.3 }.removeSRGBCurve();
 					constexpr int N = 20;
 
@@ -1132,18 +1132,17 @@ void GameScene::render2DUI()
 	if (m_mode == EditMode::RoadPlan && m_roadPlanCursor && m_panelManager.isVisible(U"draw_template"))
 	{
 		const Font font=FontAsset(Asset::Panel14);
-		String label=m_roadPlanCursor->connected ? (m_roadPlanCursor->node ? U"交差点・端点に接続" : U"道路の途中に接続") : U"クリックで配置";
-		const auto& points=m_draftRoadPlan.editor.points();
-		if (!points.isEmpty())
-		{
-			const Vec3 from=points.back();
-			label += U"  {:.0f}m"_fmt(from.distanceFrom(m_roadPlanCursor->position));
-		}
-		const String detail=m_draftRoadPlan.editor.generated() ? U"点・線をドラッグで調整 / Enterで着工" : U"始点・終点を選択して「経路生成」";
+		const auto& points = m_draftRoadPlan.editor.points();
+		const bool dragging = m_draftRoadPlan.draggedPoint.has_value();
+		const bool snapped = m_roadPlanCursor->connected;
+		String label = dragging ? U"離して位置を確定" : points.isEmpty() ? U"始点をクリック" : U"終点をクリック";
+		if (!dragging && points.size() == 1) { label += U"  {:.0f} m"_fmt(points.front().distanceFrom(m_roadPlanCursor->position)); }
+		const String detail = snapped ? (m_roadPlanCursor->node ? U"交差点・端点に吸着" : U"道路の途中に吸着")
+			: U"高さ {:+.0f} m   PgUp / PgDn"_fmt(m_drawElevation);
 		const double width=Max(font(label).region().w,font(detail).region().w)+16;
 		const Vec2 position{Clamp(Cursor::PosF().x+20,8.0,Max(8.0,Scene::Width()-width-8)),Clamp(Cursor::PosF().y+22,8.0,Max(8.0,Scene::Height()-60.0))};
 		RectF{position,width,48}.draw(ColorF{0.06,0.09,0.12,0.95});
-		font(label).draw(position+Vec2{8,4},m_roadPlanCursor->connected ? ColorF{0.5,1.0,0.65} : ColorF{0.95});
+		font(label).draw(position+Vec2{8,4},snapped ? ColorF{0.5,1.0,0.65} : ColorF{0.95});
 		font(detail).draw(position+Vec2{8,25},ColorF{0.7});
 	}
 

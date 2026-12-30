@@ -219,7 +219,8 @@ private:
 	// 道路描画
 	Optional<int>   m_drawStartNode;
 	Optional<Vec3>  m_cursorGroundPos;
-	RoadEdge        m_drawTemplate;    ///< 設置する道路のテンプレート
+	RoadEdge        m_drawTemplate;    ///< 通常の道路計画で選択した断面
+	RoadEdge        m_debugDrawTemplate = RoadPlanDraft::makeRoadTemplate(0); ///< 敷設デバッグ専用の編集可能な断面
 	RoadPresetStore m_roadPresets;     ///< 道路テンプレートのプリセット管理
 	float           m_drawElevation = 0.0f;  ///< 描画モードの高さオフセット [m]
 	Array<int>      m_pendingRouteIds;  ///< 敷設時に新規エッジへ紐付けるルート ID リスト

@@ -4,6 +4,7 @@
 #include "../ui/RoadDiagramStyle.hpp"
 #include "../ui/LandParcelPanel.hpp"
 #include "../ui/ConstructionStatus.hpp"
+#include "../ui/KeyboardActions.hpp"
 #include "EdgeSectionState.hpp"
 #include "../ui/PanelWidget.hpp"
 #include "../ui/PanelLayout.hpp"
@@ -1029,7 +1030,11 @@ void GameScene::drawRoadPlanPanel()
 	RoadPlanToolbar::State toolbarState;
 	toolbarState.preset = m_draftRoadPlan.preset;
 	toolbarState.points = m_draftRoadPlan.editor.points().size();
-	toolbarState.valid = m_draftRoadPlan.editor.valid() && !m_draftRoadPlan.draggedPoint;
+	toolbarState.valid = m_draftRoadPlan.editor.valid();
+	toolbarState.dragging = m_draftRoadPlan.draggedPoint.has_value();
+	toolbarState.altHeld = GameInput::pressed(KeyAlt);
+	toolbarState.missingRoute = m_draftRoadPlan.appendToExistingRoute
+		&& (!m_draftRoadPlan.routeId || !m_network.getRoute(*m_draftRoadPlan.routeId));
 	toolbarState.canUndo = m_draftRoadPlan.editor.canUndo();
 	toolbarState.canRedo = m_draftRoadPlan.editor.canRedo();
 	toolbarState.generated = m_draftRoadPlan.editor.generated();
@@ -1037,8 +1042,9 @@ void GameScene::drawRoadPlanPanel()
 	toolbarState.width = m_drawTemplate.totalWidth();
 	toolbarState.elevation=m_drawElevation;
 	toolbarState.length = m_draftRoadPlan.editor.length();
-	toolbarState.cost = m_network.estimatePlanCost(m_drawTemplate.roadType,m_draftRoadPlan.editor.constructionEquivalentLength());
-	toolbarState.constructionSeconds = m_network.estimatePlanConstructionDuration(m_drawTemplate.roadType,m_draftRoadPlan.editor.constructionEquivalentLength());
+	const double equivalentLength = m_draftRoadPlan.editor.constructionEquivalentLength();
+	toolbarState.cost = m_network.estimatePlanCost(m_drawTemplate.roadType, equivalentLength);
+	toolbarState.constructionSeconds = m_network.estimatePlanConstructionDuration(m_drawTemplate.roadType, equivalentLength);
 	toolbarState.funds = m_sandboxActive ? Math::Inf : m_economy.funds;
 	toolbarState.message = m_draftRoadPlan.message;
 	toolbarState.error = m_draftRoadPlan.error;
@@ -1054,6 +1060,9 @@ void GameScene::drawRoadPlanPanel()
 	else if (action == Action::Snap) { m_draftRoadPlan.snapping = !m_draftRoadPlan.snapping; }
 	else if (action == Action::Undo && m_draftRoadPlan.editor.undo()) { rebuildDraftRoadPlan(); }
 	else if (action == Action::Redo && m_draftRoadPlan.editor.redo()) { rebuildDraftRoadPlan(); }
+	else if (action == Action::Lower) { m_drawElevation = Max(-100.0f, m_drawElevation - 1); }
+	else if (action == Action::Ground) { m_drawElevation = 0.0f; }
+	else if (action == Action::Raise) { m_drawElevation = Min(100.0f, m_drawElevation + 1); }
 	else if (action == Action::Clear) { clearDraftRoadPlan(); }
 	else if (action == Action::Construct) { commitDraftRoadPlan(); }
 	y = RoadPlanToolbar::kHeight+10;
@@ -1195,7 +1204,7 @@ void GameScene::drawDrawTemplatePanel()
 	auto area = m_panelManager.beginContent(U"draw_template");
 	if (!area) return;
 
-	RoadEdge* edge = &m_drawTemplate;
+	RoadEdge* edge = &m_debugDrawTemplate;
 
 	const auto& pFont = FontAsset(Asset::Panel14);
 	const auto& pBold = FontAsset(Asset::PanelBold14);
