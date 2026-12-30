@@ -3290,19 +3290,25 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 		{
 			const double start=sign>0 ? plaza.size.y+.15 : -.15;
 			int count=0;
-			for (double right=2.; right-7.6>4.-plaza.size.x && count<3; right-=1.)
+			for (const double width : {7.6,4.8})
 			{
-				// 片側2.1mずつの駐輪列を置き、中央の通路と入口を開ける。
-				for (double depth : {30.,24.,18.,12.,8.})
+				// 高架下駐車場に沿う細い帯では片側だけにラックを置く。
+				// 列の外端が広場の角を越えても、通路の幅は必ず広場の中に収める。
+				for (double right=2.; count<3; right-=.5)
 				{
-					const auto flat=[&](double x,double d){return base.point(x,0,start+sign*d).xz();};
-					const double left=right-7.6;
-					const ParcelGeometry::Quad quad{flat(sign>0 ? left : right,0),flat(sign>0 ? right : left,0),
-						flat(sign>0 ? right : left,depth),flat(sign>0 ? left : right,depth)};
-					if (!storeCycles(quad,station.id)) { continue; }
-					++count;
-					right-=7.;
-					break;
+					const double lane=right-width*.5-(width<7.5 ? sign*1.2 : 0.);
+					if (lane<4.-plaza.size.x+1.25) { break; }
+					for (double depth : {30.,24.,18.,12.,8.})
+					{
+						const auto flat=[&](double x,double d){return base.point(x,0,start+sign*d).xz();};
+						const double left=right-width;
+						const ParcelGeometry::Quad quad{flat(sign>0 ? left : right,0),flat(sign>0 ? right : left,0),
+							flat(sign>0 ? right : left,depth),flat(sign>0 ? left : right,depth)};
+						if (!storeCycles(quad,station.id)) { continue; }
+						++count;
+						right-=width;
+						break;
+					}
 				}
 			}
 		}
