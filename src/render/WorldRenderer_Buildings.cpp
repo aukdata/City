@@ -482,7 +482,19 @@ namespace
 				for (const float h : { .34f, .9f }) { place(123, middle, h, lateral ? .06f : span, .065f, lateral ? span : .06f); }
 			}
 		};
-		if (layout.approach > 0)
+		if (layout.sideGate && layout.approach>0)
+		{
+			// L字の入口から車路を囲う。曲がる内側は車室の手前まで開けておく。
+			const Vec2 entry=layout.entranceDirection();
+			const Vec2 outer=layout.gate()-along*1.61;
+			const Vec2 inner=layout.gate()+along*1.61;
+			const double far=layout.approach+width-.12;
+			fence(outer+entry*.28,outer+entry*far,true);
+			fence(inner+entry*.28,inner+entry*layout.approach,true);
+			fence(inner+entry*(layout.approach+.12),mouth+along*.35-entry*fenceOffset,false);
+			fence(outer+entry*far,mouth+along*.35+entry*fenceOffset,false);
+		}
+		else if (layout.approach > 0)
 		{
 			for (const double side : {-1.,1.})
 			{
@@ -499,7 +511,10 @@ namespace
 			fence(front + outer, back + outer, false);
 			if (layout.direct()) { continue; }
 			if (!layout.hasRow(side)) { continue; }
-			fence(front + outer, front + across * (side * (layout.rowOffset - 2.55)), true);
+			if (!(layout.sideGate && layout.approach>0))
+			{
+				fence(front + outer, front + across * (side * (layout.rowOffset - 2.55)), true);
+			}
 			for (int i = 0; i <= stalls; ++i)
 			{
 				const Vec2 line = layout.line(i, side);

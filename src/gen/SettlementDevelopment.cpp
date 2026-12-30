@@ -2533,6 +2533,9 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 	{
 		if (!stem) { return Array<Vec2>(q.begin(),q.end()); }
 		const auto& s=*stem;
+		// 脇から入る駐車場は車路の外側と敷地境界が一直線。重なる頂点を除くと6頂点のL字になる。
+		if (s[1].distanceFromSq(q[0])<1e-8) { return Array<Vec2>{s[0],q[1],q[2],q[3],s[2],s[3]}; }
+		if (s[2].distanceFromSq(q[3])<1e-8) { return Array<Vec2>{s[0],s[1],q[0],q[1],q[2],s[3]}; }
 		return Array<Vec2>{s[0],s[1],q[0],q[1],q[2],q[3],s[2],s[3]};
 	};
 	const auto dryLot = [&](const ParcelGeometry::Quad& quad, double limit, const ParcelGeometry::Quad* stem=nullptr)
@@ -2775,10 +2778,21 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 	}
 	// 大きな車路付き駐車場を先に確保し、その残りを道路に直接面する1～3台の区画にする。
 	// 交差点・建物・全店舗の出入口は occupied に登録済み。分筆できるのは敷地の余白だけ。
-	int one=0, two=0, three=0, rear=0;
+	int one=0, two=0, three=0, rear=0, sideLots=0, sideStalls=0;
 	// 先に街区の全方向から奥への通路を探し、最後に残った道路際を1台ずつ埋める。
 	// 入口を共用できる各案のうち、車路の両側に駐められる奥の広い部分を優先する。
-	const auto fitRear=[&](const RoadEdge& edge,const CubicBezier& curve,int side,float arc,double first,int minimum)
+	struct RearAccess
+	{
+		Point owner;
+		size_t index;
+		int edge,side;
+		float arc;
+		double first;
+		int capacity;
+	};
+	Array<RearAccess> entrances;
+	const auto fitRear=[&](const RoadEdge& edge,const CubicBezier& curve,int side,float arc,double first,int minimum,
+		LandPatch* existing=nullptr)
 	{
 		const auto range = RoadGeometry::structuralRangeAt(edge,arc/curve.totalLength);
 		if (!range.valid) { return 0; }
@@ -2805,30 +2819,62 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 		{
 			double neck,shift;
 			int count;
-			int capacity() const { return count*(shift==0. ? 2 : 1); }
+			int turn=0;
+			int capacity() const { return count*(!turn && shift==0. ? 2 : 1); }
+		};
+		const auto court=[&](const Yard& yard)
+		{
+			if (!yard.turn)
+			{
+				return strip(yard.neck,yard.neck+yard.count*kPitch,yard.shift==0. ? 8.8 : 5.8,yard.shift);
+			}
+			const double half=(ParkingLayout::kGateHalf+ParkingLayout::kTurnClearance+yard.count*ParkingLayout::kBayWidth)*.5;
+			return strip(yard.neck,yard.neck+ParkingLayout::kSideCourtDepth,half,yard.turn*(half-ParkingLayout::kGateHalf));
 		};
 		Array<Yard> yards;
 		for (double neck=first;neck<=24.;neck+=2.)
 		{
 			if (occupied.overlaps(strip(kShoulder,neck,1.7,0))) { break; }
-			for (const double shift : {0.,2.65,-2.65})
+			if (!existing)
 			{
-				const double half=shift==0. ? 8.8 : 5.8;
-				int count=0;
-				for (int n=1;n<=kMaxStalls;++n)
+				for (const double shift : {0.,2.65,-2.65})
 				{
-					const auto slice=strip(neck+(n-1)*kPitch,neck+n*kPitch,half,shift);
-					if (occupied.overlaps(slice) || !commercial((slice[0]+slice[2])*.5)) { break; }
-					count=n;
+					const double half=shift==0. ? 8.8 : 5.8;
+					int count=0;
+					for (int n=1;n<=kMaxStalls;++n)
+					{
+						const auto slice=strip(neck+(n-1)*kPitch,neck+n*kPitch,half,shift);
+						if (occupied.overlaps(slice) || !commercial((slice[0]+slice[2])*.5)) { break; }
+						count=n;
+					}
+					const Yard yard{neck,shift,count};
+					if (count>=2 && yard.capacity()>=minimum) { yards << yard; }
 				}
-				const Yard yard{neck,shift,count};
-				if (count>=2 && yard.capacity()>=minimum) { yards << yard; }
+				continue;
+			}
+			// 店の裏や丁字路に面する側は奥行よりも横幅が余る。入口をずらしたまま、
+			// 敷地内の曲がり角から街路と平行に車路を伸ばし、奥側に一列だけ車室を取る。
+			if (neck>16. || occupied.overlaps(strip(neck,neck+ParkingLayout::kSideCourtDepth,ParkingLayout::kGateHalf,0))) { continue; }
+			for (const int turn : {-1,1})
+			{
+				Yard yard{neck,0.,0,turn};
+				double from=ParkingLayout::kGateHalf;
+				for (int n=1;n<=12;++n)
+				{
+					const double to=ParkingLayout::kTurnClearance+n*ParkingLayout::kBayWidth;
+					const auto slice=strip(neck,neck+ParkingLayout::kSideCourtDepth,(to-from)*.5,turn*(from+to)*.5);
+					if (occupied.overlaps(slice) || !commercial((slice[0]+slice[2])*.5)) { break; }
+					yard.count=n;
+					from=to;
+				}
+				if (yard.count>=Max(minimum,2)) { yards << yard; }
 			}
 		}
 		yards.sort_by([](const Yard& a,const Yard& b)
 		{
 			if (a.capacity()!=b.capacity()) { return a.capacity()>b.capacity(); }
 			if (a.neck!=b.neck) { return a.neck<b.neck; }
+			if (a.turn!=b.turn) { return a.turn<b.turn; }
 			return a.shift<b.shift;
 		});
 		for (auto yard : yards)
@@ -2836,9 +2882,24 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 			const auto stem=strip(0.,yard.neck,1.7,0);
 			for (;yard.count>=2 && yard.capacity()>=minimum;--yard.count)
 			{
-				const auto quad=strip(yard.neck,yard.neck+yard.count*kPitch,yard.shift==0. ? 8.8 : 5.8,yard.shift);
+				const auto quad=court(yard);
 				if (!dryLot(quad,1.4,&stem) || !available(quad,true,&stem)) { continue; }
+				if (existing)
+				{
+					existing->polygon=outlineOf(quad,&stem);
+					occupied.add(quad);
+					occupied.add(stem);
+					++sideLots;
+					sideStalls+=yard.count;
+					return yard.count;
+				}
 				if (!storeLot(quad,edge.id,arc,side,&stem)) { return 0; }
+				if (yard.capacity()<12 && first<=16.)
+				{
+					const Vec2 center=(quad[0]+quad[2])*.5;
+					const Point owner{static_cast<int>(Floor(center.x/CHUNK_SIZE)),static_cast<int>(Floor(center.y/CHUNK_SIZE))};
+					entrances << RearAccess{owner,m_world.getChunk(owner)->landPatches.size()-1,edge.id,side,arc,first,yard.capacity()};
+				}
 				stalls+=yard.capacity();
 				++rear;
 				return yard.capacity();
@@ -3012,6 +3073,35 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 		}
 	}
 	DBG_LOG(U"[ShopDriveways] lots={} stalls={}"_fmt(driveways,behindShops));
+	// 両側の通りから取れる車室を先に確保する。既設の入口ごとにその敷地だけを一時的に外し、
+	// 隣の駐車場や建物の出入口を塞がずに台数が増える場合だけ、奥の車路を横へ曲げる。
+	int gained=0;
+	for (const auto& accessPoint : entrances)
+	{
+		auto* chunk=m_world.getChunk(accessPoint.owner);
+		const auto* edge=m_network.getEdge(accessPoint.edge);
+		const auto curve=m_network.getBezier(accessPoint.edge);
+		if (!edge || !curve || !chunk || accessPoint.index>=chunk->landPatches.size()) { continue; }
+		auto& patch=chunk->landPatches[accessPoint.index];
+		if (patch.type!=LandPatchType::OpenParking || patch.polygon.size()!=8) { continue; }
+		Array<Vec2> saved;
+		saved.swap(patch.polygon);
+		const ParcelGeometry::Quad stem{saved[0],saved[1],saved[6],saved[7]};
+		const ParcelGeometry::Quad body{saved[2],saved[3],saved[4],saved[5]};
+		occupied.remove(stem);
+		occupied.remove(body);
+		const int bays=fitRear(*edge,*curve,accessPoint.side,accessPoint.arc,accessPoint.first,accessPoint.capacity+1,&patch);
+		if (bays==0)
+		{
+			patch.polygon.swap(saved);
+			occupied.add(stem);
+			occupied.add(body);
+			continue;
+		}
+		gained+=bays-accessPoint.capacity;
+		chunk->markMeshDirty();
+	}
+	stalls+=gained;
 	const auto storeCycles=[&](const ParcelGeometry::Quad& quad,int origin)
 	{
 		if (!available(quad) || !dryLot(quad,origin<0 ? 1.35 : .65)) { return false; }
@@ -3200,7 +3290,7 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 			}
 		}
 	}
-	DBG_LOG(U"[OpenParking] lots={} stalls={} one={} two={} three={} rear={} courtyards={} towerLots={} elapsedMs={:.0f}"_fmt(lots,stalls,one,two,three,rear,courts,cornerLots,timer.msF()));
+	DBG_LOG(U"[OpenParking] lots={} stalls={} one={} two={} three={} rear={} sideLots={} sideStalls={} gained={} courtyards={} towerLots={} elapsedMs={:.0f}"_fmt(lots,stalls,one,two,three,rear,sideLots,sideStalls,gained,courts,cornerLots,timer.msF()));
 	return lots;
 }
 

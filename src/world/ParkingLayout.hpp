@@ -5,6 +5,7 @@
 struct ParkingLayout
 {
 	static constexpr double kBayWidth = 2.65, kBayDepth = 5.5;
+	static constexpr double kTurnClearance=3.5, kSideCourtDepth=11.2, kGateHalf=1.7;
 	Vec2 mouth, along, across;
 	double length, width;
 	int count;
@@ -22,6 +23,28 @@ struct ParkingLayout
 	/// @brief 駐車場の独立した区画と、建物グリッドにある小規模な時間貸しを同じ形にする。
 	static Optional<ParkingLayout> from(const Chunk& chunk, const LandPatch& patch)
 	{
+		if (patch.type==LandPatchType::OpenParking && patch.polygon.size()==6)
+		{
+			// L字の敷地。入口を結ぶ辺は5→0。左右どちらに曲がる場合も角の外側が長辺となる。
+			const auto& p=patch.polygon;
+			const int outer=p[0].distanceFromSq(p[1])>p[5].distanceFromSq(p[4]) ? 0 : 5;
+			const int far=outer==0 ? 1 : 4;
+			const int back=outer==0 ? 2 : 3;
+			const Vec2 gate=(p[0]+p[5])*.5;
+			const double depth=p[outer].distanceFrom(p[far]);
+			const double span=p[far].distanceFrom(p[back]);
+			const double neck=depth-kSideCourtDepth;
+			const double length=span-kGateHalf-kTurnClearance;
+			if (neck<1. || length<2*kBayWidth-.01) { return none; }
+			const Vec2 inward=(p[far]-p[outer])/depth, row=(p[back]-p[far])/span;
+			ParkingLayout court{gate+inward*(neck+kSideCourtDepth*.5)+row*kTurnClearance,row,length,kSideCourtDepth};
+			court.sideGate=gate;
+			court.approach=neck;
+			court.aisle=court.across.dot(inward)>0 ? -2.65 : 2.65;
+			court.count=Max(2,static_cast<int>(Round(length/kBayWidth)));
+			court.pitch=length/court.count;
+			return court;
+		}
 		if (patch.type == LandPatchType::OpenParking && patch.polygon.size() == 8)
 		{
 			const auto& p = patch.polygon;
@@ -90,7 +113,7 @@ struct ParkingLayout
 	Vec2 gate() const { return sideGate.value_or(mouth + across * aisle - along * approach); }
 	/// @brief 建物脇の通路と車室列の中心線が交わる点。
 	Vec2 corner() const { return gate()+across*((mouth-gate()).dot(across)+aisle); }
-	Vec2 entranceDirection() const { return sideGate ? -across : along; }
+	Vec2 entranceDirection() const { return sideGate ? (aisle>0 ? -across : across) : along; }
 	Vec2 line(int index, double side) const { return mouth + along * (index * pitch) + across * (side * rowOffset); }
 	Vec2 stall(int index, double side) const { return line(index, side) + along * (pitch * .5); }
 	Array<Vec2> outline() const
