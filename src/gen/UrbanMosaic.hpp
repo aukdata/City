@@ -154,7 +154,7 @@ namespace UrbanMosaic
 		Array<int> added=RoadAutoPlace::buildAlignment(proposed,world,alignment->curves,profile,.5f);
 		if (added.isEmpty()) { return false; }
 		proposed.resolveIntersections(firstEdge,&added);
-		if (!validNewGeometry(proposed,firstEdge)) { return false; }
+		if (!validNewGeometry(proposed,firstEdge) || UrbanDeparture::overlapsAtJunction(proposed,added)) { return false; }
 		for (const int id : added) { proposed.getEdge(id)->edgeState=EdgeState::Existing; }
 		for (const int id : added)
 		{
@@ -390,6 +390,7 @@ namespace UrbanMosaic
 			if (added.isEmpty()) { ++result.joinFailures; return false; }
 			transaction.resolveIntersections(firstEdge,&added);
 			if (!validNewGeometry(transaction,firstEdge)) { ++result.joinFailures; return false; }
+			if (!collector && UrbanDeparture::overlapsAtJunction(transaction,added)) { ++result.closeDepartures; return false; }
 			if (!collector && UrbanDeparture::findRejoinedConflict(transaction,added)) { ++result.rejoinedLoops; return false; }
 			for (const int id : added) { transaction.getEdge(id)->edgeState=EdgeState::Existing; }
 			const int routeId=transaction.addRoute(RoadRouteKind::CityRoute,String{name},added);

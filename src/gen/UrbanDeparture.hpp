@@ -108,10 +108,10 @@ namespace UrbanDeparture
 		}
 		/// @brief Follow only a unique same-profile near-straight arm, across real subdivisions.
 		inline Array<Sample> trace(const RoadNetwork& network,Gateway gateway,const RoadEdge& proposed,
-			const HashSet<int>* excluded=nullptr,Array<ReachedNode>* reached=nullptr)
+			const HashSet<int>* excluded=nullptr,Array<ReachedNode>* reached=nullptr,double limit=kTraceLimit)
 		{
 			Array<Sample> result; HashSet<int> visited; double distance=0;
-			for (int piece=0;piece<kTraceEdgeLimit && distance<kTraceLimit;++piece)
+			for (int piece=0;piece<kTraceEdgeLimit && distance<limit;++piece)
 			{
 				if ((excluded && excluded->contains(gateway.edge)) || !visited.insert(gateway.edge).second) { break; }
 				const auto* edge=network.getEdge(gateway.edge); const auto curve=network.getBezier(gateway.edge);
@@ -119,7 +119,7 @@ namespace UrbanDeparture
 				const auto head=sample(*curve,*edge,gateway.arc,gateway.forward); if (!head) { break; }
 				if (result.isEmpty()) { result << *head; }
 				const double available=gateway.forward ? curve->totalLength-gateway.arc : gateway.arc;
-				const double length=Min(available,kTraceLimit-distance);
+				const double length=Min(available,limit-distance);
 				for (double travelled=Min(kSampleStep,length);travelled>0;travelled=Min(travelled+kSampleStep,length))
 				{
 					const float arc=static_cast<float>(gateway.arc+(gateway.forward ? travelled : -travelled));
@@ -131,7 +131,7 @@ namespace UrbanDeparture
 				if (length<available) { break; }
 				const int node=gateway.forward ? edge->nodeB : edge->nodeA;
 				if (reached) { *reached << ReachedNode{node,result.size()-1}; }
-				if (distance>=kTraceLimit) { break; }
+				if (distance>=limit) { break; }
 				const auto incoming=outward(network,*edge,node); if (!incoming) { break; }
 				Optional<Gateway> next; bool ambiguous=false;
 				for (const auto& attachment : network.getNode(node)->attachments)
@@ -235,6 +235,50 @@ namespace UrbanDeparture
 		}
 		return none;
 	}
+	/// @brief 交差点分割後の枝を道幅が分離する距離まで追い、舗装が重なり続ける分岐を検出する。
+	inline bool overlapsAtJunction(const RoadNetwork& network,const Array<int>& candidateEdges)
+	{
+		constexpr double kApproach=16.0;
+		const HashSet<int> candidates{candidateEdges.begin(),candidateEdges.end()};
+		for (const int id : candidateEdges)
+		{
+			const auto* edge=network.getEdge(id);
+			if (!edge || !edge->hasRoadLanes() || edge->tunnel) { continue; }
+			for (const int nodeId : {edge->nodeA,edge->nodeB})
+			{
+				const auto* node=network.getNode(nodeId);
+				if (!node || node->attachments.size()<3) { continue; }
+				const auto direction=Detail::outward(network,*edge,nodeId);
+				if (!direction) { continue; }
+				for (const auto& attachment : node->attachments)
+				{
+					if (candidates.contains(attachment.edgeId)) { continue; }
+					const auto* other=network.getEdge(attachment.edgeId);
+					if (!other || !Detail::usable(*other,*edge)) { continue; }
+					const auto otherDirection=Detail::outward(network,*other,nodeId);
+					if (!otherDirection || direction->dot(*otherDirection)<Cos(30_deg)) { continue; }
+					const auto approach=[&](const RoadEdge& arm,const HashSet<int>* excluded)
+					{
+						const bool forward=arm.nodeA==nodeId;
+						const auto curve=network.getBezier(arm.id);
+						if (!curve) { return Array<Detail::Sample>{}; }
+						return Detail::trace(network,{arm.id,forward ? 0.0f : curve->totalLength,forward},*edge,excluded,nullptr,kApproach);
+					};
+					const auto branch=approach(*edge,nullptr);
+					if (branch.isEmpty() || Detail::flat(branch.back().point-node->position).length()<kApproach-1) { continue; }
+					const auto& tip=branch.back();
+					const auto corridor=approach(*other,&candidates);
+					const auto nearby=Detail::nearest(corridor,tip.point);
+					if (!nearby || Abs(tip.point.y-nearby->sample.point.y)>1) { continue; }
+					const Vec2 delta=Detail::flat(tip.point-nearby->sample.point);
+					if (Abs(delta.dot(nearby->sample.direction))>.5) { continue; }
+					if (nearby->distance+.1<Detail::facing(tip,-delta)+Detail::facing(nearby->sample,delta)) { return true; }
+				}
+			}
+		}
+		return false;
+	}
+
 	struct RejoinedConflict
 	{
 		int startNode=-1,rejoinNode=-1;
