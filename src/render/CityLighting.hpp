@@ -20,6 +20,8 @@ public:
 	void updateCover(Vec3 focus,double distance,uint64 revision,const std::function<void(Vec3,double)>& draw);
 	[[nodiscard]] const Texture& coverMap() const { return m_coverMap; }
 	void bind() const;
+	/// @brief 霧と同じ地平線を使う空と水平線。シェーダーを使えない場合は標準の空へ戻す。
+	[[nodiscard]] bool drawSky(Vec3 eye) const;
 	/// @brief 紅葉の進み（0: 緑〜1: 盛り）。広葉樹の樹冠と遠景の森の色に使う。
 	void setAutumn(double amount) { m_parameters->terrainVariation.y = static_cast<float>(Clamp(amount, 0.0, 1.0)); }
 	/// @brief 曇天の度合い（0: 晴れ〜1: 厚い雲）。影を弱め、霞を濃く灰色にする。
@@ -46,9 +48,11 @@ private:
 		Float4 terrainVariation{ 35, 0, 0, 0 };
 		Float4 cover{0,0,0,0}; ///< 遮蔽物の高さ地図の中心 x,z,y と一辺 [m]。0なら低負荷・遠景。
 		Float4 night{0,0,0,0}; ///< 照明地図の原点 x,z、点灯率、夜間の営業・在宅率
+		Float4 atmosphere{0,0,0,0}; ///< 太陽の時角・日中の明るさ・雲量・雲の移動量
 	};
 	DynamicTexture m_lampGrid;
 	uint64 m_lampRevision=0;
+	PixelShader m_skyShader;
 	PixelShader m_buildingShader;
 	PixelShader m_depthShader, m_forwardShader, m_terrainShader,m_fieldShader,m_paddyShader,m_foliageShader;
 	RenderTexture m_shadowMap, m_dynamicShadowMap, m_coverMap;

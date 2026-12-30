@@ -135,6 +135,7 @@ cbuffer CityParameters : register(b4)
 	float4 g_terrainVariation;
 	float4 g_cover; // height reference in XZY order and map extent in metres
 	float4 g_night; // local grid origin (XZ), lamp brightness, evening occupancy
+	float4 g_atmosphere; // sun angle, daylight, cloud cover, drift
 }
 
 float Depth_PS(s3d::PSInput input) : SV_TARGET
@@ -354,6 +355,73 @@ float valueNoise(float2 p)
 	f = f * f * (3 - 2 * f);
 	return lerp(lerp(hash21(i), hash21(i + float2(1, 0)), f.x), lerp(hash21(i + float2(0, 1)), hash21(i + 1), f.x), f.y);
 }
+
+// 海面の反射は日の出・日没にも追従する。沖の海と波のある近景で同じ空を使う。
+float3 waterSky(float3 direction, float3 horizon, float4 weather)
+{
+	float height = sin(weather.x);
+	float3 sun = normalize(float3(cos(weather.x), height * .72, .45));
+	float3 top = lerp(float3(.001,.003,.009), float3(.12,.28,.43), weather.y);
+	float3 sky = lerp(.72 * horizon, top, saturate(direction.y * 1.45));
+	float toward = saturate(dot(sun,direction));
+	float reflection = smoothstep(-.05,.045,height) * (1. - weather.z);
+	float3 sunTint = lerp(float3(1.,.38,.12), float3(1.,.94,.81), weather.y);
+	return sky + sunTint * reflection * (.16 * pow(toward, 24.) + .82 * pow(toward, 660.));
+}
+
+// 地表の描画範囲より外の海面と、遠景の山に使う霞は水平線で同じ色に収束する。
+float4 Sky_PS(s3d::PSInput input) : SV_TARGET
+{
+	float3 ray = normalize(input.worldPosition - g_eyePosition);
+	float3 horizon = g_fogColorDensity.rgb;
+	[branch] if (ray.y <= 0)
+	{
+		float range = max(g_eyePosition.y, 1.) / max(1e-6, -ray.y);
+		// 詳細な海面を描かない距離では波を平均し、深い海として扱う。
+		float fresnel = .025 + .975 * pow(saturate(1. + ray.y), 5.);
+		float3 reflection = waterSky(float3(ray.x, -ray.y, ray.z), horizon, g_atmosphere);
+		float3 ocean = float3(.025,.12,.15) * (g_globalAmbientColor + .60 * g_sunColor);
+		ocean = lerp(ocean, reflection, .03 + .80 * fresnel);
+		return float4(lerp(horizon, ocean, exp(-g_fogColorDensity.w * range)), 1.);
+	}
+
+	float angle = g_atmosphere.x, day = g_atmosphere.y, cover = g_atmosphere.z;
+	float height = sin(angle);
+	float3 sun = normalize(float3(cos(angle), height * .72, .45));
+	float alignSun = saturate(dot(sun, ray));
+	float light = smoothstep(-.24, .08, height);
+	float sunset = light * (1. - smoothstep(.01, .42, height)) * (1. - cover);
+	float3 zenith = lerp(float3(.0009,.0014,.005), float3(.065,.11,.25), light);
+	zenith = lerp(zenith, lerp(float3(.052,.214,.515), float3(.24,.30,.37), cover), day);
+	float3 sky = lerp(horizon, zenith, 1. - exp(-4.6 * ray.y));
+	float glow = pow(alignSun, 9.);
+	float3 warm = float3(1., .36, .095);
+	sky += smoothstep(0.,.044,ray.y) * warm * sunset * glow * (.31 + .54 * pow(alignSun, 110.));
+	sky += smoothstep(0.,.044,ray.y) * float3(.55,.52,.46) * day * (1. - cover) * pow(alignSun, 35.);
+	sky += lerp(1., warm, sunset) * (1. - cover) * 2. * smoothstep(.999978,.999994,alignSun);
+
+	// 視線と雲底の交点に雲を置く。遠くは薄く圧縮し、近くは風とともにゆっくり流す。
+	float2 p = (g_eyePosition.xz + ray.xz * max(650., 3000. - g_eyePosition.y) / max(.026, ray.y)) / 2150.;
+	p += float2(1., .32) * g_atmosphere.w;
+	float2x2 octave = float2x2(1.68, 1.24, -1.24, 1.68);
+	float n = .54 * valueNoise(p);
+	p = mul(octave, p);
+	n += .26 * valueNoise(p);
+	p = mul(octave, p);
+	n += .13 * valueNoise(p) + .07 * valueNoise(mul(octave, p));
+	float cloud = smoothstep(.52, .75, n + .38 * cover) * smoothstep(.018, .14, ray.y);
+	float3 mist = lerp(horizon, float3(.95,.97,.99) * day + warm * sunset * (.46 + 1.45 * glow), .64);
+	float3 cloudColor = lerp(mist, horizon * .71, smoothstep(.60, .88, n + .14 * cover));
+	[branch] if (light < 1.)
+	{
+		// 球を平面に射影し、カメラが回っても星の方位を保つ。
+		float2 grid = ray.xz / (ray.y + 1.) * 360.;
+		float star = smoothstep(.986, 1., hash21(grid)) * (1. - smoothstep(.035, .20, length(frac(grid) - .5)));
+		sky += star * .23 * (1. - light) * smoothstep(.03, .26, ray.y);
+	}
+	return float4(lerp(sky, cloudColor, cloud), 1.);
+}
+
 // 紅葉: g_terrainVariation.y（0〜1）が季節の進み。樹冠ごとに常緑・黄・橙・赤・褐色を割り当て、
 // 山腹が緑の地に黄や橙の斑になる晩秋の見え方にする。
 float3 autumnLeaves(float3 color, float3 world)

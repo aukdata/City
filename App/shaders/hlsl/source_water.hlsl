@@ -14,6 +14,9 @@ cbuffer CityParameters:register(b4)
     float4 dynamicShadow;
     float4 altitudeBands;
     float4 terrainVariation;
+    float4 cover;
+    float4 night;
+    float4 atmosphere;
 };
 float waterVisibility(float3 position)
 {
@@ -48,6 +51,19 @@ float2 streamDetail(float2 q,float2 flow)
     float downstream=noise(q-flow*0.85);
     return float2((upstream+downstream)*0.5,upstream-downstream);
 }
+// 海面の反射は日の出・日没にも追従する。沖の海と波のある近景で同じ空を使う。
+float3 waterSky(float3 direction, float3 horizon, float4 weather)
+{
+	float height = sin(weather.x);
+	float3 sun = normalize(float3(cos(weather.x), height * .72, .45));
+	float3 top = lerp(float3(.001,.003,.009), float3(.12,.28,.43), weather.y);
+	float3 sky = lerp(.72 * horizon, top, saturate(direction.y * 1.45));
+	float toward = saturate(dot(sun,direction));
+	float reflection = smoothstep(-.05,.045,height) * (1. - weather.z);
+	float3 sunTint = lerp(float3(1.,.38,.12), float3(1.,.94,.81), weather.y);
+	return sky + sunTint * reflection * (.16 * pow(toward, 24.) + .82 * pow(toward, 660.));
+}
+
 float4 WaterPS(PSInput input):SV_TARGET
 {
     float depth=max(input.UV.x,0.0);
@@ -96,7 +112,7 @@ float4 WaterPS(PSInput input):SV_TARGET
     float3 v=normalize(eyePosition-input.WorldPosition);
     float fresnel=0.025+0.975*pow(1.0-max(dot(v,n),0.0),5.0);
     float3 reflected=reflect(-v,n);
-    float3 sky=lerp(float3(0.60,0.70,0.73),float3(0.20,0.36,0.47),clamp(reflected.y,0.0,1.0));
+    float3 sky=waterSky(reflected,fogColorDensity.rgb,atmosphere);
 
     // Visible riverbed warms the shallows; deeper water settles into subdued blue-green.
     float3 transmittance=exp(-float3(0.90,0.65,0.48)*depth);
@@ -113,7 +129,7 @@ float4 WaterPS(PSInput input):SV_TARGET
     float3 sun=normalize(sunDirection);
     float3 h=normalize(v+sun);
     float specular=pow(max(dot(n,h),0.0),64.0)*lerp(0.12,0.075,river);
-    float3 color=lerp(waterColor,sky,clamp(0.03+fresnel*0.80,0.0,0.85))+float3(1.0,0.95,0.82)*specular;
+    float3 color=waterColor+float3(1.0,0.95,0.82)*specular*atmosphere.y;
     float streak=smoothstep(0.54,0.76,ribbon)*river*smoothstep(0.08,0.6,depth)*smoothstep(0.02,0.5,speed)*detailFade;
     color+=float3(.017,.032,.030)*streak;
     float visibility=waterVisibility(input.WorldPosition);
@@ -125,6 +141,7 @@ float4 WaterPS(PSInput input):SV_TARGET
     float absorption=smoothstep(.02,.86,depth);
     alpha=lerp(alpha,.955,river*absorption);
     float3 litColor=color*(ambientColor+sunColor*(.60*visibility));
+    litColor=lerp(litColor,sky*(.57+.43*visibility),clamp(.03+fresnel*.80,0.,.85));
     float fog=1-exp(-fogColorDensity.w*length(input.WorldPosition-eyePosition));
     return float4(lerp(litColor,fogColorDensity.rgb,saturate(fog)),clamp(alpha,0.0,0.96));
 }

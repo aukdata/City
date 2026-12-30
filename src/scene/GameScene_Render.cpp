@@ -283,9 +283,12 @@ void GameScene::renderWorld()
 		// 曇天は直射を弱めて天空光を強める（影が淡く、色の差が小さい）。
 		// 低い太陽ほど水平な面に届く光が減る。カメラが露出を合わせるように、その分だけ天空光と直射を少し強める。
 		const double lowSun = (1.0 - Clamp(static_cast<double>(sky.sinTime), 0.0, 1.0)) * sky.dayFactor;
-		Graphics3D::SetGlobalAmbientColor(ColorF{ 0.08 + (0.32 + 0.12 * lowSun + 0.16 * m_overcast) * sky.dayFactor + 0.08 * sky.dawnFactor });
-		const double sunlight = 0.12 + (0.88 + 0.25 * lowSun) * (1.0 - 0.6 * m_overcast) * sky.dayFactor;
-		Graphics3D::SetSunColor(ColorF{ 1.0, 1.0 - 0.06 * lowSun, 1.0 - 0.16 * lowSun } * sunlight);
+		// 空から回り込む青い光と、日没前に斜めに差す暖色の光を分ける。
+		const double warmth = sky.dawnFactor * (1. - m_overcast);
+		const double skyLight = .08 + (.34 + .15 * lowSun + .16 * m_overcast) * sky.dayFactor + .12 * sky.dawnFactor;
+		Graphics3D::SetGlobalAmbientColor(ColorF{ .93, .99, 1.11 } * skyLight);
+		const double sunlight = .12 + (.95 + .42 * lowSun) * (1. - .60 * m_overcast) * sky.dayFactor;
+		Graphics3D::SetSunColor(ColorF{ 1., .985 - .34 * warmth, .94 - .54 * warmth } * sunlight);
 
 		const ColorF dayZenith  { 0.28, 0.52, 0.88 };
 		const ColorF dawnZenith { 0.22, 0.18, 0.38 };
@@ -308,7 +311,7 @@ void GameScene::renderWorld()
 		}
 		if (!m_underground)
 		{
-			m_sky.draw(sky.exposure);
+			if (!m_cityLighting.drawSky(m_camera.camera3D().getEyePosition())) { m_sky.draw(sky.exposure); }
 		}
 		else
 		{

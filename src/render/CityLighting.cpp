@@ -17,6 +17,7 @@ bool CityLighting::initialize(FilePathView shaderPath, bool shadowsEnabled)
 	m_shadowsEnabled = shadowsEnabled;
 	m_depthShader = ShaderAsset::pixel(shaderPath, U"Depth_PS");
 	m_forwardShader = ShaderAsset::pixel(shaderPath, U"Shading_PS");
+	m_skyShader=ShaderAsset::pixel(shaderPath,U"Sky_PS");
 	m_buildingShader = ShaderAsset::pixel(shaderPath, U"Building_PS");
 	m_terrainShader = ShaderAsset::pixel(shaderPath, U"Terrain_PS");
 	m_fieldShader=ShaderAsset::pixel(shaderPath,U"Field_PS");
@@ -74,9 +75,14 @@ void CityLighting::update(const BasicCamera3D& camera, Vec3 focus, Vec3 sunDirec
 	const bool changed = viewChanged || (geometryRevision != m_previousRevision && m_geometryRefreshes >= 1.0);
 	const float day = static_cast<float>(Clamp(daylight, 0.0, 1.0));
 	m_parameters->shadowParameters.w = day * static_cast<float>(1.0 - .75 * m_overcast);
-	const ColorF fog = ColorF{ 0.56, 0.65, 0.70 }.lerp(ColorF{ 0.70, 0.72, 0.74 }, m_overcast).lerp(ColorF{ 0.025, 0.035, 0.065 }, 1.0 - day).removeSRGBCurve();
-	// 日中は遠景ほど空の色へ寄せ、夜は街灯の届く手前の通りと遠い灯りの明暗を残す。
-	const float fogDensity = (.000060f + .000078f * day) * static_cast<float>(1.0 + 1.5 * m_overcast);
+	// 太陽が沈んだ後も上空は明るい。遠い山や沖の色を昼・残照・夜の空に連続させる。
+	const double altitude = Math::Sin(m_parameters->atmosphere.x);
+	const double twilight = Clamp((altitude + .24) / .32, 0., 1.);
+	const double light = twilight * twilight * (3. - 2. * twilight);
+	const double blue = Clamp(altitude / .40, 0., 1.);
+	const ColorF horizon = ColorF{ .86, .59, .43 }.lerp(ColorF{ .68, .79, .89 }, blue);
+	const ColorF fog = ColorF{ .025, .035, .065 }.lerp(horizon.lerp(ColorF{ .73, .75, .78 }, m_overcast), light).removeSRGBCurve();
+	const float fogDensity = static_cast<float>((.000060 + .000056 * light) * (1. + 1.5 * m_overcast));
 	m_parameters->fogColorDensity = Float4{ static_cast<float>(fog.r), static_cast<float>(fog.g), static_cast<float>(fog.b), fogDensity };
 	if (!m_shadowsEnabled || eyeDistance > 4400)
 	{
@@ -141,6 +147,8 @@ void CityLighting::update(const BasicCamera3D& camera, Vec3 focus, Vec3 sunDirec
 void CityLighting::updateLamps(Vec3 focus, double hour, double daylight, uint64 revision,
 	const std::function<void(Array<Float4>&)>& collect)
 {
+	m_parameters->atmosphere=Float4{static_cast<float>((hour-6.)*Math::Pi/12.),static_cast<float>(daylight),
+		static_cast<float>(m_overcast),static_cast<float>(Scene::Time()*.0035)};
 	auto& night=m_parameters->night;
 	night.z=static_cast<float>(Clamp(1. - daylight*2.,0.,1.));
 	const double evening=hour<12 ? hour+24 : hour;
@@ -226,6 +234,16 @@ void CityLighting::updateCover(Vec3 focus,double distance,uint64 revision,const 
 	m_coverRevision=revision;
 	m_sinceCover.restart();
 	m_shadowMilliseconds+=timer.msF();
+}
+
+bool CityLighting::drawSky(Vec3 eye) const
+{
+	if (!ready() || !m_skyShader) { return false; }
+	Graphics3D::SetPSConstantBuffer(4,m_parameters);
+	const ScopedRenderStates3D states{BlendState::Opaque,RasterizerState::SolidCullNone,DepthStencilState::DepthTest};
+	const ScopedCustomShader3D sky{m_skyShader};
+	Sphere{eye,800.}.draw();
+	return true;
 }
 
 void CityLighting::bind() const
