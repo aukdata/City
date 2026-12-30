@@ -518,6 +518,43 @@ namespace RoadHierarchy
 				}
 				for (int index = goal; index > 0; index = steps[index].parent) { change(steps[index].edge, Role::Collector); ++report.promoted; }
 			}
+
+			// 両端で別の幹線と交差すると、直進する集散道路が一街区だけ細くても行き止まりにはならない。
+			constexpr double kMaximumCollectorGap = 100, kStraightCollector = .96, kCrossing = .60;
+			const auto continuesCollector = [&](const RoadEdge& gap, int node)
+			{
+				const auto& arms = roads.getNode(node)->attachments;
+				if (arms.size() < 3) { return false; }
+				const Vec2 forward = -heading(roads, gap, node);
+				bool through = false, crossing = false;
+				for (const auto& item : arms)
+				{
+					if (item.edgeId == gap.id) { continue; }
+					const auto* road = roads.getEdge(item.edgeId);
+					if (!road) { continue; }
+					if (road->leveeRoad || road->farmAccess) { return false; }
+					const int grade = rankOf(item.edgeId);
+					if (grade < 2) { continue; }
+					const double alignment = heading(roads, *road, node).dot(forward);
+					if (Abs(alignment) < kCrossing) { crossing = true; }
+					if (alignment > kStraightCollector && grade == 2 && road->roadType == RoadType::Arterial
+						&& road->lanes.size() == 2 && hasWalkway(*road)) { through = true; }
+				}
+				return through && crossing;
+			};
+			Array<int> gaps;
+			for (const auto& edge : roads.edges())
+			{
+				// 整地済みの地上街路にも設計高が入る。高架・トンネル・堤防だけを地上の拡幅から外す。
+				if (rankOf(edge.id) != 1 || edge.roadType != RoadType::LocalRoad || edge.length > kMaximumCollectorGap
+					|| edge.useElevation || edge.tunnel || edge.leveeRoad || hasWalkway(edge)
+					|| edge.lanes.size() != 2 || edge.lanes[0].dir == edge.lanes[1].dir
+					|| Min(edge.lanes[0].nominalWidth, edge.lanes[1].nominalWidth) < kMinimumLaneWidth) { continue; }
+				if (!continuesCollector(edge, edge.nodeA) || !continuesCollector(edge, edge.nodeB)) { continue; }
+				const auto curve = roads.getBezier(edge.id);
+				if (curve && insideTown(settlements, flat(curve->positionAt(curve->totalLength * .5f)))) { gaps << edge.id; }
+			}
+			for (const int id : gaps) { change(id, Role::Collector); ++report.promoted; }
 		}
 
 		// 届かなかった端は、つりあう道との交差点まで一段ずつ細くする。4車線は中央線のある道へ、中央線のある道は生活道路へ。
