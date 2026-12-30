@@ -30,7 +30,7 @@ struct ParkingSpace
 {
 	int64 key=-1;
 	int station=-1, node=-1;
-	int walkGate=-1; ///< 駅の車室から歩道に出る共通の門。
+	int walkGate=-1; ///< 同じ駐車場の全車室が歩道へ出る共通の接続点。
 	double walkToGate=0; ///< 車列を横切らず門まで歩く構内距離。
 	int64 lot=-1; ///< 街なかの駐車場の識別子。高架下は駅IDで管理する。
 	BuildingAccessPoint exit{};

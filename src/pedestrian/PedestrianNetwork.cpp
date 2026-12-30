@@ -939,6 +939,12 @@ void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge,
 	const float turn = Max(0.f, Min({3.2f, arc-edge.cutoffA-.25f, curve.totalLength-arc-edge.cutoffB-.25f}));
 	const float entryArc = arc - direction*turn, exitArc = arc + direction*turn;
 	const auto approach = ground(lanePoint(arc));
+	// 車路と別に、各列の歩行通路に沿って歩道からの距離を積算する。
+	const auto passage=[&](int a,int b)
+	{
+		addLink({a,b});
+		return static_cast<double>(m_links.back().length);
+	};
 	if (layout.direct())
 	{
 		const double orient = layout.across.dot(curve.tangentAt(arc).xz());
@@ -962,7 +968,9 @@ void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge,
 			const Vec2 walkSide = layout.across * (layout.pitch * .42);
 			space.node = addNode(ground(spot + walkSide));
 			const int path = addNode(ground(front + walkSide));
-			addLink({space.node,path}); addLink({path,sidewalk});
+			space.walkGate=sidewalk;
+			space.walkToGate=passage(space.node,path);
+			space.walkToGate+=passage(path,sidewalk);
 			m_spaces.emplace(space.key,std::move(space));
 		}
 		return;
@@ -975,11 +983,11 @@ void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge,
 		const Vec2 walkway=aisleStart+layout.across*(side*(layout.approach>0 || layout.sideGate ? 1.4 : 2.25));
 		const Vec2 footGate=layout.sideGate ? gate-layout.along*1.35 : walkway-layout.along*layout.approach;
 		int previous=addNode(ground(footGate));
-		addLink({previous,sidewalk});
+		double toSidewalk=passage(previous,sidewalk);
 		if (layout.sideGate)
 		{
 			const int turnNode=addNode(ground(layout.corner()-layout.along*1.35+layout.across*(side*1.4)));
-			addLink({previous,turnNode});
+			toSidewalk+=passage(previous,turnNode);
 			previous=turnNode;
 		}
 		for (int i=0; i<layout.count; ++i)
@@ -1015,7 +1023,10 @@ void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge,
 			const Vec2 beside = layout.along * ((i+.06)*layout.pitch);
 			space.node = addNode(ground(spot - layout.along * (layout.pitch*.44)));
 			const int walk = addNode(ground(walkway + beside));
-			addLink({space.node,walk}); addLink({walk,previous});
+			space.walkGate=sidewalk;
+			const double besideCar=passage(space.node,walk);
+			toSidewalk+=passage(walk,previous);
+			space.walkToGate=toSidewalk+besideCar;
 			previous = walk;
 			m_spaces.emplace(space.key,std::move(space));
 		}

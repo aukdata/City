@@ -141,8 +141,9 @@ private:
 	HashTable<int64,int> m_spaceOwners;
 	HashTable<int,Array<int64>> m_stationSpaces;
 	HashTable<int64,Array<int64>> m_lotSpaces;
-	/// @brief 建物の玄関から駐車場入口までの距離。高架下は横断歩道経由で計る。
-	struct NearbyLot { int64 lot; double walk; };
+	/// @brief 建物の玄関から駐車場の歩行者入口までの実歩行距離。負なら初回利用時に調べる。
+	struct NearbyLot { int64 lot; double walk=-1.; };
+	[[nodiscard]] double walkToLot(size_t site, NearbyLot& entry);
 	Array<Array<NearbyLot>> m_nearLots;
 	HashTable<int,Array<size_t>> m_shoppingSites;
 	HashTable<int,Array<size_t>> m_stationShops; ///< 駅の駐車場から歩いて行ける店・事業所。

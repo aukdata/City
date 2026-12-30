@@ -278,12 +278,13 @@ const ParkingSpace* PedestrianManager::nearbyLease(size_t site,int resident)
 {
 	const auto& house=m_walk.sites()[site];
 	if (!isResidentialBuildingType(house.vehicle.type)) { return nullptr; }
-	Array<std::pair<double,int64>> choices;
-	for (const auto& [lot,walk] : m_nearLots[site])
+	const ParkingSpace* selected=nullptr;
+	double best=Math::Inf;
+	for (auto& entry : m_nearLots[site])
 	{
-		const auto& bays=m_lotSpaces.at(lot);
-		int64 candidate=-1;
-		double best=Math::Inf;
+		const auto& bays=m_lotSpaces.at(entry.lot);
+		const ParkingSpace* candidate=nullptr;
+		double nearest=Math::Inf;
 		int taken=0;
 		for (const int64 key : bays)
 		{
@@ -291,25 +292,17 @@ const ParkingSpace* PedestrianManager::nearbyLease(size_t site,int resident)
 			if (!spot.leaseable) { continue; }
 			if (m_leasedSpaces.contains(key)) { ++taken; continue; }
 			if (m_spaceOwners.contains(key)) { continue; }
-			const bool covered=spot.station>=0;
-			if (covered ? walk+spot.walkToGate>225. : house.entrance.distanceFromSq(spot.path.back())>Square(108.)) { continue; }
+			const double distance=walkToLot(site,entry)+spot.walkToGate;
+			if (distance>225.) { continue; }
 			// 高架下の雨をしのげる車室なら、少し遠くても選ぶ世帯がある。
 			const uint32 preference=buildingLayoutHash(resident,static_cast<int>(key&0x7fffffff));
-			const double distance=covered ? walk+spot.walkToGate : walk+spot.length;
-			const double score=distance+(preference%420)*.1-(covered ? 35.+resident%70 : 0.);
-			if (score<best) { candidate=key; best=score; }
+			const double score=distance+(preference%420)*.1-(spot.station>=0 ? 35.+resident%70 : 0.);
+			if (score<nearest) { candidate=&spot; nearest=score; }
 		}
-		if (candidate>=0) { choices.emplace_back(best+56.*taken/bays.size(),candidate); }
+		const double score=nearest+56.*taken/bays.size();
+		if (candidate && score<best) { selected=candidate; best=score; }
 	}
-	choices.sort();
-	for (const auto& [score,key] : choices)
-	{
-		const auto& spot=m_walk.spaces().at(key);
-		if (spot.station>=0) { return &spot; }
-		const auto walk=m_walk.route(house.node,spot.node,256);
-		if (walk && walk->length<=150.) { return &spot; }
-	}
-	return nullptr;
+	return selected;
 }
 
 /// @brief 入居時に一世帯一台を割り当てる。車路の末端で公道に空きができるのを待つ。
@@ -711,8 +704,11 @@ bool PedestrianManager::driveToLot(Pedestrian& person, VehicleManager& vehicles,
 	const auto& from=m_walk.sites()[*origin].vehicle;
 	// 同じ徒歩圏なら空きが多い駐車場に分散させる。走行中の予約も満車判定に含める。
 	Array<std::tuple<double,int64,double>> candidates;
-	for (const auto& [lot,walk] : m_nearLots[*destination])
+	for (auto& entry : m_nearLots[*destination])
 	{
+		const double walk=walkToLot(*destination,entry);
+		if (walk>275.) { continue; }
+		const int64 lot=entry.lot;
 		const auto& keys=m_lotSpaces.at(lot);
 		int available=0;
 		for (const int64 key : keys)

@@ -344,7 +344,8 @@ void PedestrianManager::indexStreetParking()
 	for (auto& [lot,keys] : m_lotSpaces)
 	{
 		keys.sort();
-		cells[bucket(m_walk.spaces().at(keys.front()).path.front())] << lot;
+		const int gate=m_walk.spaces().at(keys.front()).walkGate;
+		cells[bucket(m_walk.nodes()[gate].position)] << lot;
 	}
 	int served = 0;
 	for (size_t i=0; i<m_walk.sites().size(); ++i)
@@ -366,7 +367,7 @@ void PedestrianManager::indexStreetParking()
 			{
 				const auto& space=m_walk.spaces().at(m_lotSpaces.at(lot).front());
 				if (m_walk.nodes()[space.node].component!=component) { continue; }
-				const double distance=site.entrance.distanceFromSq(space.path.front());
+				const double distance=site.entrance.distanceFromSq(m_walk.nodes()[space.walkGate].position);
 				if (space.station>=0)
 				{
 					if ((!shop && !isResidentialBuildingType(type)) || distance>Square(195.)) { continue; }
@@ -384,7 +385,7 @@ void PedestrianManager::indexStreetParking()
 			if (m_nearLots[i].size()>=12) { break; }
 			if (m_nearLots[i].size()<8 || m_lotSpaces.at(lot).size()>=10)
 			{
-				m_nearLots[i] << NearbyLot{lot,std::sqrt(distance)};
+				m_nearLots[i] << NearbyLot{lot};
 			}
 		}
 		m_nearLots[i].append(stationLots);
@@ -397,6 +398,18 @@ void PedestrianManager::indexStreetParking()
 	}
 	DBG_LOG(U"[StreetParking] lots={} spaces={} destinations={} sharedStationSpaces={}"_fmt(
 		m_lotSpaces.size(),count+shared,served,shared));
+}
+
+/// @brief 駐車場の各車室と同じ建物の各世帯で歩道経路を共有する。道路再構築時に候補ごと破棄する。
+double PedestrianManager::walkToLot(size_t site, NearbyLot& entry)
+{
+	if (entry.walk<0.)
+	{
+		const auto& gate=m_walk.spaces().at(m_lotSpaces.at(entry.lot).front());
+		const auto route=m_walk.route(m_walk.sites()[site].node,gate.walkGate,1024);
+		entry.walk=route ? route->length : Math::Inf;
+	}
+	return entry.walk;
 }
 
 /// @brief 買い物・通勤の目的地を先に選ぶ。帰りに同じ場所から出発できる距離の範囲に限る。
