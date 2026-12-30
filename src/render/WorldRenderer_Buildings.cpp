@@ -975,10 +975,10 @@ namespace
 		{
 			if (!groups.surfaces) { return; }
 			const float base=ground(center);
-			const int wall=seed%2 ? 141 : 107;
+			const int wall=seed%3==0 ? 141 : seed%3==1 ? 140 : 108;
 			box(117,center-back*.35,base+.05,2.82,.23,2.28);
 			box(wall,center,base+1.15,2.46,2.02,1.55);
-			box(115,center+back*.04,base+2.16,2.68,.14,1.83);
+			box((seed>>5)%2 ? 142 : 145,center+back*.04,base+2.16,2.68,.14,1.83);
 			for (int i=-3;i<=3;++i) { box(123,center+along*(i*.385),base+2.25,.04,.045,1.76); }
 			for (const double side : {-1.,1.})
 			{
@@ -1797,48 +1797,53 @@ namespace
 			if (hedge) { appendBoundary(106, .92f, .42f); }
 			else { appendBoundary(123, .60f, .12f); }
 			Array<Vec2> gardens;
-			if (building.type==BuildingType::Detached)
+			double rear=0;
+			for (const Vec2 p : patch.polygon) { rear=Max(rear,(p-center).dot(inward)); }
+			const double sideBias=(seed&1u) ? -1. : 1.;
+			if (building.type==BuildingType::Detached && (seed>>7)%5!=0)
 			{
-				// 家の裏にまとまった余白が残る場合だけ、塀と軒を避けて使う。
-				double rear=0;
-				for (const Vec2 p : patch.polygon) { rear=Max(rear,(p-center).dot(inward)); }
+				// 物置と畝を片側に寄せ、家から庭の奥へ抜ける余白をつくる。
 				const double start=Min(half+17.5,rear-2.24);
 				for (int i=0;i<3 && start>=half+2.6;++i)
 				{
-					const double x=(i==0 ? 0. : i==1 ? -2.4 : 2.4);
+					const double x=sideBias*(i==0 ? 2.45 : i==1 ? -2.45 : 0.);
 					for (double z=start;z>=half+2.6;z-=.65)
 					{
 						const Vec2 c=center+along*x+inward*z;
 						if (!fits(c,2.23) || gardens.any([&](Vec2 q){return q.distanceFromSq(c)<Square(4.6);})) { continue; }
 						if (Abs(world.sampleHeight(static_cast<float>(c.x),static_cast<float>(c.y))
 							-world.sampleHeight(static_cast<float>(c.x+inward.x*1.8),static_cast<float>(c.y+inward.y*1.8)))>.14) { continue; }
-						appendKitchenGarden(groups,world,c,building.angle,seed+47*i,gardens.isEmpty() && seed%5<3);
+						appendKitchenGarden(groups,world,c,building.angle,seed+47*i,gardens.isEmpty() && (seed>>9)%5<2);
 						gardens << c;
 						break;
 					}
-					if (gardens.size()>=2) { break; }
+					if (gardens.size()>=2 || (!gardens.isEmpty() && seed%4!=0)) { break; }
 				}
 			}
-			if (!groups.planting || seed % 7u == 0) { return; }
+			if (!groups.planting || (seed % 7u == 0 && rear-half<6.)) { return; }
 			const int limit = 1 + static_cast<int>((seed >> 6) % (hedge ? 3u : 2u));
 			std::array<Vec2,3> planted;
 			int count = 0;
 			for (const double width : {5.4, 3.6, 2.1})
 			{
-				const double margin = TreeGeometry::horizontalClearance(width);
-				for (int n = 0; n < 6; ++n)
+				// 用地内の樹冠は塀際まで使い、幹と枝は屋根や車路から離す。
+				const double margin = width*.53+.24;
+				for (int n = 0; n < 10; ++n)
 				{
-					const int i = (n + static_cast<int>(seed % 6u)) % 6;
+					const int i = n<4 ? n+6 : (n-4+static_cast<int>(seed%6u))%6;
 					const uint32 variation = cellVisualHash(chunk.coord, col, row, seed + i);
 					const double side = (i % 2 == 0) ? -1. : 1.;
 					const double offset = half * (.58 + .30 * (variation % 101u) / 100.);
-					const Vec2 position = i < 2 ? center + inward * (half + margin) + along * (side * offset)
+					const double z=rear-margin-.22-(i>=8 ? 3.65 : 0.);
+					if (i>=6 && z<half+margin+.55) { continue; }
+					const Vec2 position = i>=6 ? center+inward*z+along*(side*sideBias*(i<8 ? 2.06 : 1.4))
+						: i < 2 ? center + inward * (half + margin) + along * (side * offset)
 						: center + along * (side * (half + margin)) + inward * (i < 4 ? offset : -offset);
 					if (!fits(position, margin)) { continue; }
 					if (drive && Abs((position-drive->center).dot(along))<margin+1.5
 						&& (position-drive->center).dot(inward)<margin+2.67) { continue; }
 					bool crowded=gardens.any([&](Vec2 p){return p.distanceFromSq(position)<Square(margin+2.23);});
-					for (int j = 0; j < count; ++j) { crowded |= position.distanceFrom(planted[j]) < 4.0; }
+					for (int j = 0; j < count; ++j) { crowded |= position.distanceFrom(planted[j]) < margin+2.25; }
 					if (crowded) { continue; }
 					const double height = width * (1.04 + .065 * ((variation >> 8) % 10u));
 					appendLandscapeTree(groups, position, world.sampleHeight(static_cast<float>(position.x),static_cast<float>(position.y)),

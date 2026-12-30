@@ -2521,6 +2521,101 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 	return result;
 }
 
+namespace
+{
+	/// @brief 車路と駐車場の確定後、道路から入れない隙間を接する家の裏庭に取り込む。
+	template<class DryLot>
+	void extendBackyards(World& world,ParcelRoadIndex& occupied,const DryLot& dryLot)
+	{
+		const Stopwatch timer{StartImmediately::Yes};
+		Array<Chunk*> chunks;
+		for (const Point coord : step(Size{WORLD_CHUNKS,WORLD_CHUNKS}))
+		{
+			auto* chunk=world.getChunk(coord);
+			if (chunk && !chunk->landPatches.isEmpty()) { chunks << chunk; }
+		}
+		// 建物の間の空間にも他の家の庭や畑がある。多角形を扇状に覆い、凹部は安全側に残す。
+		for (const auto* chunk : chunks)
+		for (const auto& patch : chunk->landPatches)
+		{
+			const auto& p=patch.polygon;
+			if (patch.type==LandPatchType::OpenParking || patch.type==LandPatchType::ServiceCourt
+				|| patch.type==LandPatchType::CycleParking) { continue; } // 車路を含め登録済み
+			for (size_t i=1;i+1<p.size();++i) { occupied.add({p.front(),p[i],p[i+1],p.front()}); }
+		}
+		int count=0;
+		double area=0;
+		for (auto* chunk : chunks)
+		for (auto& patch : chunk->landPatches)
+		{
+			if (patch.sourceParcelKey<0 || patch.polygon.size()<3) { continue; }
+			const Point cell{static_cast<int>(patch.sourceParcelKey&255),static_cast<int>((patch.sourceParcelKey>>8)&255)};
+			const auto& house=chunk->buildingGrid[cell];
+			if (house.type!=BuildingType::Detached) { continue; }
+			const Vec2 inward{-Sin(house.angle),Cos(house.angle)};
+			const Vec2 wall=cellCenterXZ(chunk->coord,cell.x,cell.y)+Vec2{house.offsetX,house.offsetZ}+inward*(house.depth()*.5);
+			const auto& p=patch.polygon;
+			// 旗竿地の路地や駐車場の切り欠きには触れず、家の背後の長辺から延ばす。
+			size_t side=p.size();
+			double width=4.2;
+			for (size_t i=0;i<p.size();++i)
+			{
+				const Vec2 a=p[i],b=p[(i+1)%p.size()],edge=b-a;
+				if (edge.lengthSq()<=width*width || Vec2{edge.y,-edge.x}.dot(inward)<.94*edge.length()) { continue; }
+				if (Min((a-wall).dot(inward),(b-wall).dot(inward))<.1) { continue; }
+				width=edge.length();
+				side=i;
+			}
+			if (side==p.size()) { continue; }
+			const Vec2 a=p[side],b=p[(side+1)%p.size()],axis=(b-a)/width;
+			const double limit=Min(11.,21.-Max((a-wall).dot(inward),(b-wall).dot(inward)));
+			if (limit<1.6) { continue; }
+			Optional<ParcelGeometry::Quad> best;
+			double bestArea=0;
+			// 斜めの隣地で片隅が塞がる場合は、使える部分だけ段状に伸ばす。
+			for (const Vec2 inset : {Vec2{0,0},Vec2{1.8,0},Vec2{0,1.8},Vec2{1.8,1.8}})
+			{
+				const double span=width-inset.x-inset.y;
+				if (span<4. || span*limit<=bestArea) { continue; }
+				const Vec2 left=a+axis*inset.x,right=b-axis*inset.y;
+				const auto available=[&](double depth)
+				{
+					// 共有する境界だけは離隔判定から除外する。
+					const Vec2 l=left+axis*.005,r=right-axis*.005;
+					const ParcelGeometry::Quad q{l+inward*.005,r+inward*.005,r+inward*depth,l+inward*depth};
+					return !occupied.overlaps(q) && dryLot(q,.85);
+				};
+				if (!available(1.6)) { continue; }
+				double low=1.6,high=limit;
+				if (available(high)) { low=high; }
+				while (high-low>.16)
+				{
+					const double value=(low+high)*.5;
+					if (available(value)) { low=value; } else { high=value; }
+				}
+				if (span*low<=bestArea) { continue; }
+				bestArea=span*low;
+				best=ParcelGeometry::Quad{left,right,right+inward*low,left+inward*low};
+			}
+			if (!best) { continue; }
+			Array<Vec2> outline;
+			for (size_t i=0;i<p.size();++i)
+			{
+				outline << p[i];
+				if (i==side) { outline << (*best)[0] << (*best)[3] << (*best)[2] << (*best)[1]; }
+			}
+			UrbanParcel::normalize(outline);
+			if (Polygon::Validate(outline)!=PolygonFailureType::OK) { continue; }
+			patch.polygon=std::move(outline);
+			occupied.add(*best);
+			chunk->markMeshDirty();
+			area+=bestArea;
+			++count;
+		}
+		DBG_LOG(U"[Backyards] homes={} areaM2={:.0f} elapsedMs={:.0f}"_fmt(count,area,timer.msF()));
+	}
+}
+
 int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const StationAccess& access)
 {
 	// 街路に垂直な車路を先に決め、その両脇へ奥行5mの車室を並べる。
@@ -3290,6 +3385,7 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 			}
 		}
 	}
+	extendBackyards(m_world,occupied,dryLot);
 	DBG_LOG(U"[OpenParking] lots={} stalls={} one={} two={} three={} rear={} sideLots={} sideStalls={} gained={} courtyards={} towerLots={} elapsedMs={:.0f}"_fmt(lots,stalls,one,two,three,rear,sideLots,sideStalls,gained,courts,cornerLots,timer.msF()));
 	return lots;
 }
