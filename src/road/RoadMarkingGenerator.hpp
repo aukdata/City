@@ -419,12 +419,62 @@ private:
 		return a.dot(b) >= 0.992f;
 	}
 
+	/// @brief 斜交する信号十字路では、歩道間の横断範囲が交差道路の車道にかからないかを確認する。
+	static bool fitsSkewCrossing(const RoadNetwork& network, const RoadNode& node, const RoadEdge& edge,
+		const CubicBezier& curve, float arc, float depth)
+	{
+		if (node.type != NodeType::Intersection || !node.signalPlacement || node.attachments.size() != 4
+			|| edge.useElevation || edge.tunnel || edge.hasRailLanes()) { return false; }
+
+		// 横断歩道の両端に切り下げられる歩道があること。左右の歩道中心までを判定に含める。
+		float left = 0, right = 0;
+		for (const auto& part : edge.parts)
+		{
+			if (part.type != RoadPartType::Sidewalk || part.build != BuildState::Built) { continue; }
+			const float a = RoadGeometry::partOffsetAt(part, arc / curve.totalLength, true);
+			const float b = RoadGeometry::partOffsetAt(part, arc / curve.totalLength, false);
+			if (b - a < .75f) { continue; }
+			left = Min(left, (a + b) * .5f);
+			right = Max(right, (a + b) * .5f);
+		}
+		if (left >= 0 || right <= 0) { return false; }
+
+		const Vec2 tangent = curve.tangentAt(arc).xz().normalized();
+		const Vec2 side = tangentToRight(curve.tangentAt(arc)).xz();
+		const Vec2 center = curve.positionAt(arc).xz() + side * ((left + right) * .5);
+		bool first = false, second = false;
+		for (const auto& arm : node.attachments)
+		{
+			if (arm.control != TrafficControl::Signal) { return false; }
+			if (arm.edgeId == edge.id) { continue; }
+			const auto* other = network.getEdge(arm.edgeId);
+			if (!other || !other->isRoadbedBuilt() || other->useElevation || other->tunnel || other->hasRailLanes()
+				|| (other->roadType != RoadType::LocalRoad && other->roadType != RoadType::Arterial)) { return false; }
+			const auto path = network.getBezier(arm.edgeId);
+			if (!path || path->totalLength <= 0) { return false; }
+			const bool atA = other->nodeA == node.id;
+			const float mouth = atA ? other->cutoffA : path->totalLength - other->cutoffB;
+			const Vec2 along = path->tangentAt(mouth).xz().normalized();
+			// 直進の相手を除き、左右から入る交差道路が必要。分合流は対象外。
+			if (Abs(along.dot(tangent)) >= Math::Cos(45_deg)) { continue; }
+			if ((atA ? along : -along).cross(tangent) > 0) { first = true; } else { second = true; }
+			const auto bed = RoadGeometry::roadbedRangeAt(*other, mouth / path->totalLength);
+			if (!bed.valid) { return false; }
+			// 交差道路の切り口で、横断範囲の四隅を車道の幅方向へ投影する。
+			const Vec2 normal = tangentToRight(path->tangentAt(mouth)).xz();
+			const double offset = (center - path->positionAt(mouth).xz()).dot(normal);
+			const double half = (Abs(side.dot(normal)) * (right - left) + Abs(tangent.dot(normal)) * depth) * .5;
+			if (offset + half >= bed.left && offset - half <= bed.right) { return false; }
+		}
+		return first && second;
+	}
+
 	static Optional<RoadMarkingPlacement> safeCrosswalk(const RoadNetwork& network, const RoadEdge& edge, const CubicBezier& bezier, int nodeId, bool compact, bool controlled)
 	{
 		if (bezier.totalLength <= 38.0f) { return none; }
 		const RoadNode* node = network.getNode(nodeId);
 		const Vec2 approachTangent = edgeTangentAtNode(network, edge, nodeId);
-		if (approachTangent.lengthSq() <= 1e-8f || !hasNearlyOrthogonalCrossTraffic(network, nodeId, edge.id, approachTangent)) { return none; }
+		if (!node || approachTangent.lengthSq() <= 1e-8f) { return none; }
 		for (const auto& attachment : node->attachments)
 		{
 			const auto* other = network.getEdge(attachment.edgeId);
@@ -456,6 +506,8 @@ private:
 		const float fromNode = (isNodeA ? edge.cutoffA : edge.cutoffB) + settings.roadMarkings_crosswalkSetback + depth * 0.5f;
 		const float arc = Clamp(isNodeA ? fromNode : bezier.totalLength - fromNode, 0.0f, bezier.totalLength);
 		if (!isStableCrosswalkArc(bezier, arc)) { return none; }
+		if (!hasNearlyOrthogonalCrossTraffic(network, nodeId, edge.id, approachTangent)
+			&& !fitsSkewCrossing(network, *node, edge, bezier, arc, depth)) { return none; }
 
 		const RoadGeometry::LateralRange roadbedRange = RoadGeometry::roadbedRangeAt(edge, arc / Max(1.0f, bezier.totalLength));
 		// 信号のある交差点では、片側 1 車線の標準的な幅の道路にも横断歩道を引く。
