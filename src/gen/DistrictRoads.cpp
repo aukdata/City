@@ -70,12 +70,12 @@ namespace DistrictRoads
 			footprint.rebuildDistances();
 		}
 
-		struct Lane { Vec2 from, to; };
+		struct Lane { Vec2 from, to; Array<Vec2> bends{}; };
 
 		/// @brief 駅近くで街路の向きが変わる大街区を、既存街路と直交する路地で分ける。
 		/// @details 街区の外接矩形には広場・線路も含まれる。道路を引ける連続した奥行きを両側で測る。
 		void stationBackstreets(Array<Lane>& lanes,Vec2 station,const MapGenerator::Settlement& town,
-			ParcelRoadIndex& occupied,const World& world,const RoadNetwork& network,double snap)
+			ParcelRoadIndex& occupied,const World& world,const RoadNetwork& network,double snap,bool closeCorner)
 		{
 			constexpr double kSpan=74.,kReach=210.,kDepth=28.;
 			// 駅前通りの先で住宅と商店が混在する一周り外の街区も対象にする。
@@ -105,6 +105,8 @@ namespace DistrictRoads
 			struct Segment { int edgeId; Vec2 a,b; };
 			Array<Segment> sides;
 			Array<int> junctions;
+			struct Opening { Vec2 point,dir; };
+			Array<Opening> openings;
 			for (const auto& edge : network.edges())
 			{
 				if (!StationAccess::isStreet(edge) || edge.useElevation || edge.tunnel) { continue; }
@@ -116,7 +118,23 @@ namespace DistrictRoads
 				{
 					// 広場に近い行き止まりと、幹線が細い道に折れる角は新しい道の接続先にする。
 					const auto& arms=end->attachments;
-					if (arms.isEmpty() || arms.size()>2 || arms.front().edgeId!=id || end->position.xz().distanceFromSq(station)>Square(145.)) { continue; }
+					if (arms.isEmpty() || arms.size()>3 || arms.front().edgeId!=id) { continue; }
+					const Vec2 point=end->position.xz();
+					if (closeCorner && point.distanceFromSq(station)<Square(350.))
+					{
+						// 交差点に足りない一辺の向き。既存の通りをまっすぐ伸ばす。
+						for (const auto& arm : arms)
+						{
+							const auto* street=network.getEdge(arm.edgeId);
+							if (!street || !StationAccess::isStreet(*street) || street->useElevation || street->tunnel) { continue; }
+							const auto path=network.getBezier(arm.edgeId);
+							if (!path) { continue; }
+							const bool start=street->nodeA==end->id;
+							const Vec2 dir=path->tangent(start ? 0.f : 1.f).xz().normalized()*(start ? -1. : 1.);
+							if (endpoint(point,dir,id)) { openings << Opening{point,dir}; }
+						}
+					}
+					if (arms.size()>2 || point.distanceFromSq(station)>Square(145.)) { continue; }
 					if (arms.size()==2)
 					{
 						const auto direction=[&](int arm)
@@ -148,6 +166,29 @@ namespace DistrictRoads
 				const Vec2 a=lane.from+dir*inset,b=lane.to-dir*inset,v=side*width;
 				return !occupied.overlaps(ParcelGeometry::Quad{a-v,b-v,b+v,a+v});
 			};
+			const auto fitsTerrain=[&](const Lane& lane)
+			{
+				const double length=lane.from.distanceFrom(lane.to);
+				const auto ground=[&](Vec2 p){ return world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y)); };
+				double previous=ground(lane.from);
+				const int steps=static_cast<int>(Ceil(length/5.));
+				for (int i=1;i<=steps;++i)
+				{
+					const Vec2 p=lane.from.lerp(lane.to,static_cast<double>(i)/steps),delta=p-town.center;
+					const Vec2 local{delta.dot(town.gridAxisX),delta.dot(town.gridAxisZ)};
+					const double h=ground(p);
+					if (Abs(h-previous)>.10*length/steps || h<=world.waterPlanningHeight(p.x,p.y)+1.
+						|| std::isfinite(world.rivers().leveeRoadFloor(p)) || UrbanMorphology::isReservedGreen(town.plan,local)
+						|| UrbanMorphology::inIndustry(town.plan,local) || (town.plan.civic && town.plan.civic->contains(local))) { return false; }
+					previous=h;
+				}
+				return true;
+			};
+			const auto reserve=[&](const Lane& lane)
+			{
+				const Vec2 dir=(lane.to-lane.from).normalized(),v=Vec2{-dir.y,dir.x}*2.8;
+				occupied.add({lane.from-v,lane.to-v,lane.to+v,lane.from+v});
+			};
 			const auto consider=[&](const Lane& lane,bool reconnect)
 			{
 				const Vec2 center=(lane.from+lane.to)*.5;
@@ -165,19 +206,7 @@ namespace DistrictRoads
 				if (!room(lane,11.,4.) || !room(lane,inset,minimum)) { return; }
 				double depth=minimum;
 				while (depth<54. && room(lane,inset,depth+4.)) { depth+=4.; }
-				const auto ground=[&](Vec2 p){ return world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y)); };
-				double previous=ground(lane.from);
-				const int steps=static_cast<int>(Ceil(length/5.));
-				for (int i=1;i<=steps;++i)
-				{
-					const Vec2 p=lane.from.lerp(lane.to,static_cast<double>(i)/steps),delta=p-town.center;
-					const Vec2 local{delta.dot(town.gridAxisX),delta.dot(town.gridAxisZ)};
-					const double h=ground(p);
-					if (Abs(h-previous)>.10*length/steps || h<=world.waterPlanningHeight(p.x,p.y)+1.
-						|| std::isfinite(world.rivers().leveeRoadFloor(p)) || UrbanMorphology::isReservedGreen(town.plan,local)
-						|| UrbanMorphology::inIndustry(town.plan,local) || (town.plan.civic && town.plan.civic->contains(local))) { return; }
-					previous=h;
-				}
+				if (!fitsTerrain(lane)) { return; }
 				options << Option{lane,Min(length,144.)*depth+(reconnect ? 8000. : 0.),minimum};
 			};
 			// 駅前広場で街区の輪郭が閉じなくなることがある。各通りの法線上で最初に当たる道を探す。
@@ -214,6 +243,13 @@ namespace DistrictRoads
 					if (const auto to=endpoint(source+normal*span,-normal,hit)) { consider({*from,*to},false); }
 				}
 			}
+			const auto used=[&](Vec2 point)
+			{
+				return lanes.any([&](const Lane& other)
+				{
+					return Min(point.distanceFromSq(other.from),point.distanceFromSq(other.to))<Square(14.);
+				});
+			};
 			options.sort_by([](const Option& a,const Option& b){ return a.score>b.score; });
 			for (const auto& option : options)
 			{
@@ -221,17 +257,67 @@ namespace DistrictRoads
 				const double length=lane.from.distanceFrom(lane.to);
 				if (!room(lane,11.,4.) || !room(lane,Min(28.,length*.36),option.minimum)) { continue; }
 				// 候補の採用順で重複する道を除き、同じ交差点に何本も路地を集めない。
-				if (lanes.any([&](const Lane& other)
-				{
-					for (const Vec2 p : {lane.from,lane.to})
-					{
-						if (Min(p.distanceFromSq(other.from),p.distanceFromSq(other.to))<Square(14.)) { return true; }
-					}
-					return false;
-				})) { continue; }
-				const Vec2 dir=(lane.to-lane.from).normalized(),v=Vec2{-dir.y,dir.x}*2.8;
-				occupied.add({lane.from-v,lane.to-v,lane.to+v,lane.from+v});
+				if (used(lane.from) || used(lane.to)) { continue; }
+				reserve(lane);
 				lanes << lane;
+			}
+			// 駅裏に向かい合う道がないとき、一街区だけ角を回って別の通りへ抜ける。
+			// 線路や高架下の駐車場に沿う区間は、片側に一列分の奥行きがあればよい。
+			const auto canExtend=[&](Vec2 point,Vec2 bend)
+			{
+				if (!room({point,bend},11.,4.)) { return false; }
+				const Vec2 dir=(bend-point).normalized(),side{-dir.y,dir.x};
+				for (const double sign : {-1.,1.})
+				{
+					const Vec2 offset=side*(sign*12.);
+					if (room({point+offset,bend+offset},23.,12.)) { return fitsTerrain({point,bend}); }
+				}
+				return false;
+			};
+			Optional<Lane> best;
+			double area=0;
+			openings.remove_if([&](const Opening& opening){ return used(opening.point); });
+			for (const auto& a : openings)
+			{
+				if (a.point.distanceFromSq(station)>Square(155.)) { continue; }
+				for (const auto& b : openings)
+				{
+					const Vec2 delta=b.point-a.point;
+					const double parallel=a.dir.dot(b.dir);
+					// 急斜面などで奥へ抜けられない街区も、平坦な側にある二つの通りを延ばして結ぶ。
+					if (parallel>.99 && Abs(delta.dot(a.dir))<12. && InRange(delta.lengthSq(),Square(48.),Square(94.)))
+					{
+						for (double reach=194.;reach>=82.;reach-=16.)
+						{
+							const Vec2 first=a.point+a.dir*reach,last=b.point+b.dir*reach;
+							const double size=reach*first.distanceFrom(last);
+							if (size<=area) { break; }
+							if (Max(first.distanceFromSq(station),last.distanceFromSq(station))>Square(265.)
+								|| !InRange(first.distanceFromSq(last),Square(48.),Square(94.))) { continue; }
+							if (!room({first,last},-5.,12.) || !canExtend(a.point,first) || !canExtend(b.point,last)
+								|| !fitsTerrain({first,last})) { continue; }
+							best=Lane{a.point,b.point,{first,last}};
+							area=size;
+							break;
+						}
+					}
+					if (Abs(parallel)>.22) { continue; }
+					const double det=a.dir.cross(b.dir);
+					const double u=delta.cross(b.dir)/det,v=delta.cross(a.dir)/det;
+					if (Min(u,v)<68. || Max(u,v)>238. || u+v>420. || u*v<=area) { continue; }
+					const Vec2 bend=a.point+a.dir*u;
+					if (bend.distanceFromSq(station)>Square(305.) || occupied.overlaps(ParcelGeometry::footprint(bend,18.,0.))) { continue; }
+					if (!canExtend(a.point,bend) || !canExtend(b.point,bend)) { continue; }
+					best=Lane{a.point,b.point,{bend}};
+					area=u*v;
+				}
+			}
+			if (best)
+			{
+				Vec2 previous=best->from;
+				for (const Vec2 p : best->bends) { reserve({previous,p}); previous=p; }
+				reserve({previous,best->to});
+				lanes << *best;
 			}
 		}
 
@@ -2640,19 +2726,30 @@ namespace DistrictRoads
 				};
 				const int a = attach(lane.from), b = attach(lane.to);
 				if (a < 0 || b < 0 || a == b) { ++rejectedEdge; continue; }
-				const Vec3 start = network.getNode(a)->position, end = network.getNode(b)->position;
-				if (const auto id = network.addEdge(a, b, start + (end - start) / 3, end - (end - start) / 3, RoadType::LocalRoad, 2))
+				const auto connect=[&](int from,int to)
 				{
-					auto profile = GeneratedStreet::describe(GeneratedStreet::Role::FarmAccess);
-					profile.laneWidth = GenerationSettings::get().districtRoads_alleyLaneWidth; profile.shoulder = GenerationSettings::get().districtRoads_alleyShoulderWidth;
-					GeneratedStreet::apply(*network.getEdge(*id), profile);
-					// 道路の後処理は済んでいるので、ここで供用中にする。
-					network.getEdge(*id)->edgeState = EdgeState::Open;
-					if (station) { DBG_LOG(U"[StationBackstreet] edge={} from={} to={}"_fmt(*id,start,end)); }
-					lanesAdded.insert(*id);
-					indexEdge(*id);
-					++passAdded;
+					const Vec3 start = network.getNode(from)->position, end = network.getNode(to)->position;
+					if (const auto id = network.addEdge(from, to, start + (end - start) / 3, end - (end - start) / 3, RoadType::LocalRoad, 2))
+					{
+						auto profile = GeneratedStreet::describe(GeneratedStreet::Role::FarmAccess);
+						profile.laneWidth = GenerationSettings::get().districtRoads_alleyLaneWidth; profile.shoulder = GenerationSettings::get().districtRoads_alleyShoulderWidth;
+						GeneratedStreet::apply(*network.getEdge(*id), profile);
+						// 道路の後処理は済んでいるので、ここで供用中にする。
+						network.getEdge(*id)->edgeState = EdgeState::Open;
+						if (station) { DBG_LOG(U"[StationBackstreet] edge={} from={} to={}"_fmt(*id,start,end)); }
+						lanesAdded.insert(*id);
+						indexEdge(*id);
+						++passAdded;
+					}
+				};
+				int previous=a;
+				for (const Vec2 p : lane.bends)
+				{
+					const int turn=network.addNode({p.x,world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y)),p.y},NodeType::Joint);
+					connect(previous,turn);
+					previous=turn;
 				}
+				connect(previous,b);
 			}
 			attachMs += attachTimer.msF();
 			added += passAdded;
@@ -2760,7 +2857,7 @@ namespace DistrictRoads
 					if (town.plan.origin==UrbanMorphology::Origin::Planned) { continue; }
 					const Vec2 delta=station-town.center;
 					if (!UrbanMorphology::inCore(town.plan,{delta.dot(town.gridAxisX),delta.dot(town.gridAxisZ)})) { continue; }
-					stationBackstreets(lanes,station,town,occupied,world,network,kEndpointSnap);
+					stationBackstreets(lanes,station,town,occupied,world,network,kEndpointSnap,pass==0);
 					break;
 				}
 			}
