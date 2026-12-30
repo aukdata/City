@@ -284,19 +284,69 @@ namespace
 	}
 
 	/// @brief 優先交差点の中心を破線一本の中央に合わせ、切り口をまたぐ線を同じ位置で分割する。
-	/// @details 両端が優先交差点なら、区間に収まる整数周期を選ぶ。道路の登録方向には依存しない。
 	template<class Paint>
-	void throughStrokes(const LineStyle& style,float begin,float end,float length,bool atA,bool atB,Paint paint)
+	void throughStrokes(const LineStyle& style, float begin, float end, float origin, Paint paint)
 	{
 		if (style.dashLen <= 0 || style.gapLen <= 0) { paint(begin,end); return; }
-		const float nominal = style.dashLen + style.gapLen;
-		const float period = atA && atB ? length / Max(1.f,static_cast<float>(Round(length / nominal))) : nominal;
-		const float half = Min(style.dashLen,period*.6f)*.5f;
-		const float origin = atA ? 0.f : length;
+		const float period = style.dashLen + style.gapLen;
+		const float half = style.dashLen * .5f;
 		for (float center = origin + Floor((begin - origin) / period) * period; center < end + half; center += period)
 		{
 			const float left = Max(begin,center-half), right = Min(end,center+half);
 			if (right-left > .01f) { paint(left,right); }
+		}
+	}
+
+	/// @brief 一般道の中央破線は 5 m / 5 m、同方向の車線境界は 6 m / 9 m。
+	LineStyle arterialStyle(bool center)
+	{
+		return center ? LineStyle{ ColorF{ 1 }, .15f, 5, 5 } : LineStyle{ ColorF{ 1 }, .15f, 6, 9 };
+	}
+
+	/// @brief 交差点側から正確な弧長で破線を割り付ける。両端に制約があれば周期の端数を均等に配分する。
+	template<class Paint>
+	void approachStrokes(const LineStyle& style, float begin, float end, float length,
+		bool priorityA, bool priorityB, bool junctionA, bool junctionB, Paint paint)
+	{
+		if ((priorityA || priorityB) && (!junctionA || !junctionB))
+		{
+			throughStrokes(style, begin, end, priorityA ? 0.f : length, paint);
+			return;
+		}
+		const float dash = style.dashLen;
+		const float period = dash + style.gapLen;
+		const bool reverse = !junctionA && junctionB;
+		if (!junctionA || !junctionB)
+		{
+			for (float offset = 0; offset < end - begin; offset += period)
+			{
+				const float from = reverse ? Max(begin, end - offset - dash) : begin + offset;
+				const float to = reverse ? end - offset : Min(end, from + dash);
+				if (to - from > .01f) { paint(from, to); }
+			}
+			return;
+		}
+
+		// 優先交差点の切り口に最も近い破線は、交差点内の throughStrokes と同じ中心に固定する。
+		// 端数はその内側の区間だけに配分し、切り口をまたぐ一本が二つの短い線に割れるのを防ぐ。
+		const float first = priorityA ? Round(begin / period) * period : begin + dash * .5f;
+		const float last = priorityB ? length - Round((length - end) / period) * period : end - dash * .5f;
+		const float span = last - first;
+		if (span < dash)
+		{
+			paint(begin, end);
+			return;
+		}
+		const int cycles = Max(1, static_cast<int>(Round(span / period)));
+		const float pitch = span / cycles;
+		const float half = Min(dash, pitch * .5f) * .5f;
+		for (int i = 0; i <= cycles; ++i)
+		{
+			const float center = first + i * pitch;
+			const float radius = ((i == 0 && priorityA) || (i == cycles && priorityB)) ? dash * .5f : half;
+			const float from = i == 0 && !priorityA ? begin : Max(begin, center - radius);
+			const float to = i == cycles && !priorityB ? end : Min(end, center + radius);
+			if (to - from > .01f) { paint(from, to); }
 		}
 	}
 
@@ -323,10 +373,17 @@ namespace
 			const NodeMarkingLine line{{first.id,a[i].first},{second.id,b[i].first},type};
 			const auto path = nodeLineCurve(network,node.id,world,line);
 			if (!path) { continue; }
-			const LineStyle style = lineStyleFor(type);
+			const bool center = first.lanes.any([&](const Lane& lane)
+			{
+				return lane.dir == LaneDir::Forward && Abs((atA ? lane.offsetA_R : lane.offsetB_R) - a[i].first) < .01f;
+			}) && first.lanes.any([&](const Lane& lane)
+			{
+				return lane.dir == LaneDir::Backward && Abs((atA ? lane.offsetA_L : lane.offsetB_L) - a[i].first) < .01f;
+			});
+			const LineStyle style = type == LineType::DashedWhite ? arterialStyle(center) : lineStyleFor(type);
 			MeshData paint;
 			const float scale = path->totalLength / (before + after);
-			throughStrokes(style,-before,after,0.f,true,false,[&](float from,float to)
+			throughStrokes(style,-before,after,0.f,[&](float from,float to)
 			{
 				appendDashedStrip(paint.vertices,paint.indices,*path,world,0,0,style.lineWidth*.5f,
 					0,0,(before+from)*scale,(before+to)*scale,0.f,true);
@@ -611,7 +668,7 @@ namespace
 
 }
 
-Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildLaneLineBatches(
+Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildLaneStripeBatches(
 	const RoadEdge& edge, const CubicBezier& bezier,
 	const World& world,
 	float marginA, float marginB) const
@@ -628,40 +685,7 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildLaneLineBatches(
 	{
 		const auto& lane = edge.lanes[i];
 
-		// 右境界の線（lineRight が None でなければ描画）
-		if (lane.lineRight != LineType::None)
-		{
-			const auto lineStyle = lineStyleFor(lane.lineRight);
-
-			MeshData md;
-			appendDashedStrip(md.vertices, md.indices,
-			                  bezier, world,
-			                  insidePavement(edge, lane.offsetA_R, 0), insidePavement(edge, lane.offsetB_R, 1), lineStyle.lineWidth * 0.5f,
-			                  lineStyle.dashLen, lineStyle.gapLen,
-			                  sStart, sEnd, static_cast<float>(kRoadLineLift), edge.usesDesignHeight());
-			if (!md.vertices.isEmpty())
-			{
-				batches << LaneLineBatch{ lineStyle.color.removeSRGBCurve(), md };
-			}
-		}
-
-		// 左境界の線（lineLeft が None でなければ描画）
-		if (lane.lineLeft != LineType::None)
-		{
-			const auto lineStyle = lineStyleFor(lane.lineLeft);
-
-			MeshData md;
-			appendDashedStrip(md.vertices, md.indices,
-			                  bezier, world,
-			                  insidePavement(edge, lane.offsetA_L, 0), insidePavement(edge, lane.offsetB_L, 1), lineStyle.lineWidth * 0.5f,
-			                  lineStyle.dashLen, lineStyle.gapLen,
-			                  sStart, sEnd, static_cast<float>(kRoadLineLift), edge.usesDesignHeight());
-			if (!md.vertices.isEmpty())
-			{
-				batches << LaneLineBatch{ lineStyle.color.removeSRGBCurve(), md };
-			}
-		}
-
+		// 区画線は laneLineMeshes で一度だけ構築する。導流帯などの指定で全長の線を重ねない。
 		// 路面縞塗り（立入り禁止部分=斜線 / 導流帯=くの字）
 		if (lane.type == LaneType::KeepOut || lane.type == LaneType::TrafficIsland)
 		{
@@ -728,12 +752,14 @@ namespace
 	}
 }
 
-static Array<RoadRenderer::LaneLineBatch> buildLaneLineBatchesFromPlacements(
-	const RoadNetwork& network, const RoadEdge& edge, const CubicBezier& bezier, const World& world,
-	float marginA, float marginB, const Array<RoadMarkingPlacement>& placements);
-static Array<RoadRenderer::LaneLineBatch> buildCrosswalkBatchesFromPlacements(
-	const RoadNetwork& network, const Array<RoadMarkingPlacement>& placements, const World& world);
-
+/// @brief 投影済みの頂点だけを GPU とクラスタ描画用に共用する。
+static void appendPaintBatches(Array<RoadRenderer::LaneLineBatch>& batches, const PaintMeshes& meshes)
+{
+	for (const auto& paint : meshes)
+	{
+		if (!paint.mesh.indices.isEmpty()) { batches.emplace_back(paint.color, paint.mesh); }
+	}
+}
 
 /// @brief 同じ節点から同じ向きへ分かれる（または同じ向きから集まる）2 本の道路の、向かい合う車線境界の線を合わせる。
 /// @details 料金所側の鼻では、1 本の路面から分かれる 2 本のランプの端を左右へ寄せ、その寄せを道路の全長で戻す。
@@ -835,14 +861,14 @@ static std::function<Vec3(const Vec3&, const Vec3&)> sharedEndLineAdjust(const R
 		return result;
 	};
 }
-static Array<RoadRenderer::LaneLineBatch> buildLaneLineBatchesFromPlacements(
+PaintMeshes RoadRenderDetail::laneLineMeshes(
 	const RoadNetwork& network, const RoadEdge& edge, const CubicBezier& bezier, const World& world,
 	float marginA, float marginB, const Array<RoadMarkingPlacement>& placements)
 {
 	StripRange edgeRange;
 	if (!calcStripRange(bezier.totalLength, marginA, marginB, edgeRange)) return {};
 
-	Array<RoadRenderer::LaneLineBatch> batches;
+	PaintMeshes batches;
 	const MeshData surface = RoadGeometry::roadbedSurface(edge, bezier, world);
 	const MeshData overlap = adjacentPavement(network,edge,world,true);
 	const auto priorityAt = [&](int id)
@@ -873,20 +899,24 @@ static Array<RoadRenderer::LaneLineBatch> buildLaneLineBatchesFromPlacements(
 		if (startMin > startMax || endMin > endMax) continue;
 
 		MeshData md;
-		LineType type = LineType::SolidWhite;
-		float nearest = Math::Inf;
-		// 車線の境界に載る線は、A 端と B 端で横位置が違う（ランプの車線寄せなど）ときもその境界に沿わせる。
-		float lateralA = marking.lateralCenter, lateralB = marking.lateralCenter;
-		bool onBoundary = false;
-		for (const auto& lane : edge.lanes)
+		// 自動生成の線は両端の横位置と線種を保持する。手描きだけ既存の境界へ合わせる。
+		bool onBoundary = marking.boundaryType != LineType::None;
+		LineType type = onBoundary ? marking.boundaryType : LineType::SolidWhite;
+		const float lateralA = marking.lateralCenter;
+		float lateralB = onBoundary ? marking.lateralEnd : lateralA;
+		if (!onBoundary)
 		{
-			for (const auto boundary : { std::tuple<float,float,LineType>{lane.offsetA_L,lane.offsetB_L,lane.lineLeft}, {lane.offsetA_R,lane.offsetB_R,lane.lineRight} })
+			float nearest = Math::InfF;
+			for (const auto& lane : edge.lanes)
 			{
-				const float distance = Abs(marking.lateralCenter-std::get<0>(boundary));
-				if (distance < nearest)
+				for (const auto& [start, end, line] : { std::tuple{ lane.offsetA_L, lane.offsetB_L, lane.lineLeft },
+					std::tuple{ lane.offsetA_R, lane.offsetB_R, lane.lineRight } })
 				{
-					nearest = distance; type = std::get<2>(boundary);
-					if (distance < .05f) { lateralB = marking.lateralCenter + (std::get<1>(boundary) - std::get<0>(boundary)); onBoundary = true; }
+					const float distance = Abs(lateralA - start);
+					if (distance >= nearest || line == LineType::None) { continue; }
+					nearest = distance;
+					type = line;
+					if (distance < .05f) { lateralB = lateralA + end - start; onBoundary = true; }
 				}
 			}
 		}
@@ -895,13 +925,20 @@ static Array<RoadRenderer::LaneLineBatch> buildLaneLineBatchesFromPlacements(
 		const float offsetA = onBoundary ? insidePavement(edge, lateralA, 0) : Clamp(marking.lateralCenter, startMin, startMax);
 		const float offsetB = onBoundary ? insidePavement(edge, lateralB, 1) : Clamp(marking.lateralCenter, endMin, endMax);
 		const auto style = lineStyleFor(type);
-		if (marking.autoGenerated && style.dashLen > 0 && (priorityA || priorityB))
+		if (marking.autoGenerated && type == LineType::DashedWhite && edge.roadType == RoadType::Arterial)
 		{
-			throughStrokes(style,sStart,sEnd,bezier.totalLength,priorityA,priorityB,[&](float from,float to)
+			const auto paint = [&](float from, float to)
 			{
-				appendDashedStrip(md.vertices,md.indices,bezier,world,offsetA,offsetB,halfLineWidth,
-					0,0,from,to,static_cast<float>(kRoadLineLift),edge.usesDesignHeight());
-			});
+				appendDashedStrip(md.vertices, md.indices, bezier, world, offsetA, offsetB, halfLineWidth,
+					0, 0, from, to, static_cast<float>(kRoadLineLift), edge.usesDesignHeight());
+			};
+			const auto atJunction = [&](int id)
+			{
+				const auto* node = network.getNode(id);
+				return node && node->attachments.size() >= 3 && !node->customMarkings;
+			};
+			approachStrokes(arterialStyle(marking.opposingTraffic), sStart, sEnd, bezier.totalLength,
+				priorityA, priorityB, atJunction(edge.nodeA), atJunction(edge.nodeB), paint);
 		}
 		else
 		{
@@ -914,7 +951,7 @@ static Array<RoadRenderer::LaneLineBatch> buildLaneLineBatchesFromPlacements(
 		if (!md.vertices.isEmpty())
 		{
 			const ColorF lineColor = style.color.removeSRGBCurve();
-			batches << RoadRenderer::LaneLineBatch{ lineColor, md };
+			batches << RoadRenderer::LaneLineMeshData{ lineColor, std::move(md) };
 		}
 	}
 	return batches;
@@ -934,28 +971,22 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildEdgeRoadMarkingsFromPlacem
 	const World& world, float marginA, float marginB,
 	const Array<RoadMarkingPlacement>& placements) const
 {
-	(void)network;
 	const RoadMarkingRenderPlan plan = makeRoadMarkingRenderPlan(placements);
 	Array<LaneLineBatch> batches;
 	if (!plan.laneLines.isEmpty())
 	{
-		batches.append(buildLaneLineBatchesFromPlacements(network, edge, bezier, world, marginA, marginB, plan.laneLines));
+		appendPaintBatches(batches, laneLineMeshes(network, edge, bezier, world, marginA, marginB, plan.laneLines));
 	}
 	if (!plan.keepOuts.isEmpty() || !plan.zebraZones.isEmpty())
 	{
-		batches.append(buildLaneLineBatches(edge, bezier, world, marginA, marginB));
+		batches.append(buildLaneStripeBatches(edge, bezier, world, marginA, marginB));
 	}
 	if (!plan.crosswalks.isEmpty())
 	{
-		batches.append(buildCrosswalkBatchesFromPlacements(network, plan.crosswalks, world));
+		appendPaintBatches(batches, crosswalkMeshes(network, plan.crosswalks, world));
 	}
 	return batches;
 }
-
-static Array<RoadRenderer::LaneLineBatch> buildStopLineBatchesFromPlacements(
-	const RoadNetwork& network, const Array<RoadMarkingPlacement>& placements, const World& world);
-static Array<RoadRenderer::LaneLineBatch> buildArrowBatchesFromPlacements(
-	const RoadNetwork& network, const Array<RoadMarkingPlacement>& placements, const World& world, const ArrowMarkingRegistry& registry);
 
 Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildNodeRoadMarkingsFromPlacements(
 	const RoadNetwork& network, int nodeId, const World& world,
@@ -969,15 +1000,15 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildNodeRoadMarkingsFromPlacem
 	}
 	if (!plan.stopLines.isEmpty())
 	{
-		batches.append(buildStopLineBatchesFromPlacements(network, plan.stopLines, world));
+		appendPaintBatches(batches, stopLineMeshes(network, plan.stopLines, world));
 	}
 	if (!plan.crosswalks.isEmpty())
 	{
-		batches.append(buildCrosswalkBatchesFromPlacements(network, plan.crosswalks, world));
+		appendPaintBatches(batches, crosswalkMeshes(network, plan.crosswalks, world));
 	}
 	if (!plan.directionArrows.isEmpty())
 	{
-		batches.append(buildArrowBatchesFromPlacements(network, plan.directionArrows, world, m_arrowMarkingRegistry));
+		appendPaintBatches(batches, arrowMeshes(network, plan.directionArrows, world, m_arrowMarkingRegistry));
 	}
 	return batches;
 }
@@ -1084,6 +1115,8 @@ static void appendStopNotice(MeshData& paint,const RoadEdge& edge,const CubicBez
 	const float sign=atA ? -1.f : 1.f;
 	const float available=atA ? curve.totalLength-edge.cutoffB-line.arcOffset : line.arcOffset-edge.cutoffA;
 	if (line.width<2.1f || line.width>4.6f || available<14.f) { return; }
+	// 閉鎖車線で停止線が分かれた多車線道路でも、「止まれ」と進行方向矢印を重ねない。
+	if (edge.lanes.count_if([&](const Lane& lane) { return RoadMarkingGenerator::enters(lane, atA); }) > 1) { return; }
 	const double width=Min(1.25,line.width*.42);
 	const double pitch=available>=20.f ? 2.25 : 1.85;
 	const auto point=[&](int index,Vec2 p)
@@ -1115,20 +1148,25 @@ static void appendStopNotice(MeshData& paint,const RoadEdge& edge,const CubicBez
 }
 
 /// @brief 流入路ごとの停止線を、路面に沿った 1 本の帯として作る。
-static Array<RoadRenderer::LaneLineBatch> buildStopLineBatchesFromPlacements(
+PaintMeshes RoadRenderDetail::stopLineMeshes(
 	const RoadNetwork& network, const Array<RoadMarkingPlacement>& placements, const World& world)
 {
-	Array<RoadRenderer::LaneLineBatch> batches;
+	PaintMeshes batches;
 	for (const RoadMarkingPlacement& marking : placements)
 	{
 		const RoadEdge* edge = network.getEdge(marking.edgeId);
 		const auto bezier = network.getBezier(marking.edgeId);
 		if (!edge || !bezier || !edge->isRoadbedBuilt()) { continue; }
-		const Vec3 center = bezier->positionAt(marking.arcOffset);
-		const Vec3 right = tangentToRight(bezier->tangentAt(marking.arcOffset));
 		MeshData md;
-		appendBar(md.vertices, md.indices, center + right * static_cast<double>(marking.lateralCenter - marking.width * 0.5f),
-			center + right * static_cast<double>(marking.lateralCenter + marking.width * 0.5f), marking.length * 0.5f);
+		for (const float sign : { -1.f, 1.f })
+		{
+			const float arc = marking.arcOffset + sign * marking.length * .5f;
+			const Vec3 center = bezier->positionAt(arc);
+			const Vec3 right = tangentToRight(bezier->tangentAt(arc));
+			md.vertices << makeVert(center + right * (marking.lateralCenter - marking.width * .5f), 0, 0)
+				<< makeVert(center + right * (marking.lateralCenter + marking.width * .5f), 1, 0);
+		}
+		appendQuad(md.indices, 0, 1, 2, 3);
 		const auto* node=network.getNode(marking.nodeEndId);
 		const auto* side=node ? node->getAttachment(edge->id) : nullptr;
 		if (marking.autoGenerated && side && side->control==TrafficControl::Stop)
@@ -1136,13 +1174,13 @@ static Array<RoadRenderer::LaneLineBatch> buildStopLineBatchesFromPlacements(
 			appendStopNotice(md,*edge,*bezier,marking);
 		}
 		md = RoadGeometry::projectMarking(md, RoadGeometry::roadbedSurface(*edge, *bezier, world));
-		if (!md.vertices.isEmpty()) { batches << RoadRenderer::LaneLineBatch{ ColorF{ 1.0, 1.0, 1.0 }, md }; }
+		if (!md.vertices.isEmpty()) { batches << RoadRenderer::LaneLineMeshData{ ColorF{ 1 }, std::move(md) }; }
 	}
 	return batches;
 }
 
 /// @brief 進行方向別矢印を路面へ貼る。同じ道路の矢印は 1 つのメッシュにまとめる。
-static Array<RoadRenderer::LaneLineBatch> buildArrowBatchesFromPlacements(
+PaintMeshes RoadRenderDetail::arrowMeshes(
 	const RoadNetwork& network, const Array<RoadMarkingPlacement>& placements, const World& world, const ArrowMarkingRegistry& registry)
 {
 	HashTable<int, MeshData> paintByEdge;
@@ -1152,30 +1190,34 @@ static Array<RoadRenderer::LaneLineBatch> buildArrowBatchesFromPlacements(
 		const auto bezier = network.getBezier(marking.edgeId);
 		if (!edge || !bezier || !edge->isRoadbedBuilt()) { continue; }
 		const bool isNodeA = edge->nodeA == marking.nodeEndId;
-		// 配置の横位置に最も近い流入車線から、矢印の向きを決める。
-		const float t = marking.arcOffset / Max(1.0f, bezier->totalLength);
-		int laneIndex = -1;
-		float nearest = Math::InfF;
-		for (int i = 0; i < static_cast<int>(edge->lanes.size()); ++i)
+		const float t = marking.arcOffset / Max(1.f, bezier->totalLength);
+		int laneIndex = marking.laneIndex;
+		if (laneIndex < 0)
 		{
-			const Lane& lane = edge->lanes[i];
-			if (lane.dir != (isNodeA ? LaneDir::Backward : LaneDir::Forward)) { continue; }
-			const float distance = Abs(static_cast<float>(lane.centerAt(t)) - marking.lateralCenter);
-			if (distance < nearest) { nearest = distance; laneIndex = i; }
+			// 手動配置に限り、指定された横位置に最も近い流入車線を使う。
+			float nearest = Math::InfF;
+			for (int i = 0; i < static_cast<int>(edge->lanes.size()); ++i)
+			{
+				const Lane& lane = edge->lanes[i];
+				if (lane.dir != (isNodeA ? LaneDir::Backward : LaneDir::Forward)) { continue; }
+				const float distance = Abs(lane.centerAt(t) - marking.lateralCenter);
+				if (distance < nearest) { nearest = distance; laneIndex = i; }
+			}
 		}
-		if (laneIndex < 0) { continue; }
+		if (laneIndex < 0 || laneIndex >= static_cast<int>(edge->lanes.size())) { continue; }
 		const MeshData* source = registry.getMesh(RoadArrow::InferType(network, edge->id, laneIndex, marking.nodeEndId));
 		if (!source || source->vertices.isEmpty()) { continue; }
 
-		const Vec3 tangent = bezier->tangentAt(marking.arcOffset);
-		const Vec3 forward = Vec3{ tangent.x, 0.0, tangent.z }.normalized() * (isNodeA ? -1.0 : 1.0);
-		const Vec3 anchor = bezier->positionAt(marking.arcOffset) + tangentToRight(tangent) * static_cast<double>(marking.lateralCenter);
-		const Vec3 right = tangentToRight(forward);
+		// 軸と矢じりは各頂点の弧長で車線中心に合わせる。B→A では前後・左右をともに反転。
+		const float sign = isNodeA ? -1.f : 1.f;
 		MeshData& paint = paintByEdge[edge->id];
 		const uint32 base = static_cast<uint32>(paint.vertices.size());
 		for (Vertex3D vertex : source->vertices)
 		{
-			vertex.pos = Float3{ anchor + forward * vertex.pos.x + right * vertex.pos.z };
+			const float arc = marking.arcOffset + sign * vertex.pos.x;
+			const float center = marking.autoGenerated ? edge->lanes[laneIndex].centerAt(arc / bezier->totalLength) : marking.lateralCenter;
+			const Vec3 right = tangentToRight(bezier->tangentAt(arc));
+			vertex.pos = Float3{ bezier->positionAt(arc) + right * (center + sign * vertex.pos.z) };
 			paint.vertices << vertex;
 		}
 		for (const auto& triangle : source->indices)
@@ -1183,20 +1225,20 @@ static Array<RoadRenderer::LaneLineBatch> buildArrowBatchesFromPlacements(
 			paint.indices << TriangleIndex32{ base + triangle.i0, base + triangle.i1, base + triangle.i2 };
 		}
 	}
-	Array<RoadRenderer::LaneLineBatch> batches;
+	PaintMeshes batches;
 	for (const auto& [edgeId, paint] : paintByEdge)
 	{
 		const RoadEdge& edge = *network.getEdge(edgeId);
-		const MeshData projected = RoadGeometry::projectMarking(paint, RoadGeometry::roadbedSurface(edge, *network.getBezier(edgeId), world));
-		if (!projected.vertices.isEmpty()) { batches << RoadRenderer::LaneLineBatch{ ColorF{ 1.0, 1.0, 1.0 }, projected }; }
+		MeshData projected = RoadGeometry::projectMarking(paint, RoadGeometry::roadbedSurface(edge, *network.getBezier(edgeId), world));
+		if (!projected.vertices.isEmpty()) { batches << RoadRenderer::LaneLineMeshData{ ColorF{ 1 }, std::move(projected) }; }
 	}
 	return batches;
 }
 
-static Array<RoadRenderer::LaneLineBatch> buildCrosswalkBatchesFromPlacements(
+PaintMeshes RoadRenderDetail::crosswalkMeshes(
 	const RoadNetwork& network, const Array<RoadMarkingPlacement>& placements, const World& world)
 {
-	Array<RoadRenderer::LaneLineBatch> batches;
+	PaintMeshes batches;
 	for (const RoadMarkingPlacement& marking : placements)
 	{
 		if (marking.kind != RoadMarkingKind::Crosswalk || marking.edgeId < 0) continue;
@@ -1208,15 +1250,12 @@ static Array<RoadRenderer::LaneLineBatch> buildCrosswalkBatchesFromPlacements(
 		const Vec3 pos = bezier->positionAt(arc);
 		Vec3 tan = bezier->tangentAt(arc);
 		Vec2 tangent{ static_cast<float>(tan.x), static_cast<float>(tan.z) };
-		if (marking.angleOffset != 0.0f)
-		{
-			const float cosA = Math::Cos(marking.angleOffset);
-			const float sinA = Math::Sin(marking.angleOffset);
-			tangent = Vec2{ tangent.x * cosA - tangent.y * sinA, tangent.x * sinA + tangent.y * cosA };
-		}
-		if (tangent.lengthSq() <= 1e-8f) continue;
-		tangent.normalize();
-		const Vec2 right{ tangent.y, -tangent.x };
+		// 手動の斜め横断は白帯を回さず、帯ごとの中心位置をずらす。
+		if (tangent.lengthSq() <= 1e-8f) { continue; }
+		const Vec2 stripeDirection = tangent.normalized();
+		const Vec2 right{ stripeDirection.y, -stripeDirection.x };
+		const auto fitted = RoadMarkingGenerator::fitCrosswalk(marking, *edge, bezier->totalLength);
+		const float skew = Math::Tan(fitted.angleOffset);
 		const RoadGeometry::LateralRange roadbedRange = RoadGeometry::roadbedRangeAt(*edge, arc / Max(1.0f, bezier->totalLength));
 		if (!roadbedRange.valid) continue;
 		const float halfWidth = Max(0.3f, Min(marking.width, roadbedRange.width() - 0.70f) * 0.5f);
@@ -1224,7 +1263,7 @@ static Array<RoadRenderer::LaneLineBatch> buildCrosswalkBatchesFromPlacements(
 		const float maxCenter = roadbedRange.right - halfWidth - 0.35f;
 		const float fallbackCenter = (roadbedRange.left + roadbedRange.right) * 0.5f;
 		const float centerOffset = (minCenter <= maxCenter) ? Clamp(marking.lateralCenter, minCenter, maxCenter) : fallbackCenter;
-		const float zebraDepth = Clamp(marking.length, 2.4f, 12.0f);
+		const float zebraDepth = fitted.length;
 		// Zebra bars run along traffic, repeating across the road.
 		constexpr float stripeWidth = 0.45f;
 		constexpr float stripePitch = 0.90f;
@@ -1232,14 +1271,15 @@ static Array<RoadRenderer::LaneLineBatch> buildCrosswalkBatchesFromPlacements(
 		MeshData md;
 		for (int stripe = 0; stripe < stripeCount; ++stripe)
 		{
-			const double lateral = centerOffset + (stripe - (stripeCount - 1) * 0.5) * stripePitch;
-			const Vec3 center{ pos.x + right.x * lateral, pos.y, pos.z + right.y * lateral };
-			const Vec3 p0{ center.x - tangent.x * zebraDepth * 0.5, center.y, center.z - tangent.y * zebraDepth * 0.5 };
-			const Vec3 p1{ center.x + tangent.x * zebraDepth * 0.5, center.y, center.z + tangent.y * zebraDepth * 0.5 };
+			const double offset = (stripe - (stripeCount - 1) * 0.5) * stripePitch;
+			const Vec2 delta = right * (centerOffset + offset) + stripeDirection * (offset * skew);
+			const Vec3 center{ pos.x + delta.x, pos.y, pos.z + delta.y };
+			const Vec3 p0{ center.x - stripeDirection.x * zebraDepth * 0.5, center.y, center.z - stripeDirection.y * zebraDepth * 0.5 };
+			const Vec3 p1{ center.x + stripeDirection.x * zebraDepth * 0.5, center.y, center.z + stripeDirection.y * zebraDepth * 0.5 };
 			appendBar(md.vertices, md.indices, p0, p1, stripeWidth * 0.5f);
 		}
 		md = RoadGeometry::projectMarking(md, RoadGeometry::roadbedSurface(*edge, *bezier, world));
-		if (!md.vertices.isEmpty()) batches << RoadRenderer::LaneLineBatch{ ColorF{ 1.0, 1.0, 1.0 }, md };
+		if (!md.indices.isEmpty()) { batches << RoadRenderer::LaneLineMeshData{ ColorF{ 1 }, std::move(md) }; }
 	}
 	return batches;
 }

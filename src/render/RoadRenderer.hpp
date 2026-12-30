@@ -449,7 +449,7 @@ private:
 	Array<FacilityMesh> buildFacilityMeshes(const RoadNetwork& network, const RoadEdge& edge, const World& world) const;
 	void drawFacilities(const RoadNetwork& network, const RoadEdge& edge, const World& world);
 
-	Array<LaneLineBatch> buildLaneLineBatches(const RoadEdge& edge, const CubicBezier& bezier,
+	Array<LaneLineBatch> buildLaneStripeBatches(const RoadEdge& edge, const CubicBezier& bezier,
 	                                          const World& world,
 	                                          float marginA, float marginB) const;
 
@@ -688,3 +688,15 @@ private:
 	HashTable<String, Mesh>                   m_signBoardBacks;
 	HashTable<String, Mesh>                   m_signBoardMeshes;   ///< 看板メッシュ（形状 OBJ パス別・遅延生成、カテゴリ内の同形状は共有）
 };
+
+namespace RoadRenderDetail
+{
+	/// @brief 路盤への投影・隣接路との重複除去を済ませた描画直前の標示。GPU に渡す前に形状を検証できる。
+	using PaintMeshes = Array<RoadRenderer::LaneLineMeshData>;
+	[[nodiscard]] PaintMeshes laneLineMeshes(const RoadNetwork& network, const RoadEdge& edge, const CubicBezier& bezier,
+		const World& world, float marginA, float marginB, const Array<RoadMarkingPlacement>& placements);
+	[[nodiscard]] PaintMeshes crosswalkMeshes(const RoadNetwork& network, const Array<RoadMarkingPlacement>& placements, const World& world);
+	[[nodiscard]] PaintMeshes stopLineMeshes(const RoadNetwork& network, const Array<RoadMarkingPlacement>& placements, const World& world);
+	[[nodiscard]] PaintMeshes arrowMeshes(const RoadNetwork& network, const Array<RoadMarkingPlacement>& placements,
+		const World& world, const ArrowMarkingRegistry& registry);
+}

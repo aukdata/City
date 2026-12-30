@@ -7,7 +7,7 @@
   "compactApproachLength": 34,
   "crosswalkEdgeMargin": 0.6,
   "stopLineGap": 3.0,
-  "compactStopLineGap": 1.0,
+  "compactStopLineGap": 1.5,
   "stopLineWithoutCrosswalk": 2.0,
   "stopLineThickness": 0.45,
   "vehicleStopMargin": 0.7,

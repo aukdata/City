@@ -8,11 +8,11 @@ class RoadNetwork;
 enum class RoadArrowType : uint8
 {
 	None,             ///< 矢印なし
-	Straight,         ///< 直進 (規制標示 204(2) ht2 相当)
-	Left,             ///< 左折 (規制標示 204(1) ht1 相当)
-	Right,            ///< 右折 (ht1 を上下反転)
-	StraightLeft,     ///< 直進+左折 (規制標示 204(3) ht3 相当)
-	StraightRight,    ///< 直進+右折 (ht3 を上下反転)
+	Straight,         ///< 直進 (指示標示 204 ht2 相当)
+	Left,             ///< 左折 (指示標示 204 ht1 相当)
+	Right,            ///< 右折 (ht1 を左右反転)
+	StraightLeft,     ///< 直進+左折 (指示標示 204 ht3 相当)
+	StraightRight,    ///< 直進+右折 (ht3 を左右反転)
 	LeftRight,        ///< 左折+右折 (将来)
 	All,              ///< 直進+左折+右折 (将来)
 	UTurn,            ///< U ターン (将来)

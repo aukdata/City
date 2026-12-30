@@ -548,6 +548,8 @@ void registerCityGenerationTests(TestRunner& runner)
 			const Size size{ 1280, 900 };
 			world.update(focus);
 			WorldRenderer terrain;
+			// 路面の塗装を計測する。俯瞰カメラと路面の間に自然林の樹冠が入らないようにする。
+			terrain.setWoodlandEnabled(false);
 			RoadRenderer roads;
 			context.expect(roads.loadAssets(), U"Road assets load for sloped junction");
 			for (int view = 0; view < 2; ++view)
@@ -645,8 +647,10 @@ void registerCityGenerationTests(TestRunner& runner)
 								const Point pixel{static_cast<int>(Round(projected.x))+dx,static_cast<int>(Round(projected.y))+dy};
 								if (!screenshot.inBounds(pixel)) { continue; }
 								const Color color = screenshot[pixel];
-								// 中央線は黄色、外側線は白。外側線では、すぐ外の明るい灰色の縁石を線と数えない。
-								visible = visible || (color.r > 170 && color.g > 155 && (x == 0.0 || color.b > 200));
+								// 黄色 (0.95, 0.64, 0.13) は陰影で暗くなる。色差で灰色の路面や縁石を除外する。
+								const bool yellow = color.r > 170 && color.r > color.g + 30 && color.g > color.b + 60;
+								const bool whiteLine = color.r > 170 && color.g > 155 && color.b > 200;
+								visible = visible || (x == 0.0 ? yellow : whiteLine);
 							}
 							++seamSamples; seamVisible += visible;
 						}
@@ -655,7 +659,78 @@ void registerCityGenerationTests(TestRunner& runner)
 					context.expect(seamVisible >= seamSamples * .90, U"Center and edge lines remain visible across a two-arm Intersection on a slope");
 					continue;
 				}
-				if (scenario == 11) { continue; }
+				if (scenario == 11)
+				{
+					// 六差路の右側で短く折れて見えた白線を追跡する。鋭角の隣接路では停止線だけが残る。
+					const auto controls = RoadMarkingGenerator::collectNode(network, center, true);
+					int crossings = 0;
+					for (const auto& edge : network.edges())
+					{
+						const auto curve = *network.getBezier(edge.id);
+						const auto approach = RoadMarkingGenerator::approachAt(network, edge, center);
+						const auto markings = RoadMarkingGenerator::collectEdge(network, edge);
+						const auto lines = RoadRenderDetail::laneLineMeshes(network, edge, curve, world, edge.cutoffA, edge.cutoffB, markings);
+						const auto* arm = network.getNode(center)->getAttachment(edge.id);
+						const bool atA = edge.nodeA == center;
+						const float arc = atA ? edge.cutoffA : curve.totalLength - edge.cutoffB;
+						const auto mouth = curve.positionAt(arc);
+						const auto direction = curve.tangentAt(arc).xz().normalized() * (atA ? 1.0 : -1.0);
+						const auto stop = controls.filter([&](const auto& m) { return m.edgeId == edge.id && m.kind == RoadMarkingKind::StopLine; });
+						context.expect(arm && arm->control == TrafficControl::Signal && approach.stopLine && stop.size() == 1,
+							U"六差路の各信号流入路は停止線を一本持つ");
+						if (!stop.isEmpty())
+						{
+							const auto& line = stop.front();
+							const auto position = curve.positionAt(line.arcOffset);
+							const auto right = tangentToRight(curve.tangentAt(line.arcOffset));
+							const auto point = position + right * line.lateralCenter + Vec3{ 0, kRoadLineLift, 0 };
+							const auto projected = camera.worldToScreenPoint(Float3{ point });
+							const Point pixel{ static_cast<int>(Round(projected.x)), static_cast<int>(Round(projected.y)) };
+							bool visible = false;
+							for (int y = -1; y <= 1; ++y)
+							{
+								for (int x = -1; x <= 1; ++x)
+								{
+									const auto nearby = pixel + Point{ x, y };
+									if (!screenshot.inBounds(nearby)) { continue; }
+									const auto color = screenshot[nearby];
+									visible |= color.r > 190 && color.g > 190 && color.b > 190;
+								}
+							}
+							report << U"junction11 edge={} stopPixel={} visible={}"_fmt(edge.id, pixel, visible);
+							context.expect(visible, U"六差路の停止線中央が全流入方向で見える");
+						}
+						crossings += approach.crosswalk.has_value();
+						context.expectEqual(lines.size(), 3, U"六差路で対向境界と左右の外側線を残す");
+						report << U"junction11 edge={} mouth={} stop={} crossing={}"_fmt(edge.id, mouth, approach.stopLine.value_or(0.f),
+							approach.crosswalk ? approach.crosswalk->arcOffset : 0.f);
+						int stoppedEnds = 0;
+						for (const auto& batch : lines)
+						{
+							double low = Math::Inf, high = -Math::Inf;
+							for (const auto& vertex : batch.mesh.vertices)
+							{
+								const double s = (Vec3{ vertex.pos } - mouth).xz().dot(direction);
+								low = Min(low, s);
+								high = Max(high, s);
+							}
+							report << U"  projected range={:.3f}..{:.3f} m"_fmt(low, high);
+							context.expect(high - low > 90, U"遠端まで続く線が短い断片だけにならない");
+							if (!approach.crosswalk)
+							{
+								const bool incoming = low > 1;
+								stoppedEnds += incoming;
+								const double stopEdge = approach.stopLine.value_or(0.f) + approach.stopThickness * .5;
+								context.expectNear(low, incoming ? stopEdge * curve.tangentAt(arc).xz().length() : 0, .01,
+									U"白帯を置けない斜交部でも流出側の端と停止線の端を分ける");
+							}
+						}
+						if (!approach.crosswalk) { context.expectEqual(stoppedEnds, 1, U"停止線で終わるのは流入側の外側線だけ"); }
+					}
+					context.expectEqual(crossings, 2, U"鋭角に分かれる四方向には横断歩道を重ねない");
+					context.expect(expectedPaint > 0 && visiblePaint >= expectedPaint * .95, U"六差路でも配置した横断歩道の白帯が見える");
+					continue;
+				}
 				if (scenario == 6 || (scenario == 8 && samples == 0))
 				{
 					context.expectEqual(samples, 0, U"The existing placement rule suppresses crossings at sharply skewed junctions");

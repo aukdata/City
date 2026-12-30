@@ -1,86 +1,44 @@
 #!/usr/bin/env python3
+"""標識令別表第六（110、204）の寸法例から進行方向別の矢印を生成する。
+
+座標は m 単位で +X が前方、+Y が運転者の右。図の輪郭画素には依存しない。
+出典図は reference/38_道路標示_規制標示_110-111.png と 44_道路標示_指示標示_205-206.png。
 """
-路面標示矢印 TOML を reference/204.ht{1,2,3}.gif から直接抽出して生成する。
-
-- OpenCV で最大白成分を輪郭抽出 → approxPolyDP で頂点削減
-- 画像座標 (tip=低x, tail=高x) → TOML (+x=前方, +y=右)
-- 左右反転で Right / StraightRight を生成
-
-仕様:
-- 全長 5m (bbox 幅 → 5m)
-- TOML 頂点は math CCW (shoelace 正) — Siv3D Polygon の outer 順序
-
-出力: App/assets/road_markings/{straight,left,right,straightleft,straightright}.toml
-"""
-
-import cv2
-import numpy as np
+from math import cos, pi, sin
 from pathlib import Path
 
-REF = Path("/mnt/d/Users/Takuma/Creations/codes/City/reference")
-OUT = Path("/mnt/d/Users/Takuma/Creations/codes/City/App/assets/road_markings")
-
-ARROW_TOTAL_LENGTH_M = 5.0
-
-# 各 reference 画像での approxPolyDP 許容誤差（周長比）
-EPS = {
-    "204.ht1.gif": 0.002,   # Left: 11 頂点
-    "204.ht2.gif": 0.002,   # Straight: 7 頂点
-    "204.ht3.gif": 0.003,   # StraightLeft: 14 頂点
-}
+OUT = Path(__file__).resolve().parents[1] / "App" / "assets" / "road_markings"
+FRONT, TAIL = 2.5, -2.5
+SHAFT = 0.15 / 2
+HEAD = 0.45 / 2
+TURN_HALF = 2.2 / 2
 
 
-def extract_arrow_mask(path: Path):
-    """画像から矢印マスクと bbox を抽出。画像境界に接する成分は除外。"""
-    img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
-    bw = (gray == 255).astype(np.uint8)
-    num, labels, stats, _ = cv2.connectedComponentsWithStats(bw)
-    H, W = gray.shape
-    best = None
-    for i in range(1, num):
-        x, y, w, h, area = stats[i]
-        if x < 20 or y < 20 or x + w > W - 20 or y + h > H - 20:
-            continue
-        if best is None or area > stats[best][4]:
-            best = i
-    mask = (labels == best).astype(np.uint8) * 255
-    return mask, stats[best]
+def bend(center, outside, split):
+    """横向きの矢じりに入る軸の角を四分楕円で丸める。丸みは図を参考にした近似。"""
+    side = SHAFT if outside and not split else -SHAFT
+    radius = 0.30 if outside else 0.15
+    end = center + (0.30 if outside else -0.30)
+    if outside and split:
+        radius = -radius
+    return [(end - radius + radius * sin(i * pi / 12),
+             -0.30 + (0.30 + side) * cos(i * pi / 12)) for i in range(7)]
 
 
-def measure_shaft_center(mask, stat):
-    """bbox 右端列 (=tail 側) の白画素範囲から shaft 中心 y を求める。"""
-    bx, by, bw, bh, _ = stat
-    col = bx + bw - 1
-    ys = np.where(mask[:, col] > 0)[0]
-    return float((ys.min() + ys.max()) / 2)
-
-
-def extract_polygon(name: str):
-    """reference/name から TOML 頂点 (CCW) を抽出して返す。"""
-    mask, stat = extract_arrow_mask(REF / name)
-    bx, by, bw, bh, _ = stat
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    c = max(contours, key=cv2.contourArea)
-    peri = cv2.arcLength(c, True)
-    approx = cv2.approxPolyDP(c, EPS[name] * peri, True)
-    pts = approx[:, 0, :]  # (N, 2) image coords
-
-    shaft_y = measure_shaft_center(mask, stat)
-    # image (x, y) → TOML (X, Y)
-    # X = +2.5 at image_x=bx ; X = -2.5 at image_x=bx+bw-1
-    # Y = -(image_y - shaft_y) * scale (下方向=TOML -y=左)
-    scale = ARROW_TOTAL_LENGTH_M / (bw - 1)
-    verts = []
-    for (ix, iy) in pts:
-        X = +2.5 - (ix - bx) * scale
-        Y = -(iy - shaft_y) * scale
-        verts.append((X, Y))
-
-    # CCW (shoelace > 0) を保証
-    if shoelace_2x(verts) < 0:
-        verts = list(reversed(verts))
-    return verts
+def arrow(straight, turn):
+    """直進の先端は軸上、左折の先端は横向きの矢じりの底辺中央に置く。"""
+    vertices = [(TAIL, SHAFT), (TAIL, -SHAFT)]
+    if turn:
+        center = TAIL + 0.30 + TURN_HALF if straight else FRONT - TURN_HALF
+        vertices += bend(center, False, straight)
+        vertices += [(center - TURN_HALF, -0.30), (center, -0.60),
+                     (center + TURN_HALF, -0.30)]
+        vertices += bend(center, True, straight)[::-1]
+    if straight:
+        base = FRONT - (2.2 if turn else 2.5)
+        vertices += [(base, -SHAFT), (base, -HEAD), (FRONT, 0),
+                     (base, HEAD), (base, SHAFT)]
+    return vertices
 
 
 def shoelace_2x(verts):
@@ -95,7 +53,7 @@ def shoelace_2x(verts):
 
 def mirror_y(verts):
     """y 反転 + 順序反転で CCW 保持"""
-    return [(x, -y) for x, y in reversed(verts)]
+    return [(x, -y if y else 0) for x, y in reversed(verts)]
 
 
 def write_toml(id_str: str, verts, filename=None):
@@ -114,9 +72,9 @@ def write_toml(id_str: str, verts, filename=None):
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
 
-    v_straight       = extract_polygon("204.ht2.gif")
-    v_left           = extract_polygon("204.ht1.gif")
-    v_straight_left  = extract_polygon("204.ht3.gif")
+    v_straight = arrow(True, False)
+    v_left = arrow(False, True)
+    v_straight_left = arrow(True, True)
 
     write_toml("Straight",       v_straight)
     write_toml("Left",           v_left)
