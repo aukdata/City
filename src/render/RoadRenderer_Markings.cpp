@@ -1357,11 +1357,7 @@ PaintMeshes RoadRenderDetail::crosswalkMeshes(
 		const float skew = Math::Tan(fitted.angleOffset);
 		const RoadGeometry::LateralRange roadbedRange = RoadGeometry::roadbedRangeAt(*edge, arc / Max(1.0f, bezier->totalLength));
 		if (!roadbedRange.valid) continue;
-		const float halfWidth = Max(0.3f, Min(marking.width, roadbedRange.width() - 0.70f) * 0.5f);
-		const float minCenter = roadbedRange.left + halfWidth + 0.35f;
-		const float maxCenter = roadbedRange.right - halfWidth - 0.35f;
-		const float fallbackCenter = (roadbedRange.left + roadbedRange.right) * 0.5f;
-		const float centerOffset = (minCenter <= maxCenter) ? Clamp(marking.lateralCenter, minCenter, maxCenter) : fallbackCenter;
+		const auto [halfWidth, centerOffset] = RoadMarkingGenerator::crosswalkSpan(fitted, roadbedRange);
 		const float zebraDepth = fitted.length;
 		// Zebra bars run along traffic, repeating across the road.
 		constexpr float stripeWidth = 0.45f;

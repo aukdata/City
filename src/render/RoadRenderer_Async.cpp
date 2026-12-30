@@ -1,6 +1,7 @@
 ﻿#include "RoadRenderer.hpp"
 #include "MeshUploadSlices.hpp"
 #include "RoadRenderDetail.hpp"
+#include "../road/CrosswalkSurface.hpp"
 #include "../debug/DebugLog.hpp"
 #include "../sim/ParallelJobs.hpp"
 #include <algorithm>
@@ -49,7 +50,8 @@ Optional<RoadRenderer::DetailInput> RoadRenderer::makeDetailInput(const RoadEdge
 	DetailInput input{edge, *curve, HeightSnapshot{world, RectF{lower, upper - lower}.stretched(padding)},
 		signSites(network, edge, *curve), std::move(guides),
 		RoadSign::poleMetadata(), GuideSign::poleMetadata(), marginA, marginB,
-		roadsidePlan(network, world, edge),junctionWires(network,edge,*curve,world)};
+		roadsidePlan(network, world, edge),junctionWires(network,edge,*curve,world),
+		CrosswalkSurface::drainExclusions(network, edge, *curve)};
 	for (auto& part : input.edge.parts)
 	{
 		if (part.defId.isEmpty()) { continue; }
@@ -64,7 +66,7 @@ RoadRenderer::DetailResult RoadRenderer::buildDetails(const DetailInput& input)
 {
 	const Stopwatch timer{StartImmediately::Yes};
 	DetailResult result;
-	for (auto& data : buildFurnitureMeshData(input.edge, input.curve, input.heights, input.guardRail, input.marginA, input.marginB,input.wires))
+	for (auto& data : buildFurnitureMeshData(input.edge, input.curve, input.heights, input.guardRail, input.marginA, input.marginB,input.wires,input.loweredWalks))
 	{
 		for (auto& slice : MeshUploadSlices::split(std::move(data.mesh)))
 		{

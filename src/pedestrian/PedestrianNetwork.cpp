@@ -88,11 +88,25 @@ void PedestrianNetwork::addLink(Link link)
 Vec3 PedestrianNetwork::onShape(int shape, int side, float arc) const
 {
 	const auto& data = m_shapes[shape];
-	const float t = data.curve.tFromArcLength(arc);
-	const double fraction = arc / Max(.01f, data.curve.totalLength);
-	return data.curve.evaluate(t) +
-		   tangentToRight(data.curve.tangent(t)) * Math::Lerp(data.offsets[side].x, data.offsets[side].y, fraction) +
-		   Vec3{0, data.heights[side], 0};
+	const auto original = [&](float s)
+	{
+		const float t = data.curve.tFromArcLength(s);
+		const double fraction = s / Max(.01f, data.curve.totalLength);
+		return data.curve.evaluate(t) +
+			tangentToRight(data.curve.tangent(t)) * Math::Lerp(data.offsets[side].x, data.offsets[side].y, fraction) +
+			Vec3{0, data.heights[side], 0};
+	};
+	if (data.surface < 0) { return original(arc); }
+	const auto& surface = m_surfaces[data.surface];
+	if (!surface.profile.sides[side].built) { return original(arc); }
+	const float mouth = Clamp(arc, surface.rows.front().arc, surface.rows.back().arc);
+	const Vec3 sidewalk = surface.sidewalk(side, mouth);
+	if (arc == mouth) { return sidewalk; }
+
+	// 短い道路の歩行リンクは巻込み内まで延びる。既存の接続点を保ち、切り口で高さを連続させる。
+	const float port = arc < mouth ? data.start : data.end;
+	const double blend = Clamp(Abs(arc - port) / Max(.001f, Abs(mouth - port)), 0.f, 1.f);
+	return original(arc) + (sidewalk - original(mouth)) * blend;
 }
 Vec3 PedestrianNetwork::position(int step, float distance) const
 {
@@ -103,7 +117,13 @@ Vec3 PedestrianNetwork::position(int step, float distance) const
 	{
 		return onShape(link.roadShape, link.side, static_cast<float>(Math::Lerp(link.arcA, link.arcB, forward)));
 	}
-	return m_nodes[link.a].position.lerp(m_nodes[link.b].position, forward);
+	Vec3 position = m_nodes[link.a].position.lerp(m_nodes[link.b].position, forward);
+	if (link.crossingNode >= 0)
+	{
+		const auto path = m_crossingPaths.find(Abs(step) - 1);
+		if (path != m_crossingPaths.end()) { position.y = CrosswalkSurface::walkHeight(path->second, forward); }
+	}
+	return position;
 }
 Optional<int> PedestrianNetwork::nearestNode(Vec3 point, double maximum) const
 {
@@ -150,6 +170,8 @@ void PedestrianNetwork::rebuild(
 	m_nodes.clear();
 	m_links.clear();
 	m_shapes.clear();
+	m_surfaces.clear();
+	m_crossingPaths.clear();
 	m_crossingArcs.clear();
 	m_sites.clear();
 	m_stations.clear();
@@ -317,22 +339,41 @@ void PedestrianNetwork::rebuild(
 		{
 			continue;
 		}
-		const int shapeId = static_cast<int>(m_shapes.size());
-		m_shapes << std::move(shape);
+		auto profile = CrosswalkSurface::build(roads, edge, *curve);
+		const int surfaceId = profile.crossings.isEmpty() ? -1 : static_cast<int>(m_surfaces.size());
+		if (surfaceId >= 0)
+		{
+			const auto grid = RoadGeometry::pavementGrid(edge, curve->totalLength);
+			m_surfaces << CrosswalkSurface::sample(std::move(profile), edge, *curve, world, grid);
+			shape.surface = surfaceId;
+		}
 		const float start = Min(Max(1.5f, edge.cutoffA), edge.length * .2f),
 					end = Max(start + .1f, edge.length - Min(Max(1.5f, edge.cutoffB), edge.length * .2f));
+		shape.start = start;
+		shape.end = end;
+		const int shapeId = static_cast<int>(m_shapes.size());
+		m_shapes << std::move(shape);
 		// 横断歩道がある端は、両側の歩道をその位置でつなぎ、標示の上を渡らせる。
 		std::array<Optional<float>, 2> crosswalkArcs;
+		std::array<Optional<size_t>, 2> paths;
 		std::array<std::array<int, 2>, 2> crosswalkNodes{{{-1, -1}, {-1, -1}}};
 		if (available[0] && available[1])
 		{
 			for (int endIndex = 0; endIndex < 2; ++endIndex)
 			{
-				const auto crosswalk =
-					RoadMarkingGenerator::approachAt(roads, edge, endIndex == 0 ? edge.nodeA : edge.nodeB).crosswalk;
-				if (crosswalk && crosswalk->arcOffset > start && crosswalk->arcOffset < end)
+				const int node = endIndex == 0 ? edge.nodeA : edge.nodeB;
+				const auto crosswalk = RoadMarkingGenerator::approachAt(roads, edge, node).crosswalk;
+				if (!crosswalk || crosswalk->arcOffset <= start || crosswalk->arcOffset >= end) { continue; }
+				crosswalkArcs[endIndex] = crosswalk->arcOffset;
+
+				// 接続の有無・譲り位置は従来どおり approachAt で決める。追加標示だけでリンクは増やさない。
+				if (surfaceId < 0) { continue; }
+				const auto& surface = m_surfaces[surfaceId].profile;
+				if (!surface.sides[0].built || !surface.sides[1].built) { continue; }
+				for (size_t i = 0; i < surface.crossings.size(); ++i)
 				{
-					crosswalkArcs[endIndex] = crosswalk->arcOffset;
+					const auto& crossing = surface.crossings[i];
+					if (crossing.node == node && Abs(crossing.arc - crosswalk->arcOffset) < .001f) { paths[endIndex] = i; }
 				}
 			}
 			// 標示のない脇道では、交差点の角を結ぶ歩行経路と同じ位置を使う。
@@ -357,7 +398,10 @@ void PedestrianNetwork::rebuild(
 			{
 				if (crosswalkArcs[endIndex])
 				{
-					stops << Stop{*crosswalkArcs[endIndex], none, endIndex};
+					// 斜めの手動横断は左右の乗り口だけをずらす。車両判定の弧長と節点は変更しない。
+					const float arc = paths[endIndex] ? m_surfaces[surfaceId].profile.crossings[*paths[endIndex]].sides[side].center
+						: *crosswalkArcs[endIndex];
+					stops << Stop{Clamp(arc, start, end), none, endIndex};
 				}
 			}
 			// 長い無接道区間も、駅の出入口を近い歩道へ接続できる間隔に区切る。
@@ -454,10 +498,18 @@ void PedestrianNetwork::rebuild(
 				junctions[endpoint.first] << Port{endpoint.second, edge.id, Math::Atan2(direction.z, direction.x)};
 			}
 		}
+		MeshData pavement;
 		for (int endIndex = 0; endIndex < 2; ++endIndex)
 		{
 			if (crosswalkArcs[endIndex])
 			{
+				if (paths[endIndex])
+				{
+					if (pavement.indices.isEmpty()) { pavement = RoadGeometry::roadbedSurface(edge, *curve, world); }
+					const auto& ends = crosswalkNodes[endIndex];
+					m_crossingPaths.emplace(static_cast<int>(m_links.size()),
+						CrosswalkSurface::walkSection(m_nodes[ends[0]].position, m_nodes[ends[1]].position, pavement));
+				}
 				addLink({crosswalkNodes[endIndex][0], crosswalkNodes[endIndex][1], -1,
 					endIndex == 0 ? edge.nodeA : edge.nodeB, edge.id});
 				crosswalkEnds.insert(static_cast<int64>(edge.id) * 2 + endIndex);

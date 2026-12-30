@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "../traffic/BuildingAccess.hpp"
 #include "../railway/TrainNetwork.hpp"
+#include "../road/CrosswalkSurface.hpp"
 
 /// @brief 徒歩の目的地。車道上の発着点と敷地の出入口を区別する。
 struct PedestrianSite
@@ -89,10 +90,14 @@ private:
 		CubicBezier curve;
 		std::array<Vec2, 2> offsets;
 		std::array<double, 2> heights;
+		int surface = -1; ///< 切り下げた歩道がある道路だけ高さ列を保持。
+		float start = 0, end = 0; ///< 巻込み内も含む歩行リンクの両端。
 	};
 	Array<Node> m_nodes;
 	Array<Link> m_links;
 	Array<Shape> m_shapes;
+	Array<CrosswalkSurface::Surface> m_surfaces;
+	HashTable<int, Array<Vec2>> m_crossingPaths; ///< 横断リンクごとの進捗率と足元の高さ。
 	HashTable<int,std::array<float,2>> m_crossingArcs;
 	Array<PedestrianSite> m_sites;
 	Array<PedestrianStation> m_stations;

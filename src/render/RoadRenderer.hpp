@@ -249,6 +249,7 @@ private:
 		float marginA,marginB;
 		MountainRoadGeometry::GuardRail guardRail;
 		Array<PoleLink> wires;
+		Array<Vec2> loweredWalks; ///< 排水桝の設置から除く切下げ範囲（弧長の始点と終点）。
 	};
 	struct DetailResult { Array<LaneLineMeshData> furniture; Array<SignDraw> signs; Array<GuideSignMeshData> guides; double milliseconds=0; };
 	struct DetailJob
@@ -267,7 +268,8 @@ private:
 	static DetailResult buildDetails(const DetailInput& input);
 	static GuideSignDraw uploadGuideSign(const GuideSignMeshData& data);
 	void uploadCompletedDetails();
-	static Array<LaneLineMeshData> buildFurnitureMeshData(const RoadEdge& edge,const CubicBezier& curve,const HeightSnapshot& heights,const MountainRoadGeometry::GuardRail& guardRail,float marginA,float marginB,const Array<PoleLink>& wires);
+	static Array<LaneLineMeshData> buildFurnitureMeshData(const RoadEdge& edge,const CubicBezier& curve,const HeightSnapshot& heights,const MountainRoadGeometry::GuardRail& guardRail,float marginA,float marginB,const Array<PoleLink>& wires,
+		const Array<Vec2>& loweredWalks);
 	static Array<SignDraw> buildSnapshotSigns(const DetailInput& input);
 	static Array<GuideSignMeshData> buildSnapshotGuides(const DetailInput& input);
 

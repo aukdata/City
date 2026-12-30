@@ -4,6 +4,7 @@
 #include "MountainRoadGeometry.hpp"
 #include "../road/RoadEnvironment.hpp"
 #include "../road/RoadGeometry.hpp"
+#include "../road/CrosswalkSurface.hpp"
 
 using namespace RoadRenderDetail;
 using MeshGeometry::appendOrientedBox;
@@ -143,7 +144,7 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 	const RoadEdge& edge, const CubicBezier& bezier,
 	const HeightSnapshot& world,
 	const MountainRoadGeometry::GuardRail& guardRail,
-	float marginA, float marginB,const Array<PoleLink>& wires)
+	float marginA, float marginB,const Array<PoleLink>& wires, const Array<Vec2>& loweredWalks)
 {
 	StripRange range;
 	if (!calcStripRange(bezier.totalLength, marginA, marginB, range)) return {};
@@ -390,6 +391,7 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 			const float offset = inner + (inner < 0 ? -.22f : .22f);
 			for (float arc = range.sStart + 8; arc < range.sEnd - 8; arc += kDrainSpacing)
 			{
+				if (loweredWalks.any([&](Vec2 interval){ return interval.x <= arc && arc <= interval.y; })) { continue; }
 				const Vec3 tangent = bezier.tangentAt(arc);
 				const Vec3 right = tangentToRight(tangent);
 				Vec3 center = bezier.positionAt(arc) + right * offset;
@@ -503,6 +505,7 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildStreetFurnitureBatches(con
 	for(const auto p:{curve.p0,curve.p1,curve.p2,curve.p3}) { lower.x=Min(lower.x,p.x);lower.y=Min(lower.y,p.z);upper.x=Max(upper.x,p.x);upper.y=Max(upper.y,p.z); }
 	HeightSnapshot heights{world,RectF{lower,upper-lower}.stretched(equipmentPadding(edge))};
 	Array<LaneLineBatch> batches;
-	for(auto& data:buildFurnitureMeshData(resolved,curve,heights,roadsidePlan(network, world, edge),marginA,marginB,junctionWires(network,edge,curve,world))) { batches << LaneLineBatch{data.color,data.mesh,data.cable,std::move(data.lamps)}; }
+	for(auto& data:buildFurnitureMeshData(resolved,curve,heights,roadsidePlan(network, world, edge),marginA,marginB,junctionWires(network,edge,curve,world),
+		CrosswalkSurface::drainExclusions(network, edge, curve))) { batches << LaneLineBatch{data.color,data.mesh,data.cable,std::move(data.lamps)}; }
 	return batches;
 }

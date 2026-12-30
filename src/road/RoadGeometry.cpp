@@ -257,18 +257,16 @@ namespace RoadGeometry
 	MeshData roadbedSurface(const RoadEdge& edge, const CubicBezier& bezier, const World& world)
 	{
 		MeshData mesh;
-		const float start = Max(0.0f, edge.cutoffA - 0.1f);
-		const float end = Min(bezier.totalLength, bezier.totalLength - edge.cutoffB + 0.1f);
-		const float span = end - start;
-		if (span <= 0.1f) { return mesh; }
-		const int count = Clamp(static_cast<int>(span / 2.0f) + 1, 3, 100);
+		const auto grid = pavementGrid(edge, bezier.totalLength);
+		if (grid.end - grid.start <= .1f) { return mesh; }
+		const int count = grid.count;
 		for (const auto& part : edge.parts)
 		{
 			if (!isRenderableStrip(part) || part.type != RoadPartType::Roadbed) { continue; }
 			const uint32 base = static_cast<uint32>(mesh.vertices.size());
 			for (int i = 0; i <= count; ++i)
 			{
-				const float arc = start + (i / static_cast<float>(count)) * span;
+				const float arc = grid.arc(i);
 				const Vec3 center = bezier.positionAt(arc);
 				const Vec3 right = tangentToRight(bezier.tangentAt(arc));
 				for (const bool left : { true, false })

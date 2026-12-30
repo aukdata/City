@@ -1,5 +1,6 @@
 ﻿#include "RoadRenderer.hpp"
 #include "RoadRenderDetail.hpp"
+#include "CrosswalkStrip.hpp"
 #include "RoadNodeBounds.hpp"
 #include "ShaderAsset.hpp"
 #include "../scene/WorldSelection.hpp"
@@ -653,11 +654,14 @@ RoadRenderer::FallbackEdgeData RoadRenderer::buildFallbackEdgeData(const RoadEdg
 		StripRange range;
 		if (calcStripRange(bezier->totalLength, edge.cutoffA, edge.cutoffB, range))
 		{
+			const auto crossing = CrosswalkSurface::sample(CrosswalkSurface::build(network, edge, *bezier),
+				edge, *bezier, world, RoadGeometry::pavementGrid(range.sStart, range.sEnd, .25f));
 			for (const auto& part : edge.parts)
 			{
 				if (part.build != BuildState::Built || part.placement != RoadPartPlacement::Strip) { continue; }
 				const auto [color, height, texture] = getPartVisual(part);
-				auto data = buildStripMeshTapered(*bezier, world, part.offsetA_L, part.offsetA_R,
+				auto top = crossingTop(crossing, part);
+				auto data = top ? std::move(*top) : buildStripMeshTapered(*bezier, world, part.offsetA_L, part.offsetA_R,
 					part.offsetB_L, part.offsetB_R, height, range.sStart, range.sEnd, .25f, 0, edge.usesDesignHeight());
 				if (data.indices.isEmpty()) { continue; }
 				orientRoadFaces(data);

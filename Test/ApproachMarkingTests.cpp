@@ -1,6 +1,7 @@
 ﻿#include "JunctionGuidanceCases.hpp"
 #include "TestCases.hpp"
 #include "TestRunner.hpp"
+#include "CrosswalkSurfaceTests.hpp"
 #include "src/asset/AssetRegistrar.hpp"
 #include "src/gen/GenerationSettings.hpp"
 #include "src/render/RoadRenderer.hpp"
@@ -81,6 +82,7 @@ namespace
 
 void registerApproachMarkingTests(TestRunner& runner)
 {
+	CrosswalkTests::registerTests(runner);
 	runner.add(U"ApproachMarkings.JunctionGuidance.RightTurn", GuidanceCases::rightTurn);
 	runner.add(U"ApproachMarkings.JunctionGuidance.Islands", GuidanceCases::islands);
 	runner.add(U"ApproachMarkings.JunctionGuidance.Corners", GuidanceCases::corners);

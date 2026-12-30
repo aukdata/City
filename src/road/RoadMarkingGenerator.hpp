@@ -187,6 +187,15 @@ public:
 		return crossing;
 	}
 
+	/// @brief 白帯と歩道の接続で共用する、路盤内に収めた半幅と中心の横位置。
+	static std::pair<float, float> crosswalkSpan(const RoadMarkingPlacement& marking, const RoadGeometry::LateralRange& range)
+	{
+		constexpr float kMargin = .35f, kMinHalf = .30f;
+		const float half = Max(kMinHalf, Min(marking.width, range.width() - kMargin * 2) * .5f);
+		const float left = range.left + half + kMargin, right = range.right - half - kMargin;
+		return {half, left <= right ? Clamp(marking.lateralCenter, left, right) : (range.left + range.right) * .5f};
+	}
+
 	/// @brief 進行方向と供用状態の両方を満たす流入車線か。
 	static bool enters(const Lane& lane, bool atA)
 	{

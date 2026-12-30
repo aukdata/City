@@ -1,5 +1,6 @@
 ﻿#include "RoadRenderer.hpp"
 #include "RoadRenderDetail.hpp"
+#include "CrosswalkStrip.hpp"
 #include "../road/JunctionGuidance.hpp"
 #include "../road/RoadEnvironment.hpp"
 #include "BridgeStructure.hpp"
@@ -173,15 +174,15 @@ MeshData RoadRenderer::buildStripMesh(const CubicBezier& bezier, const World& wo
 	const float spanLen = sEnd - sStart;
 	if (spanLen <= 0.1f) return MeshData{};
 
-	const int N = Clamp(static_cast<int>(spanLen / 2.0f * lodFactor) + 1,
-	                    3, static_cast<int>(100 * lodFactor));
+	const auto grid = RoadGeometry::pavementGrid(sStart, sEnd, lodFactor);
+	const int N = grid.count;
 
 	Array<Vertex3D> vertices;
 	vertices.reserve((N + 1) * 2);
 
 	for (int i = 0; i <= N; ++i)
 	{
-		const float s  = sStart + (i / static_cast<float>(N)) * spanLen;
+		const float s  = grid.arc(i);
 		const auto  sl = makeSlice(bezier, world, s, kRoadSurfaceLift + static_cast<double>(heightOffset), useElevation);
 		const Vec3  pL = sl.center + sl.right * static_cast<double>(offsetL);
 		const Vec3  pR = sl.center + sl.right * static_cast<double>(offsetR);
@@ -216,8 +217,8 @@ MeshData RoadRenderer::buildStripMeshTapered(const CubicBezier& bezier, const Wo
 
 	const float totalLength = bezier.totalLength;
 
-	const int N = Clamp(static_cast<int>(spanLen / 2.0f * lodFactor) + 1,
-	                    3, static_cast<int>(100 * lodFactor));
+	const auto grid = RoadGeometry::pavementGrid(sStart, sEnd, lodFactor);
+	const int N = grid.count;
 	const bool addSideSkirts = (sideSkirtDrop > 0.001f);
 	// 補修跡の抽選を区間ごとに変える。整数を足しても個々の車線の中心位置は変わらない。
 	float laneBase=0;
@@ -232,7 +233,7 @@ MeshData RoadRenderer::buildStripMeshTapered(const CubicBezier& bezier, const Wo
 
 	for (int i = 0; i <= N; ++i)
 	{
-		const float s  = sStart + (i / static_cast<float>(N)) * spanLen;
+		const float s  = grid.arc(i);
 		const float t  = (totalLength > 0.0f) ? Clamp(s / totalLength, 0.0f, 1.0f) : 0.0f;
 		const float oL = Math::Lerp(offsetA_L, offsetB_L, t);
 		const float oR = Math::Lerp(offsetA_R, offsetB_R, t);
@@ -271,7 +272,7 @@ MeshData RoadRenderer::buildStripMeshTapered(const CubicBezier& bezier, const Wo
 		const uint32 sideBase = static_cast<uint32>(vertices.size());
 		for (int i = 0; i <= N; ++i)
 		{
-			const float s  = sStart + (i / static_cast<float>(N)) * spanLen;
+			const float s  = grid.arc(i);
 			const float t  = (totalLength > 0.0f) ? Clamp(s / totalLength, 0.0f, 1.0f) : 0.0f;
 			const float oL = Math::Lerp(offsetA_L, offsetB_L, t);
 			const float oR = Math::Lerp(offsetA_R, offsetB_R, t);
@@ -328,10 +329,16 @@ Array<PartMeshEntry> RoadRenderer::buildPartMeshes(const RoadNetwork& network, c
 	if (extendPavement(network, edge, edge.nodeA, world, overlappingPavement)) { pavedRange.sStart = 0.0f; }
 	if (extendPavement(network, edge, edge.nodeB, world, overlappingPavement)) { pavedRange.sEnd = bezier.totalLength; }
 
+	const auto profile = CrosswalkSurface::build(network, edge, bezier);
+	const auto crossing = CrosswalkSurface::sample(profile, edge, bezier, world,
+		RoadGeometry::pavementGrid(range.sStart, range.sEnd));
+	const auto farCrossing = CrosswalkSurface::sample(profile, edge, bezier, world,
+		RoadGeometry::pavementGrid(range.sStart, range.sEnd, .25f));
+
 	for (const auto& part : edge.parts)
 	{
 		if (part.build != BuildState::Built || part.placement != RoadPartPlacement::Strip) continue;
-		StripRange partRange = part.asphalt() ? pavedRange : range;
+		StripRange partRange = part.asphalt() && profile.crossings.isEmpty() ? pavedRange : range;
 		// 端で幅 0 へ絞った防護柵・のり面・壁（ランプの本線側・分合流の鼻）は、細く潰れた区間を描かない。
 		// 潰れた部材は支柱やのり面が斜めの黒い三角・灰色の壁に見える。幅が通常の 6 割に戻った所から描く。
 		if ((part.type == RoadPartType::Guardrail || part.type == RoadPartType::Slope || part.type == RoadPartType::Wall) && bezier.totalLength > 0.0f)
@@ -361,13 +368,16 @@ Array<PartMeshEntry> RoadRenderer::buildPartMeshes(const RoadNetwork& network, c
 		MeshData mdLod;
 		if (part.type != RoadPartType::Roadbed && !model.center.isEmpty())
 		{
-			mdDetail = buildRoadPartModelStrip(bezier, world, def, model.center,
-				part.offsetA_L, part.offsetA_R, part.offsetB_L, part.offsetB_R,
-				partRange.sStart, partRange.sEnd, 1.0f, edge.usesDesignHeight());
-			const PartModelData& lodModel = (!model.lods.isEmpty() && !model.lods[0].center.isEmpty()) ? model.lods[0].center : model.center;
-			mdLod = buildRoadPartModelStrip(bezier, world, def, lodModel,
-				part.offsetA_L, part.offsetA_R, part.offsetB_L, part.offsetB_R,
-				partRange.sStart, partRange.sEnd, 0.25f, edge.usesDesignHeight());
+			const auto makeStrip = [&](const CrosswalkSurface::Surface& surface, const PartModelData& geometry, float detail)
+			{
+				if (auto strip = crossingStrip(surface, part, def, geometry)) { return std::move(*strip); }
+				return buildRoadPartModelStrip(bezier, world, def, geometry,
+					part.offsetA_L, part.offsetA_R, part.offsetB_L, part.offsetB_R,
+					partRange.sStart, partRange.sEnd, detail, edge.usesDesignHeight());
+			};
+			mdDetail = makeStrip(crossing, model.center, 1.f);
+			const auto& lod = (!model.lods.isEmpty() && !model.lods[0].center.isEmpty()) ? model.lods[0].center : model.center;
+			mdLod = makeStrip(farCrossing, lod, .25f);
 		}
 		else
 		{
@@ -392,6 +402,23 @@ Array<PartMeshEntry> RoadRenderer::buildPartMeshes(const RoadNetwork& network, c
 				part.offsetB_L, part.offsetB_R,
 				heightOff,
 				partRange.sStart, partRange.sEnd, 0.25f, roadPartSideSkirtDrop(part.type, heightOff), edge.usesDesignHeight());
+		}
+		// 鋭角の交差点に延ばす舗装だけを別に分割し、横断部の路盤は白帯・歩行者と同じ分割を保つ。
+		if (part.asphalt() && !profile.crossings.isEmpty())
+		{
+			const auto extend = [&](float start, float end)
+			{
+				if (end - start <= .1f) { return; }
+				const auto patch = [&](float detail)
+				{
+					return buildStripMeshTapered(bezier, world, part.offsetA_L, part.offsetA_R, part.offsetB_L, part.offsetB_R,
+						heightOff, start, end, detail, roadPartSideSkirtDrop(part.type, heightOff), edge.usesDesignHeight());
+				};
+				appendMeshData(mdDetail, patch(1.f));
+				appendMeshData(mdLod, patch(.25f));
+			};
+			extend(pavedRange.sStart, range.sStart);
+			extend(range.sEnd, pavedRange.sEnd);
 		}
 		if (part.type != RoadPartType::Roadbed && !overlappingPavement.indices.isEmpty())
 		{

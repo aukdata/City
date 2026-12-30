@@ -49,6 +49,23 @@ namespace RoadGeometry
 	[[nodiscard]] double surfaceY(const RoadEdge& edge, const Vec3& roadPosition, double terrainHeight);
 	[[nodiscard]] double markingY(const RoadEdge& edge, const Vec3& roadPosition, double terrainHeight);
 	[[nodiscard]] double furnitureBaseY(const RoadEdge& edge, const Vec3& roadPosition, double terrainHeight);
+	/// @brief 路盤・塗装・隣接部品が同じ断面を参照するための等分割。
+	struct PavementGrid
+	{
+		float start, end;
+		int count;
+		[[nodiscard]] float arc(int i) const { return start + (i / static_cast<float>(count)) * (end - start); }
+	};
+	[[nodiscard]] inline PavementGrid pavementGrid(float start, float end, float lod = 1.f)
+	{
+		return {start, end, Clamp(static_cast<int>((end - start) / 2.f * lod) + 1, 3, static_cast<int>(100 * lod))};
+	}
+	/// @brief 交差点の巻込みに重ねる既存の 10 cm を路面投影と歩道で共有する。
+	[[nodiscard]] inline PavementGrid pavementGrid(const RoadEdge& edge, float length, float lod = 1.f)
+	{
+		constexpr float kSeam = .1f;
+		return pavementGrid(Max(0.f, edge.cutoffA - kSeam), Min(length, length - edge.cutoffB + kSeam), lod);
+	}
 	/// @brief Roadbed triangles used to drape markings on the actual rendered surface.
 	[[nodiscard]] MeshData roadbedSurface(const RoadEdge& edge, const CubicBezier& bezier, const World& world);
 	/// @brief Clip paint to pavement triangles and interpolate their height, including cross-slope.
