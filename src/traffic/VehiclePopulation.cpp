@@ -263,33 +263,47 @@ void VehicleManager::replenishTraffic(double dt, const SimGraph& graph,
 		size_t nearbyBuildings = 0;
 		for (const auto& [id, edge] : graph.edges)
 		{
-			if (!edge.isRoadbedBuilt() || edge.length < 24) { continue; }
+			if (!edge.isRoadbedBuilt()) { continue; }
 			const auto& points = m_buildingAccess.onEdge(id);
-			if (m_world && points.isEmpty()) { continue; }
-			m_globalSpawnEdges << id;
 			bool nearby = visibleEdges.contains(id);
 			if (m_trafficFocus)
 			{
-				if (!points.isEmpty()) { nearby = points.front().position.distanceFromSq(*m_trafficFocus) < GenerationSettings::get().traffic_focusRadius * GenerationSettings::get().traffic_focusRadius; }
-				else if (const auto curve = network.getBezier(id))
+				const double radiusSq = Square(GenerationSettings::get().traffic_focusRadius);
+				if (!points.isEmpty()) { nearby = points.front().position.distanceFromSq(*m_trafficFocus) < radiusSq; }
+				else
 				{
-					const auto point = curve->positionAt(edge.length * .5f);
-					nearby = Vec2{point.x, point.z}.distanceFromSq(*m_trafficFocus) < GenerationSettings::get().traffic_focusRadius * GenerationSettings::get().traffic_focusRadius;
+					const auto* a = network.getNode(edge.nodeA);
+					const auto* b = network.getNode(edge.nodeB);
+					if (a && b) { nearby = a->position.lerp(b->position, .5).xz().distanceFromSq(*m_trafficFocus) < radiusSq; }
 				}
 			}
+			// 出発場所のない短い区間や駅前の交差点も、周辺を走る車の集計には含める。
+			if (nearby) { m_localSpawnSet.insert(id); }
+			if (edge.length < 24 || (m_world && points.isEmpty())) { continue; }
+			m_globalSpawnEdges << id;
 			if (nearby)
 			{
-				m_localSpawnEdges << id; m_localSpawnSet.insert(id);
+				m_localSpawnEdges << id;
 				nearbyBuildings += m_world ? points.size() : 2;
 			}
 		}
 		m_localTrafficTarget = Min(m_targetVehicleCount, Min(kLocalMaximum, static_cast<int>(nearbyBuildings * GenerationSettings::get().traffic_localCarsPerBuilding)));
 	}
-	int localCount = 0, totalCount = 0;
+	int localCount = 0, queued = 0, totalCount = 0;
 	for (const auto& vehicle : m_vehicles)
 	{
 		if (vehicle.currentEdge < 0 || vehicle.tripCompleted || vehicle.outsideTrip != 0 || vehicle.type == VehicleType::Bus || vehicle.type == VehicleType::Emergency) { continue; }
-		++totalCount; localCount += m_localSpawnSet.contains(vehicle.currentEdge);
+		++totalCount;
+		if (!m_localSpawnSet.contains(vehicle.currentEdge)) { continue; }
+		++localCount;
+		if (vehicle.speed < .5f && vehicle.location == VehicleLocation::OnLane)
+		{
+			const auto* edge = graph.getEdge(vehicle.currentEdge);
+			if (!edge) { continue; }
+			const auto pair = m_laneTraffic.neighbors(vehicle.currentEdge, vehicle.currentLane, vehicle.arcPos,
+				TrafficCommon::isForwardLane(*edge, vehicle.currentLane), vehicle.id);
+			if (pair.front && pair.front->speed < .5f && Abs(pair.front->arc - vehicle.arcPos) < 12) { ++queued; }
+		}
 	}
 	// 市内需要は通過交通やバスを含まないが、走行台数の上限は全車両で共有する。
 	// 出庫待ちとバスの合流分を残し、既存の車を消さずに新たな自動発生だけを抑える。
@@ -297,7 +311,8 @@ void VehicleManager::replenishTraffic(double dt, const SimGraph& graph,
 	for (int attempt = 0; attempt < kAttempts && m_spawnCredit >= 1 && totalCount < m_targetVehicleCount
 		&& vehicleCount()<capacity; ++attempt)
 	{
-		const bool local = localCount < m_localTrafficTarget && !m_localSpawnEdges.isEmpty();
+		// 車列の後続一台につき一台分を広域の出発地に振り分ける。住民とバスの実際の移動は制限しない。
+		const bool local = localCount + queued < m_localTrafficTarget && !m_localSpawnEdges.isEmpty();
 		const auto& choices = local ? m_localSpawnEdges : m_globalSpawnEdges;
 		if (choices.isEmpty()) { break; }
 		const int id = choices[Random<size_t>(0, choices.size() - 1)];
