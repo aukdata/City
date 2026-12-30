@@ -2797,7 +2797,7 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 			Point coord; int col,row;
 			worldToZoneCell(static_cast<float>(point.x),static_cast<float>(point.y),coord,col,row);
 			const auto* chunk=m_world.getChunk(coord);
-			return chunk && (chunk->zoneMap[{col,row}]==ZoneType::Commercial
+			return chunk && (chunk->zoneMap[{col,row}]==ZoneType::Commercial || UrbanParcel::commercialGap(*chunk,{col,row})
 				|| (chunk->zoneMap[{col,row}]==ZoneType::Residential && access.metres(edge,arc)<300.));
 		};
 		if (!commercial(gate+normal*3.)) { return 0; }
@@ -2906,7 +2906,8 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 					const auto* chunk = m_world.getChunk(coord);
 					if (!chunk) { continue; }
 					const auto zone = chunk->zoneMap[{col,row}];
-					if (zone!=ZoneType::Commercial && !(zone==ZoneType::Residential && access.metres(edge,arc)<300.)) { continue; }
+					if (zone!=ZoneType::Commercial && !(zone==ZoneType::Residential && access.metres(edge,arc)<300.)
+						&& !UrbanParcel::commercialGap(*chunk,{col,row})) { continue; }
 					const Vec2 across = Vec2{-normal.y,normal.x}*(width*.5);
 					const Vec2 front = curb+normal*.03, back = front+normal*depth;
 					const ParcelGeometry::Quad quad{front-across,back-across,back+across,front+across};
@@ -3151,20 +3152,26 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 			if (!edge || (chunk->zoneMap[cell]!=ZoneType::Commercial && access.metres(*edge,b.edgeT*edge->length)>500.)) { continue; }
 			const Vec2 inward{-Sin(b.angle),Cos(b.angle)};
 			const Vec2 rearWall=cellCenterXZ(coord,cell.x,cell.y)+Vec2{b.offsetX,b.offsetZ}+inward*(b.depth()*.5);
-			for (const double gap : {8.,13.,18.,4.5})
+			const Vec2 along{inward.y,-inward.x};
+			// 店の正面に車室が入っても、斜面の途中で駐車列が途切れた場所に段差が残る。
+			// 裏口の正面に加え、両側の角の裏も調べる。
+			for (const Vec2 offset : {Vec2{0.,8.},Vec2{0.,13.},Vec2{0.,18.},Vec2{0.,4.5},
+				Vec2{-6.,3.},Vec2{6.,3.},Vec2{-9.,0.},Vec2{9.,0.}})
 			{
-				const Vec2 center=rearWall+inward*gap;
+				const Vec2 center=rearWall+inward*offset.y+along*offset.x;
 				Point owner; int col,row;
 				worldToZoneCell(static_cast<float>(center.x),static_cast<float>(center.y),owner,col,row);
 				auto* target=m_world.getChunk(owner);
-				if (!target || target->zoneMap[{col,row}]!=ZoneType::Commercial) { continue; }
+				if (!target) { continue; }
+				const bool hillside=UrbanParcel::commercialGap(*target,{col,row});
+				if (!hillside && (offset.x!=0 || target->zoneMap[{col,row}]!=ZoneType::Commercial)) { continue; }
+				const double relief=hillside ? 3.2 : 1.;
 				bool planted=false;
 				for (const Vec2 half : {Vec2{5.,4.},Vec2{3.,3.},Vec2{2.2,2.8}})
 				{
 					auto quad=ParcelGeometry::rectangle(center,half.x,half.y,b.angle);
-					if (!available(quad) || !dryLot(quad,1.)) { continue; }
+					if (!available(quad) || !dryLot(quad,relief)) { continue; }
 					// 店の裏口寄りから敷地境界へ広げる。通路と隣地を残し、各辺を独立に伸ばす。
-					const Vec2 along{inward.y,-inward.x};
 					for (const int side : {0,2,1,3})
 					{
 						const Vec2 outward=side==0 ? -inward : side==2 ? inward : side==1 ? along : -along;
@@ -3173,7 +3180,7 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 							auto next=quad;
 							next[side]+=outward*stepM;
 							next[(side+1)%4]+=outward*stepM;
-							if (available(next) && dryLot(next,1.)) { quad=next; }
+							if (available(next) && dryLot(next,relief)) { quad=next; }
 						}
 					}
 					LandPatch patch;

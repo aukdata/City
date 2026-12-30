@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include <Siv3D.hpp>
 #include "../world/Chunk.hpp"
+#include "../gen/UrbanParcel.hpp"
 #include "../asset/AssetRegistrar.hpp"
 #include "VegetationProfile.hpp"
 
@@ -48,6 +49,7 @@ namespace TerrainMaterials
 		const float h = (chunk.heightMap[{x,z}]+chunk.heightMap[{x+1,z}]+chunk.heightMap[{x,z+1}]+chunk.heightMap[{x+1,z+1}])*.25f;
 		const int natural = keyForHeight(h);
 		const auto zone = chunk.zoneMap[{x,z}];
+		if (zone==ZoneType::Unzoned && UrbanParcel::commercialGap(chunk,{x,z})) { return kUrbanPaving; }
 		if (zone!=ZoneType::Residential && zone!=ZoneType::LowResidential && zone!=ZoneType::Commercial && zone!=ZoneType::Industrial) { return natural; }
 		const auto own = chunk.buildingGrid[{x,z}].type;
 		if (own==BuildingType::ParkBuilding) { return kTendedGreen; }

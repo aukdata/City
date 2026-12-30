@@ -1101,6 +1101,63 @@ namespace
 			appendRotatedBox(groups[key],static_cast<float>(q.x),static_cast<float>(y),static_cast<float>(q.y),
 				static_cast<float>(w),static_cast<float>(h),static_cast<float>(d),angle);
 		};
+		const float a=ground(0,0),b=ground(width,0),c=ground(0,depth),d=ground(width,depth);
+		if (Max({a,b,c,d})-Min({a,b,c,d})>1.01f)
+		{
+			// 斜面は低い方に擁壁を見せ、水平な植栽帯を階段状に並べる。脇に保守階段を残す。
+			const bool across=Abs((a+c-b-d)/width)>Abs((a+b-c-d)/depth);
+			const double run=across ? width : depth,span=across ? depth : width;
+			const auto at=[&](double x,double z){ return across ? ground(z,x) : ground(x,z); };
+			const auto block=[&](int key,double x,double z,double y,double w,double h,double length)
+			{
+				if (across) { box(key,z,x,y,length,h,w); }
+				else { box(key,x,z,y,w,h,length); }
+			};
+			const int rows=Max(2,static_cast<int>(Ceil(run/3.4)));
+			const int columns=Max(1,static_cast<int>(Ceil((span-1.2)/7.5)));
+			const double pitch=run/rows,band=(span-1.2)/columns;
+			for (int i=0;i<rows;++i) for (int j=0;j<columns;++j)
+			{
+				const double x=1.2+(j+.5)*band,z=(i+.5)*pitch;
+				double bottom=Math::Inf,top=-Math::Inf;
+				for (double dx : {-.5,0.,.5}) for (double dz : {-.5,0.,.5})
+				{
+					const double y=at(x+dx*band,z+dz*pitch);
+					bottom=Min(bottom,y-.12); top=Max(top,y+.15);
+				}
+				block(117,x,z,(top+bottom)*.5,band-.02,top-bottom,pitch-.02);
+				block(123,x,z,top+.035,band-.015,.07,pitch-.015);
+				block(106,x,z,top+.09,band-.29,.08,pitch-.3);
+				if (!groups.planting) { continue; }
+				const auto hash=seed+static_cast<uint32>(i*173+j*73);
+				// 高木の位置を互い違いに振り、株元に数株ずつ寄せ植えする。
+				const double diameter=Min(band,pitch)*.9;
+				const double treeX=x+((hash&1) ? 1. : -1.)*(band-diameter)*.32;
+				if ((hash>>3)%4!=0)
+				{
+					appendLandscapeTree(groups,across ? point(z,treeX) : point(treeX,z),static_cast<float>(top+.12),
+						hash,diameter,diameter*(1.24+.22*((hash>>5)%4)),false);
+				}
+				for (int shrub=0;shrub<4;++shrub)
+				{
+					const uint32 salt=hash+static_cast<uint32>(shrub*179);
+					const double u=x+band*((shrub+.67)/4.35-.5),v=z+pitch*(static_cast<int>((salt>>3)%7)-3)*.075;
+					const Vec2 base=across ? point(v,u) : point(u,v);
+					const double size=.76+.085*(salt%6);
+					groups.trees << TreeInstance{{Float4{static_cast<float>(base.x),static_cast<float>(top+.1),static_cast<float>(base.y),static_cast<float>(size)},
+						Float4{static_cast<float>(size*.69),Cos(static_cast<float>(salt%11)),Sin(static_cast<float>(salt%11)),0}},
+						TreeInstanceRenderer::kShrubModel,static_cast<uint8>(salt%2)};
+				}
+			}
+			const int steps=Max(2,static_cast<int>(Ceil(run/.48)));
+			const double tread=run/steps;
+			for (int i=0;i<steps;++i)
+			{
+				const double z=(i+.5)*tread;
+				block(117,.6,z,at(.6,z)-.04,1.16,.32,tread-.005);
+			}
+			return;
+		}
 		// 継ぎ目ごとに天端を段違いにし、傾斜のある裏道でもブロック塀の下が浮かないようにする。
 		const auto wall=[&](bool back,double start,double run)
 		{

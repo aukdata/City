@@ -5,6 +5,30 @@
 /// @brief Convex frontage plots partition the block between neighbouring buildings.
 namespace UrbanParcel
 {
+	/// @brief 高低差で用途が途切れた商業街区の一角か。用途を変更せず、舗装と小区画の候補だけを隣地に合わせる。
+	[[nodiscard]] inline bool commercialGap(const Chunk& chunk, Point cell)
+	{
+		if (chunk.zoneMap[cell]!=ZoneType::Unzoned || chunk.buildingGrid[cell].type!=BuildingType::None) { return false; }
+		int shops=0,commercial=0;
+		for (int dy=-1;dy<=1;++dy) for (int dx=-1;dx<=1;++dx)
+		{
+			if (!dx && !dy) { continue; }
+			const Point at=cell+Point{dx,dy};
+			if (at.x<0 || at.y<0 || at.x>=ZONE_CELLS || at.y>=ZONE_CELLS) { continue; }
+			const auto zone=chunk.zoneMap[at];
+			if (zone!=ZoneType::Commercial)
+			{
+				if (!dx || !dy) { return false; }
+				continue;
+			}
+			++commercial;
+			const auto type=chunk.buildingGrid[at].type;
+			if (type==BuildingType::NarrowShop || type==BuildingType::Office || type==BuildingType::Shop
+				|| type==BuildingType::OfficeTower || type==BuildingType::UrbanConvenience) { ++shops; }
+		}
+		return commercial>=5 && shops>=3;
+	}
+
 	/// @brief Siv3D requires an open clockwise outer ring, independent of the road side.
 	inline void normalize(Array<Vec2>& polygon)
 	{
