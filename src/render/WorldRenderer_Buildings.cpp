@@ -1591,7 +1591,7 @@ namespace
 		};
 		// A narrow concrete entrance joins the facade to the sidewalk, while the rear remains garden or service yard.
 		if (groups.surfaces && building.type!=BuildingType::None && building.type!=BuildingType::Farmland
-			&& building.type!=BuildingType::ParkBuilding && building.type!=BuildingType::Parking && !isCompleteSiteBuilding(building.type))
+			&& building.type!=BuildingType::Parking && !isCompleteSiteBuilding(building.type))
 		{
 			const Vec2 facade=center-inward*(half-.05);
 			Optional<ParcelAccessGeometry::Connection> connection;
@@ -2052,6 +2052,92 @@ namespace
 		return built;
 	}
 
+	/// @brief 住宅地の小公園。表通りから入る通路の両脇に遊具と木陰を分ける。
+	template<class HeightSource>
+	void appendPocketPark(LandscapeGeometry& groups,const HeightSource& world,const Building& building,
+		Vec2 center,uint32 seed,const Array<LandRoadMask>& roads)
+	{
+		const float angle=building.angle;
+		const Vec2 along{Cos(angle),Sin(angle)},inward{-along.y,along.x};
+		const double scale=Min(1.,Min(building.frontage(),building.depth())/10.);
+		const double hand=(seed&4) ? 1. : -1.;
+		const auto at=[&](double x,double z){return center+(along*(x*hand)+inward*z)*scale;};
+		const auto ground=[&](Vec2 p){return world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y));};
+		const auto paving=[&](int key,double x,double z,double w,double d,float lift)
+		{
+			LandPatch patch;
+			patch.type=LandPatchType::ParcelGravel;
+			patch.elevationOffset=lift;
+			patch.polygon={at(x-w*.5,z-d*.5),at(x+w*.5,z-d*.5),at(x+w*.5,z+d*.5),at(x-w*.5,z+d*.5)};
+			appendLandPatchSurface(groups[key],world,patch,roads);
+		};
+		const auto box=[&](int material,double x,double y,double z,double w,double h,double d)
+		{
+			const Vec2 p=at(x,z);
+			appendRotatedBox(groups[material],static_cast<float>(p.x),ground(p)+static_cast<float>(y),
+				static_cast<float>(p.y),static_cast<float>(w*scale),static_cast<float>(h),static_cast<float>(d*scale),angle);
+		};
+		// 表土も地形の三角形ごとに分割する。入口までの残りは敷地側の通路につなぐ。
+		paving(114,0,-.46,8.35,6.42,.045f);
+		paving(117,0,-4.04,2.,1.92,.06f);
+		for (const double side : {-1.,1.})
+		{
+			for (const double x : {1.18,2.47,3.76}) { box(116,side*x,.38,-4.05,.09,.82,.09); }
+			for (const double y : {.37,.76}) { box(116,side*2.47,y,-4.05,2.59,.065,.065); }
+			// 奥は樹冠を重ねずに植え、横に細い低木の列を添える。
+			const Vec2 tree=at(side*2.76,2.92);
+			const double width=side<0 ? 4.12 : 3.42;
+			if (roads.none([&](const auto& road){ return !TreeGeometry::clearOfCorridor(tree,width,road.shape); }))
+			{
+				appendLandscapeTree(groups,tree,ground(tree),seed+(side<0 ? 7u : 0u),width,
+					(side<0 ? 5.9 : 4.3)+((seed>>8)%12)*.12,false);
+			}
+			for (int i=0;i<6;++i)
+			{
+				const Vec2 p=at(side*4.48,i*1.23-3.);
+				appendLandscapeTree(groups,p,ground(p),seed+i,1.18,.91+(seed%5)*.06,false);
+			}
+		}
+		const auto bench=[&](double x,double z)
+		{
+			for (const double leg : {-.67,.67})
+			{
+				box(116,x+leg,.27,z,.085,.45,.43);
+				box(116,x+leg,.62,z+.18,.08,.64,.065);
+			}
+			for (const double dz : {-.15,0.,.15}) { box(105,x,.49,z+dz,1.94,.07,.13); }
+			for (const double y : {.72,.88}) { box(105,x,y,z+.2,1.94,.13,.06); }
+		};
+		bench(1.79,1.92);
+		if ((seed&1)==0) { bench(-1.83,1.92); }
+		if (seed%3!=0)
+		{
+			// 左に砂場。四方に腰掛けられる縁を回す。
+			paving(111,-2.12,-1.08,2.82,2.65,.109f);
+			for (const double side : {-1.,1.})
+			{
+				box(102,-2.12,.14,-1.08+side*1.36,3.12,.23,.19);
+				box(102,-2.12+side*1.46,.14,-1.08,.20,.23,2.52);
+			}
+		}
+		if (seed%3!=1)
+		{
+			// 低い鉄棒と高い鉄棒。握り棒は支柱の頭を結ぶ。
+			const double x=seed%3 ? 2.13 : -1.15;
+			for (int i=0;i<3;++i)
+			{
+				const double h=i==0 ? 1.05 : 1.35;
+				box(112,x+(i-1)*1.32,h*.5,-1.47,.083,h,.083);
+				if (i<2) { box(107,x+(i-.5)*1.32,h-.05,-1.47,1.33,.045,.045); }
+			}
+		}
+		// 入口脇の掲示板と小さな屋根。
+		for (const double x : {2.54,3.49}) { box(105,x,.85,-3.68,.085,1.75,.085); }
+		box(116,3.02,1.28,-3.68,1.05,.74,.092);
+		box(107,3.02,1.26,-3.74,.86,.52,.022);
+		box(105,3.02,1.72,-3.68,1.28,.075,.34);
+	}
+
 	template<class HeightSource>
 	void appendUrbanLotDetails(LandscapeGeometry& groups, const Chunk& chunk, const HeightSource& world,
 	                           int col, int row, const Building& building, float cx, float cz,
@@ -2083,15 +2169,7 @@ namespace
 
 		if (building.type == BuildingType::ParkBuilding)
 		{
-			appendRotatedBox(groups[101], cx, baseY + 0.08f, cz, lotSize * 0.78f, 0.10f, lotSize * 0.78f, angle);
-			for (int i = 0; i < 3; ++i)
-			{
-				const Vec2 p = worldOffset((static_cast<float>((hash >> (i * 4)) % 9u) - 4.0f) * 0.9f,
-					(static_cast<float>((hash >> (i * 5 + 7)) % 9u) - 4.0f) * 0.9f);
-				bool clear=true;
-				for (const auto& road : roadMasks) { if (!TreeGeometry::clearOfCorridor(p,4.8*1.06,road.shape)) { clear=false;break; } }
-				if (clear) { appendParkTree(groups, p, world.sampleHeight(static_cast<float>(p.x), static_cast<float>(p.y)), hash + i); }
-			}
+			appendPocketPark(groups,world,building,{cx,cz},hash,roadMasks);
 			return;
 		}
 
