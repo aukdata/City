@@ -232,6 +232,11 @@ private:
 	static Array<SignDraw> drawSignsAt(const RoadEdge& edge, const CubicBezier& curve, const Heights& heights,
 		const RoadSign::PoleMetadata& meta, const Array<SignSite>& sites);
 
+	/// @brief 交差点越しに結ぶ両側の電柱中心と腕金の方向。
+	struct PoleAnchor { Vec3 center; Vec2 right; };
+	struct PoleLink { PoleAnchor from,to; bool draw; };
+	Array<PoleLink> junctionWires(const RoadNetwork& network,const RoadEdge& edge,const CubicBezier& curve,const World& world) const;
+
 	struct DetailInput
 	{
 		RoadEdge edge; CubicBezier curve; HeightSnapshot heights;
@@ -240,6 +245,7 @@ private:
 		RoadSign::PoleMetadata signMeta; GuideSign::PoleMetadata guideMeta;
 		float marginA,marginB;
 		MountainRoadGeometry::GuardRail guardRail;
+		Array<PoleLink> wires;
 	};
 	struct DetailResult { Array<LaneLineMeshData> furniture; Array<SignDraw> signs; Array<GuideSignMeshData> guides; double milliseconds=0; };
 	struct DetailJob
@@ -258,7 +264,7 @@ private:
 	static DetailResult buildDetails(const DetailInput& input);
 	static GuideSignDraw uploadGuideSign(const GuideSignMeshData& data);
 	void uploadCompletedDetails();
-	static Array<LaneLineMeshData> buildFurnitureMeshData(const RoadEdge& edge,const CubicBezier& curve,const HeightSnapshot& heights,const MountainRoadGeometry::GuardRail& guardRail,float marginA,float marginB);
+	static Array<LaneLineMeshData> buildFurnitureMeshData(const RoadEdge& edge,const CubicBezier& curve,const HeightSnapshot& heights,const MountainRoadGeometry::GuardRail& guardRail,float marginA,float marginB,const Array<PoleLink>& wires);
 	static Array<SignDraw> buildSnapshotSigns(const DetailInput& input);
 	static Array<GuideSignMeshData> buildSnapshotGuides(const DetailInput& input);
 

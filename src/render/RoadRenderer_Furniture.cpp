@@ -20,28 +20,139 @@ void RoadRenderer::appendLamps(Array<Float4>& lamps) const
 
 namespace
 {
-	/// @brief At acute merges, an approach sidewalk must not continue inside its
-	/// neighbour's carriageway beyond the nominal junction cutoff.
 	/// @brief CPU cylinders keep round utility hardware in the existing material batches.
 	void appendCylinder(MeshData& mesh, Vec3 center, double radius, double height, uint32 sides = 12)
 	{
 		auto cylinder = MeshData::Cylinder(Float3{center}, radius, height, sides);
 		appendMeshData(mesh,cylinder);
 	}
+	/// @brief 交差点を除いた区間に均等配分する電柱の位置。両端に半径間を残す。
+	struct PoleSpacing
+	{
+		int count;
+		float start,interval;
+		[[nodiscard]] float arc(int index) const { return start+(index+.5f)*interval; }
+	};
 
+	PoleSpacing poleSpacing(const StripRange& range,float pitch)
+	{
+		const float length=range.sEnd-range.sStart;
+		if (length<Max(9.f,pitch*.40f)) { return {}; }
+		const int count=Max(1,static_cast<int>(Ceil((length-7.f)/Max(pitch,4.f))));
+		return {count,range.sStart,length/count};
+	}
+
+	/// @brief 腕金の向きを両端で揃え、高圧線・低圧線・通信線をそれぞれの金具へ渡す。
+	void appendWires(MeshData& cableMd, Vec3 fromPole, Vec2 fromSide, Vec3 toPole, Vec2 toSide)
+	{
+		if (fromSide.dot(toSide)<0) { toSide=-toSide; }
+		struct Wire { double side, level, sagRatio; float radius; };
+		constexpr std::array<Wire,8> wires{Wire{-.75,3.95,.015,.014f},{0.,3.95,.015,.014f},{.75,3.95,.015,.014f},
+			{-.75,3.15,.018,.013f},{.75,3.15,.018,.013f},{-.4,1.08,.022,.027f},{.4,1.08,.024,.018f},{-.28,.79,.026,.018f}};
+		for (const auto& wire : wires)
+		{
+			const Vec3 from=fromPole+Vec3{fromSide.x*wire.side,wire.level,fromSide.y*wire.side};
+			const Vec3 to=toPole+Vec3{toSide.x*wire.side,wire.level,toSide.y*wire.side};
+			const double sag=Min(wire.level<2 ? .79 : .65,from.distanceFrom(to)*wire.sagRatio);
+			constexpr int segments=6;
+			Vec3 previous=from;
+			for (int step=1;step<=segments;++step)
+			{
+				const double t=static_cast<double>(step)/segments;
+				const Vec3 current=from.lerp(to,t)-Vec3{0,4*sag*t*(1-t),0};
+				const Vec3 delta=current-previous;
+				if (delta.lengthSq()>1e-6)
+				{
+					const uint32 base=static_cast<uint32>(cableMd.vertices.size());
+					const Float3 dir{delta.normalized()};
+					for (const Vec3 end : {previous,current})
+					for (const float side : {-1.f,1.f})
+					{
+						cableMd.vertices << Vertex3D{Float3{end},dir,Float2{side,wire.radius}};
+					}
+					cableMd.indices << TriangleIndex32{base,base+1,base+2} << TriangleIndex32{base+2,base+1,base+3};
+				}
+				previous=current;
+			}
+		}
+	}
+}
+
+Array<RoadRenderer::PoleLink> RoadRenderer::junctionWires(const RoadNetwork& network,const RoadEdge& edge,
+	const CubicBezier& curve,const World& world) const
+{
+	Array<PoleLink> links;
+	if (edge.useElevation || edge.tunnel) { return links; }
+	const auto anchor=[&](const RoadEdge& road,const CubicBezier& path,int node)->Optional<PoleAnchor>
+	{
+		if (road.useElevation || road.tunnel) { return none; }
+		StripRange range;
+		if (!calcStripRange(path.totalLength,road.cutoffA,road.cutoffB,range)) { return none; }
+		for (const auto& part : road.parts)
+		{
+			if (part.type!=RoadPartType::UtilityPole || part.build!=BuildState::Built
+				|| part.placement!=RoadPartPlacement::RepeatAlongEdge) { continue; }
+			const float pitch=part.useDefinitionRepeatSpacing && !part.defId.isEmpty()
+				? m_partRegistry.get(part.defId).repeatSpacing : part.repeatSpacing;
+			const auto spacing=poleSpacing(range,pitch);
+			if (!spacing.count) { continue; }
+			const float s=spacing.arc(road.nodeA==node ? 0 : spacing.count-1);
+			const Vec3 pos=path.positionAt(s);
+			const auto tan=path.tangentAt(s).xz();
+			if (tan.lengthSq()<1e-8) { continue; }
+			const Vec2 right=Vec2{tan.y,-tan.x}.normalized();
+			const double offset=(part.offsetL()+part.offsetR())*.5;
+			const double h=road.usesDesignHeight() ? pos.y : world.sampleHeight(static_cast<float>(pos.x),static_cast<float>(pos.z));
+			const double base=RoadGeometry::furnitureBaseY(road,pos,h);
+			return PoleAnchor{Vec3{pos.x+right.x*offset,base+5.1,pos.z+right.y*offset},right};
+		}
+		return none;
+	};
+	for (const int nodeId : {edge.nodeA,edge.nodeB})
+	{
+		const auto* node=network.getNode(nodeId);
+		if (!node || node->attachments.size()<2) { continue; }
+		const auto from=anchor(edge,curve,nodeId);
+		if (!from) { continue; }
+		const Vec2 a=from->center.xz()-node->position.xz();
+		if (a.lengthSq()<1.) { continue; }
+		for (const auto& branch : node->attachments)
+		{
+			const auto* next=network.getEdge(branch.edgeId);
+			if (!next || next->id==edge.id || !next->isRoadbedBuilt()) { continue; }
+			const auto other=network.getBezier(next->id);
+			if (!other) { continue; }
+			const auto to=anchor(*next,*other,nodeId);
+			if (!to || Abs(from->right.dot(to->right))<.92 || Abs(from->center.y-to->center.y)>3.) { continue; }
+			const Vec2 b=to->center.xz()-node->position.xz(),span=b-a;
+			if (span.lengthSq()>Square(51.) || span.lengthSq()<Square(6.)) { continue; }
+			// 急カーブ外側の建物をかすめる弦は張らない。双方の電柱から見て道路方向に続く径間だけを選ぶ。
+			const Vec2 direction=span.normalized();
+			const double lateral=Max(Abs(direction.dot(from->right)),Abs(direction.dot(to->right)));
+			if (lateral>=.45 || a.dot(direction)>-2. || b.dot(direction)<2.) { continue; }
+			if ((a-direction*a.dot(direction)).length()>.5*Min(edge.totalWidth(),next->totalWidth())+.8) { continue; }
+			// 接続の有無は両側で共有し、メッシュは小さい番号の道路で一度だけ作る。
+			links << PoleLink{*from,*to,edge.id<next->id};
+		}
+	}
+	return links;
 }
 
 Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 	const RoadEdge& edge, const CubicBezier& bezier,
 	const HeightSnapshot& world,
 	const MountainRoadGeometry::GuardRail& guardRail,
-	float marginA, float marginB)
+	float marginA, float marginB,const Array<PoleLink>& wires)
 {
 	StripRange range;
 	if (!calcStripRange(bezier.totalLength, marginA, marginB, range)) return {};
 
 	MeshData poleMd;
 	MeshData cableMd;
+	for (const auto& [a,b,draw] : wires)
+	{
+		if (draw) { appendWires(cableMd,a.center,a.right,b.center,b.right); }
+	}
 	MeshData roadsideMd;
 	MeshData markerMd;
 	MeshData ironMd;
@@ -78,18 +189,20 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 		const float objectHalfDepth = (part.type == RoadPartType::UtilityPole) ? 0.12f : 0.35f;
 		const float sStart = range.sStart + spacing * 0.5f;
 		const float sEnd = range.sEnd - spacing * 0.25f;
-		if (sEnd <= sStart) continue;
+		const bool pole=part.type==RoadPartType::UtilityPole;
+		const auto distribution=poleSpacing(range,spacing);
+		if (pole ? !distribution.count : sEnd<=sStart) { continue; }
 
 		Optional<Vec3> previousPole;
-		float previousArc = sStart;
+		float previousArc = pole ? distribution.arc(0) : sStart;
 		Vec2 previousRight{ 0, 0 };
-		const int sampleCount = Max(1, static_cast<int>((sEnd - sStart) / spacing));
+		const int sampleCount = pole ? distribution.count-1 : Max(1, static_cast<int>((sEnd - sStart) / spacing));
 		for (int i = 0; i <= sampleCount; ++i)
 		{
-			const float jitterOffset = (jitter > 0.0f)
+			const float jitterOffset = (!pole && jitter > 0.0f)
 				? (static_cast<float>(((edge.id * 73856093) ^ (static_cast<int>(partIndex) * 19349663) ^ (i * 83492791)) & 1023) / 1023.0f - 0.5f) * jitter
 				: 0.0f;
-			const float s = Clamp(sStart + static_cast<float>(i) * spacing + jitterOffset, range.sStart, range.sEnd);
+			const float s = pole ? distribution.arc(i) : Clamp(sStart + static_cast<float>(i) * spacing + jitterOffset, range.sStart, range.sEnd);
 			const Vec3 pos = bezier.positionAt(s);
 			if (!RoadEnvironment::outdoorSpan(world,bezier,previousArc,s,edge.useElevation || edge.tunnel)) { previousPole.reset(); }
 			previousArc=s;
@@ -113,6 +226,16 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 				constexpr double kPoleFooting = 1.5;
 				if (edge.useElevation && groundY - world.sampleHeight(static_cast<float>(anchorX), static_cast<float>(anchorZ)) > kPoleFooting) { continue; }
 				const Vec3 poleCenter{ anchorX, groundY + 5.1f, anchorZ };
+				// 電線のない単独柱は変圧器付きの電柱ではなく独立した防犯灯にする。
+				const Vec3 arm=Vec3{right.x,0,right.y}*(offset>0 ? -1. : 1.);
+				if (distribution.count==1 && wires.isEmpty())
+				{
+					appendCylinder(roadsideMd,poleCenter-Vec3{0,2.42,0},.081,5.42,10);
+					appendCylinder(poleMd,poleCenter-Vec3{0,4.80,0},.137,.7,10);
+					appendOrientedBox(roadsideMd,poleCenter+arm*.36+Vec3{0,.21,0},Float3{.07f,.08f,.80f},yaw);
+					lamp(poleCenter+arm*.72+Vec3{0,.11,0},{.21f,.11f,.58f},yaw,2.f);
+					continue;
+				}
 				const float armYaw = yaw + static_cast<float>(Math::HalfPi);
 				auto shaft = MeshData::Cylinder(Float3{poleCenter},0.18,10.2,12);
 				for (auto& vertex : shaft.vertices)
@@ -123,7 +246,6 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 				}
 				appendMeshData(poleMd,shaft);
 				// 車道に向けた電柱共架の防犯灯。変圧器より下に短い支持腕を出す。
-				const Vec3 arm=Vec3{right.x,0,right.y}*(offset>0 ? -1. : 1.);
 				appendOrientedBox(roadsideMd,poleCenter+arm*.42+Vec3{0,.21,0},Float3{.09f,.095f,.90f},yaw);
 				lamp(poleCenter+arm*.84+Vec3{0,.12,0},{.20f,.095f,.55f},yaw,2.f);
 				for (const double level : { 3.6, 2.8 })
@@ -150,42 +272,15 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 					const float side = rung%2 == 0 ? -1.0f : 1.0f;
 					appendOrientedBox(roadsideMd,Vec3{anchorX+right.x*.22*side,groundY+2.1+rung*.52,anchorZ+right.y*.22*side},Float3{.23f,.032f,.035f},armYaw);
 				}
+				// 変圧器の下の通信線用バンドと引留金具。
+				for (const double level : {1.08,.79})
+				{
+					appendCylinder(roadsideMd,poleCenter+Vec3{0,level,0},.17,.12,8);
+					appendOrientedBox(roadsideMd,poleCenter+Vec3{0,level,0},Float3{.90f,.07f,.09f},armYaw);
+				}
 				if (previousPole)
 				{
-					// 高圧線 3 条（上段の腕金）、低圧線 2 条、通信線 3 条（低い位置で大きくたるむ）。
-					struct Wire { float side; double level; double sagRatio; };
-					constexpr std::array<Wire, 8> kWires{ Wire{ -0.75f, 3.95, .015 }, { 0.0f, 3.95, .015 }, { 0.75f, 3.95, .015 },
-						{ -0.45f, 2.25, .02 }, { 0.45f, 2.25, .02 }, { 0.22f, -0.35, .03 }, { 0.34f, -0.55, .034 }, { -0.28f, -0.75, .03 } };
-					for (const auto& wire : kWires)
-					{
-						const float cableSide = wire.side;
-						const Vec3 from = *previousPole + Vec3{ previousRight.x * cableSide, wire.level, previousRight.y * cableSide };
-						const Vec3 to = poleCenter + Vec3{ right.x * cableSide, wire.level, right.y * cableSide };
-						const double sag = Min(wire.level < 0 ? 1.1 : 0.65, from.distanceFrom(to) * wire.sagRatio);
-						constexpr int kCableSegments = 6;
-						Vec3 previous = from;
-						for (int segment = 1; segment <= kCableSegments; ++segment)
-						{
-							const double fraction = static_cast<double>(segment) / kCableSegments;
-							const Vec3 current = from.lerp(to, fraction) + Vec3{ 0, -4.0 * sag * fraction * (1.0 - fraction), 0 };
-							const Vec3 delta = current - previous;
-							const double length = delta.length();
-							if (length > 0.001)
-							{
-								const uint32 base = static_cast<uint32>(cableMd.vertices.size());
-								const Float3 direction{ delta / length };
-								for (const Vec3 endpoint : { previous, current })
-								{
-									for (const float side : { -1.0f, 1.0f })
-									{
-										cableMd.vertices << Vertex3D{ Float3{ endpoint }, direction, Float2{ side, 0.014f } };
-									}
-								}
-								cableMd.indices << TriangleIndex32{ base, base + 1, base + 2 } << TriangleIndex32{ base + 2, base + 1, base + 3 };
-							}
-							previous = current;
-						}
-					}
+					appendWires(cableMd,*previousPole,previousRight,poleCenter,right);
 				}
 				previousPole = poleCenter;
 				previousRight = right;
@@ -317,6 +412,6 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildStreetFurnitureBatches(con
 	for(const auto p:{curve.p0,curve.p1,curve.p2,curve.p3}) { lower.x=Min(lower.x,p.x);lower.y=Min(lower.y,p.z);upper.x=Max(upper.x,p.x);upper.y=Max(upper.y,p.z); }
 	HeightSnapshot heights{world,RectF{lower,upper-lower}.stretched(equipmentPadding(edge))};
 	Array<LaneLineBatch> batches;
-	for(auto& data:buildFurnitureMeshData(resolved,curve,heights,MountainRoadGeometry::planGuardRail(network,world,edge),marginA,marginB)) { batches << LaneLineBatch{data.color,data.mesh,data.cable,std::move(data.lamps)}; }
+	for(auto& data:buildFurnitureMeshData(resolved,curve,heights,MountainRoadGeometry::planGuardRail(network,world,edge),marginA,marginB,junctionWires(network,edge,curve,world))) { batches << LaneLineBatch{data.color,data.mesh,data.cable,std::move(data.lamps)}; }
 	return batches;
 }
