@@ -136,35 +136,40 @@ void RoadRenderer::drawConstruction(const RoadEdge& edge, const RoadNetwork& net
 			}
 		}
 		SiteModel site{{},Vec3{0,0,0},Vec3{1,0,0},Vec3{0,0,1}};
+		std::pair<double, double> erected{};
 		if(edge.useElevation && !edge.tunnel)
 		{
-			for(const auto& object:network.objects())
+			const auto& layout = BridgeLayout::at(m_bridgeLayout, edge.id);
+			MeshData concrete;
+			for (const int id : layout.piers)
 			{
-				if(object.id<0 || object.parentEdgeId!=edge.id || object.type!=RoadObjectType::Pier) continue;
-				if(phase>=1)
+				const auto* pier = network.getObject(id);
+				if (!pier) { continue; }
+				const auto& object = *pier;
+				const double pourTime = layout.reinforced.isEmpty() ? .75 : .50;
+				const double poured = phase == 1 ? Clamp((fraction - .20) / pourTime, 0.0, 1.0) : 1;
+				if (phase >= 1)
 				{
-					const double poured=phase==1 ? Clamp((fraction-.20)/.75,0.0,1.0) : 1;
-					Mesh concrete{BridgeStructure::support(edge,*curve,object,world,curve->positionAt(object.arcPos).y+kRoadSurfaceLift-1.15,poured)};
-					cache.surfaces << PartMeshEntry{{concrete,concrete},ColorF{1},&m_constructionConcrete};
+					const double top = curve->positionAt(object.arcPos).y + kRoadSurfaceLift - BridgeLayout::kBearingDepth;
+					BridgeStructure::append(concrete, BridgeStructure::support(edge, *curve, object, world, top, poured));
 				}
 				for(const auto& column:PierLayout::columnsOf(edge,*curve,object))
 				{
 					const Vec3 p=column.position;
 					const double ground=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
-					const double top=p.y+kRoadSurfaceLift-1.15;
+					const double top = p.y + kRoadSurfaceLift - BridgeLayout::kBearingDepth;
 					const double height=Max(.1,top-ground);
 					const double footing=column.footingHalf*2+1.2;
 					site.box(6,{p.x,ground+.025,p.z},{footing,.05,footing});
 					if(phase>=1)
 					{
-						const double poured=phase==1 ? Clamp((fraction-.20)/.75,0.0,1.0) : 1;
 						const Vec3 right=tangentToRight(curve->tangentAt(object.arcPos));
-						if(phase==1 && fraction<.95)
+						if (phase == 1 && poured < 1)
 						{
 							const Vec3 forward{-right.z,0,right.x};
 							// 門型の柱は細いので、鉄筋・足場・型枠も幅を合わせる。
-							const double slim=PierLayout::isPortal(object) ? .68 : 1;
-							auto point=[&](double x,double y,double z){return Vec3{p.x,ground+y,p.z}+right*x*slim+forward*z;};
+							const double slim = PierLayout::isPortal(object) ? .68 * object.scale : 1;
+							auto point=[&](double x,double y,double z){return Vec3{p.x,ground+y,p.z}+right*x*slim+forward*z*object.scale;};
 							const double steelTop=Min(height-.8,Max(1.5,height*fraction+2.5));
 							for(int i=0;i<6;++i) for(int side:{-1,1})
 							{
@@ -190,7 +195,7 @@ void RoadRenderer::drawConstruction(const RoadEdge& edge, const RoadNetwork& net
 							{
 								const double bottom=Max(.18,height*poured-1.4),formHeight=Min(2.5,height-bottom-.9);
 								const Vec3 old=site.origin,oldRight=site.right,oldForward=site.forward;
-								site.origin={p.x,ground,p.z};site.right=right*slim;site.forward=forward;
+								site.origin={p.x,ground,p.z};site.right=right*slim;site.forward=forward*object.scale;
 								for(int side:{-1,1})
 								{
 									site.box(6,{side*1.22,bottom+formHeight*.5,0},{.09,formHeight,1.98});
@@ -206,16 +211,25 @@ void RoadRenderer::drawConstruction(const RoadEdge& edge, const RoadNetwork& net
 					}
 				}
 			}
-			if(phase>=2)
+			if (phase >= 1)
 			{
-				const double length=curve->totalLength*(phase==2 ? fraction : 1);
-				strip(0,length,-.06,&m_constructionConcrete,ColorF{.8},true);
-				const float total=curve->totalLength;
-				const auto spanAt=[&](double arc){const auto span=edge.structuralSpanAt(total>0 ? static_cast<float>(arc/total) : 0.0f);return std::pair<double,double>{span.first,span.second};};
-				Mesh girders{BridgeStructure::girdersAlong(*curve,spanAt,length)};
-				Mesh deck{BridgeStructure::deckAlong(*curve,spanAt,length)};
-				cache.surfaces << PartMeshEntry{{deck,deck},ColorF{.8},&m_constructionConcrete};
-				cache.surfaces << PartMeshEntry{{girders,girders},ColorF{.24,.29,.31}.removeSRGBCurve(),nullptr};
+				const auto [start, end] = BridgeStructure::limits(network, edge, *curve);
+				constexpr double kTowersBegin = .70;
+				const double towerFraction = phase == 1 ? Max(0., (fraction - kTowersBegin) / (1 - kTowersBegin)) : 1;
+				erected = layout.builtRange(start, end, phase == 1 ? 0. : phase == 2 ? fraction : 1.);
+				const auto [from, to] = erected;
+				if (to > from) { strip(from, to, -.06, &m_constructionConcrete, ColorF{ .8 }, true); }
+				const auto geometry = BridgeStructure::build(edge, *curve, layout, from, to, towerFraction, phase >= 2);
+				BridgeStructure::append(concrete, geometry.deck);
+				const auto batch = [&](const MeshData& data, ColorF color, const Texture* texture = nullptr)
+				{
+					if (data.indices.isEmpty()) { return; }
+					const Mesh mesh{ data };
+					cache.surfaces << PartMeshEntry{ { mesh, mesh }, color, texture };
+				};
+				batch(concrete, ColorF{ 1 }, &m_constructionConcrete);
+				batch(geometry.girders, BridgeStructure::girderColor());
+				batch(geometry.steel, BridgeStructure::steelColor());
 			}
 		}
 		if (edge.tunnel && phase>=1)
@@ -245,7 +259,11 @@ void RoadRenderer::drawConstruction(const RoadEdge& edge, const RoadNetwork& net
 		{
 			const Vec3 p=curve->positionAt(arc);const Vec3 right=tangentToRight(curve->tangentAt(arc));
 			const double ground=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
-			site.origin={p.x,edge.useElevation && (phase>=3 || (phase==2 && arc<curve->totalLength*fraction)) ? p.y+.1 : ground+.1,p.z};site.right=right;site.forward=Vec3{-right.z,0,right.x};
+			const bool onDeck = edge.tunnel ? arc < curve->totalLength * fraction
+				: erected.second > erected.first && InRange(static_cast<double>(arc), erected.first, erected.second);
+			site.origin = { p.x, edge.useElevation && (phase >= 3 || (phase == 2 && onDeck)) ? p.y + .1 : ground + .1, p.z };
+			site.right = right;
+			site.forward = Vec3{ -right.z, 0, right.x };
 			const double width=Max(2.0,static_cast<double>(edge.totalWidth())*.85);
 			site.box(4,{0,.9,0},{width,.26,.10});
 			for(double x=-width*.5;x<width*.5;x+=1) site.box(0,{x,.9,-.065},{.5,.26,.03});

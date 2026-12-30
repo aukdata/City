@@ -36,6 +36,49 @@ namespace
 
 }
 
+/// @brief 通常は O(1)。編集時だけ橋脚と部材を再索引し、同じ橋の別エッジでも内容の変わったキャッシュを外す。
+void RoadRenderer::synchronizeBridgeLayout(const RoadNetwork& network)
+{
+	bool dirty = m_bridgeNextEdge != network.nextEdgeId() || m_bridgeObjectCount != network.objects().size();
+	if (!dirty)
+	{
+		for (const int id : m_dirtySpatialEdges)
+		{
+			const auto* edge = network.getEdge(id);
+			if ((edge && edge->useElevation) || m_bridgeLayout.contains(id)) { dirty = true; break; }
+		}
+	}
+	if (!dirty) { return; }
+	const Stopwatch timer{ StartImmediately::Yes };
+	auto next = BridgeLayout::buildIndex(network);
+	const auto invalidate = [&](int id, bool boundsChanged)
+	{
+		m_pierMeshCache.erase(id);
+		m_constructionCache.erase(id);
+		// 通常の橋脚だけなら先読み済みのベジェ曲線の外接球を再計算しない。
+		if (boundsChanged)
+		{
+			m_boundsCache.erase(id);
+			m_dirtySpatialEdges.insert(id);
+		}
+		++m_geometryRevision;
+	};
+	for (const auto& [id, layout] : next)
+	{
+		const auto& old = BridgeLayout::at(m_bridgeLayout, id);
+		if (layout != old) { invalidate(id, !layout.members.isEmpty() || !old.members.isEmpty()); }
+	}
+	for (const auto& entry : m_bridgeLayout)
+	{
+		if (!next.contains(entry.first)) { invalidate(entry.first, !entry.second.members.isEmpty()); }
+	}
+	m_bridgeLayout = std::move(next);
+	m_bridgeNextEdge = network.nextEdgeId();
+	m_bridgeObjectCount = network.objects().size();
+	constexpr double kLogMs = 3.0;
+	if (timer.msF() > kLogMs) { DBG_LOG(U"[BridgeLayout] edges={} objects={} ms={:.2f}"_fmt(m_bridgeLayout.size(), m_bridgeObjectCount, timer.msF())); }
+}
+
 bool RoadRenderer::loadAssets()
 {
 	m_asphaltPS = ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl", U"Asphalt_PS");
@@ -214,59 +257,35 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 		}
 	}
 
-	// ---- 橋脚描画 ----
+	// ---- 橋脚・床版・上部工 ----
 	if (edge.useElevation)
 	{
 		if (!m_pierMeshCache.contains(edge.id))
 		{
-			const auto bez = network.getBezier(edge.id);
-			if (bez)
+			const auto curve = network.getBezier(edge.id);
+			if (!curve) { return; }
+			const auto& layout = BridgeLayout::at(m_bridgeLayout, edge.id);
+			const auto [start, end] = BridgeStructure::limits(network, edge, *curve);
+			auto geometry = BridgeStructure::build(edge, *curve, layout, start, end);
+			for (const int id : layout.piers)
 			{
-				MeshData concrete; // 橋脚と床版はどれも同じ材質なので 1 つにまとめて描く
-				for (const auto& obj : network.objects())
-				{
-					if (obj.id < 0 || obj.parentEdgeId != edge.id) continue;
-					if (obj.type != RoadObjectType::Pier) continue;
-
-					const Vec3 pos = bez->positionAt(Clamp(obj.arcPos, 0.0f, bez->totalLength));
-					const float terrainY = world.sampleHeight(
-						static_cast<float>(pos.x), static_cast<float>(pos.z));
-					constexpr float kRoadBedThickness = 0.5f;
-					const float topY = static_cast<float>(pos.y + kRoadSurfaceLift) - kRoadBedThickness;
-					const float height = topY - terrainY;
-					if (height < 1.0f) continue;
-
-					// 橋脚は床版の幅と中心に合わせる（端で車線を寄せた区間・中央分離帯の片側では道路中心からずれる）。
-					BridgeStructure::append(concrete, BridgeStructure::support(edge, *bez, obj, world, topY - .65));
-				}
-				// 地上交差点の中に橋桁を延ばすと、横道の下り勾配を突き抜ける。路面と同じ位置で止める。
-				const float length = bez->totalLength;
-				const float from = !edge.tunnel && RoadEnvironment::bridgeEnd(network, edge.nodeA) ? marginA : 0.f;
-				const float to = length - (!edge.tunnel && RoadEnvironment::bridgeEnd(network, edge.nodeB) ? marginB : 0.f);
-				CubicBezier bridge = *bez;
-				if (to < length) { bridge = bridge.split(bridge.tFromArcLength(to)).first; }
-				if (from > 0.f) { bridge = bridge.split(bridge.tFromArcLength(from)).second; }
-				const auto spanAt = [&](double arc)
-				{
-					const auto span = edge.structuralSpanAt(length > 0 ? static_cast<float>((from + arc) / length) : 0.f);
-					return std::pair<double, double>{ span.first, span.second };
-				};
-				if (!edge.tunnel) { BridgeStructure::append(concrete, BridgeStructure::deckAlong(bridge, spanAt, bridge.totalLength)); }
-				Array<Mesh> meshes;
-				if (bridge.totalLength > .01f)
-				{
-					if (!concrete.indices.isEmpty()) { meshes << Mesh{concrete}; }
-					meshes << Mesh{BridgeStructure::girdersAlong(bridge, spanAt, bridge.totalLength)};
-				}
-				m_pierMeshCache[edge.id] = std::move(meshes);
+				const auto* object = network.getObject(id);
+				if (!object) { continue; }
+				const Vec3 pos = PierLayout::deckCentre(edge, *curve, object->arcPos);
+				const double top = pos.y + kRoadSurfaceLift - BridgeLayout::kBearingDepth;
+				constexpr double kMinimumHeight = .35;
+				if (top < world.sampleHeight(static_cast<float>(pos.x), static_cast<float>(pos.z)) + kMinimumHeight) { continue; }
+				BridgeStructure::append(geometry.deck, BridgeStructure::support(edge, *curve, *object, world, top));
 			}
+			auto& batches = m_pierMeshCache[edge.id];
+			if (!geometry.deck.indices.isEmpty()) { batches << PartLodBatch{ Mesh{ geometry.deck }, ColorF{ 1 }, &m_constructionConcrete }; }
+			if (!geometry.girders.indices.isEmpty()) { batches << PartLodBatch{ Mesh{ geometry.girders }, BridgeStructure::girderColor() }; }
+			if (!geometry.steel.indices.isEmpty()) { batches << PartLodBatch{ Mesh{ geometry.steel }, BridgeStructure::steelColor() }; }
 		}
-
-		const auto& meshes=m_pierMeshCache[edge.id];
-		for(size_t i=0;i<meshes.size();++i)
+		for (const auto& batch : m_pierMeshCache[edge.id])
 		{
-			if(i+1==meshes.size()) meshes[i].draw(ColorF{.24,.29,.31}.removeSRGBCurve());
-			else meshes[i].draw(m_constructionConcrete,ColorF{1});
+			if (batch.texture) { batch.mesh.draw(*batch.texture, batch.color); }
+			else { batch.mesh.draw(batch.color); }
 		}
 	}
 	if (isClose && edge.roadType == RoadType::Expressway) { drawFacilities(network, edge, world); }
@@ -439,7 +458,9 @@ void RoadRenderer::drawEdgeSilhouette(int edgeId, const RoadNetwork& network, co
 	if (edge->useElevation)
 	{
 		if (const auto it = m_pierMeshCache.find(edgeId); it != m_pierMeshCache.end())
-			for (const auto& m : it->second) m.draw(color);
+		{
+			for (const auto& batch : it->second) { batch.mesh.draw(color); }
+		}
 	}
 }
 

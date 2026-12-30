@@ -338,7 +338,7 @@ void RoadRenderer::renderShadowCasters(Vec3 focus, double radius)
 		}
 		if (const auto piers = m_pierMeshCache.find(edgeId); piers != m_pierMeshCache.end())
 		{
-			for (const auto& mesh : piers->second) { mesh.draw(ColorF{ 1 }); }
+			for (const auto& batch : piers->second) { batch.mesh.draw(ColorF{ 1 }); }
 		}
 		if (const auto signs = m_signCache.find(edgeId); signs != m_signCache.end()) { drawSigns(signs->second); }
 		if (const auto signs = m_guideSignCache.find(edgeId); signs != m_guideSignCache.end()) { drawGuideSigns(signs->second); }
@@ -467,6 +467,9 @@ void RoadRenderer::invalidateAllCaches()
 	m_fallbackNodes.clear();
 	m_pendingFallbackNodes.clear();
 	m_pierMeshCache.clear();
+	m_bridgeLayout.clear();
+	m_bridgeObjectCount = 0;
+	m_bridgeNextEdge = 0;
 	m_facilityMeshCache.clear();
 	m_signalSummaryCache.clear();
 	++m_geometryRevision;
@@ -526,6 +529,16 @@ RoadRenderer::EdgeBounds RoadRenderer::edgeBounds(const RoadNetwork& network, in
 		{
 			result.radiusSq=Max(result.radiusSq,static_cast<float>(center.distanceFromSq(point)));
 		}
+		// 道路を分割すると路面の外接球より塔や主索が高くなる。索はこの区間に切り分けた分だけを含める。
+		if (const auto* edge = network.getEdge(edgeId); edge && edge->useElevation)
+		{
+			for (const auto& member : BridgeLayout::at(m_bridgeLayout, edgeId).members)
+			{
+				const double reach = Max(center.distanceFrom(member.from.position), center.distanceFrom(member.to.position))
+					+ Max(member.width, member.depth);
+				result.radiusSq = Max(result.radiusSq, static_cast<float>(reach * reach));
+			}
+		}
 		constexpr int kSamples=32;
 		for (int i=0;i<=kSamples;++i) { result.samples << curve->evaluate(static_cast<float>(i)/kSamples); }
 	}
@@ -569,6 +582,7 @@ void RoadRenderer::synchronizeSpatialIndex(const RoadNetwork& network)
 	};
 	for(size_t i=m_indexedEdges;i<network.edges().size();++i) { if(network.edges()[i].id>=0) { m_dirtySpatialEdges.insert(network.edges()[i].id); } }
 	for(size_t i=m_indexedNodes;i<network.nodes().size();++i) { if(network.nodes()[i].id>=0) { m_dirtySpatialNodes.insert(network.nodes()[i].id); } }
+	synchronizeBridgeLayout(network);
 	for(int id:m_dirtySpatialEdges) { index(id,false); }for(int id:m_dirtySpatialNodes) { index(id,true); }
 	m_dirtySpatialEdges.clear();m_dirtySpatialNodes.clear();m_indexedEdges=network.edges().size();m_indexedNodes=network.nodes().size();
 }

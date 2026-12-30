@@ -256,6 +256,71 @@ void registerRoadConstructionTests(TestRunner& runner)
 		report[U"totalShadowBuilds"] = shadowBuilds;
 		context.expect(report.save(testDirectory + U"TestResults/construction_cancelled_shadow.json"), U"Construction shadow readback measurements save");
 	});
+	// 手動計画から本番レンダラーまでを通し、分割された高架・長径間の上下の見え方を残す。
+	runner.add(U"Construction.SpatialRoadVisualReview", [](TestContext& context)
+	{
+		const FilePath folder = FileSystem::CurrentDirectory();
+		struct Restore { FilePath path; ~Restore() { FileSystem::ChangeCurrentDirectory(path); } } restore{folder};
+		FileSystem::ChangeCurrentDirectory(folder + U"../../App/");
+		RegisterAssets();
+		const Size size{1440, 810};
+		const MSRenderTexture target{size, TextureFormat::R8G8B8A8_Unorm_SRGB, HasDepth::Yes};
+		World world;
+		flatWorld(world);
+		const auto road = RoadPlanDraft::makeRoadTemplate(1);
+		for (const int span : {0, 160, 384, 800})
+		{
+			RoadPlanDraft draft;
+			if (span == 0)
+			{
+				for (int i = 0; i <= 12; ++i)
+				{
+					const double angle = i * Math::Pi / 4;
+					draft.place({512 + 68 * Cos(angle), i == 12 ? 34.0 : 10.0, 512 + 68 * Sin(angle)});
+				}
+			}
+			else
+			{
+				for (int i = 0; i <= span; i += 32) { draft.place({512 - span * .5 + i, 22, 512}); }
+			}
+			RoadNetwork roads;
+			const bool generated = draft.generate(world, span ? road : RoadPlanDraft::makeRoadTemplate(0), true);
+			const auto ids = draft.apply(roads, world, span ? road : RoadPlanDraft::makeRoadTemplate(0));
+			context.expect(generated && !ids.isEmpty(), U"Spatial plan {} is buildable"_fmt(span));
+			if (ids.isEmpty()) { continue; }
+			for (const int id : ids) { roads.getEdge(id)->edgeState = EdgeState::Existing; }
+			const auto supports = PierLayout::placeAll(roads, world);
+			context.expect(supports.piers > 0 && supports.onRoad == 0, U"Support feet avoid lower decks for {}"_fmt(span));
+			RoadRenderer renderer;
+			context.expect(renderer.loadAssets(), U"Use production bridge materials");
+			const Vec3 focus{512 + span * .055, 19 + span * .022, 512};
+			const Vec3 offset = span ? Vec3{.29 * span, .15 * span, -.82 * span} : Vec3{94, 93, -145};
+			const BasicCamera3D camera{size, 45_deg, focus + offset, focus};
+			{
+				const ScopedRenderTarget3D scope{target.clear(ColorF{.51,.69,.84})};
+				const ScopedRenderStates3D state{DepthStencilState::DepthTestWrite};
+				Graphics3D::SetCameraTransform(camera);
+				Graphics3D::SetSunDirection(Vec3{-.4,1,-.6}.normalized());
+				Graphics3D::SetGlobalAmbientColor(ColorF{.54});
+				Box{Vec3{512,-.25,512}, Vec3{2500,.5,2500}}.draw(ColorF{.08,.22,.27});
+				renderer.render(roads, world, ViewFrustum{camera, 4000}, camera.getEyePosition());
+			}
+			Graphics3D::Flush();
+			target.resolve();
+			Image image;
+			target.readAsImage(image);
+			int dark = 0;
+			for (int y = 120; y < 650; ++y)
+			{
+				for (int x = 120; x < 1320; ++x)
+				{
+					if (image[y][x].b < 120) { ++dark; }
+				}
+			}
+			context.expect(dark > 1000, U"Bridge geometry is visible in the production view {}"_fmt(span));
+			context.expect(image.save(folder + U"Screenshot/road_structure_{}.png"_fmt(span)), U"Store the bridge view");
+		}
+	});
 	runner.add(U"Construction.StagesVisualReview",[](TestContext& context)
 	{
 		const FilePath testDirectory=FileSystem::CurrentDirectory();

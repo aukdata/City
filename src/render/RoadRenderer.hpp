@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "../road/RoadNetwork.hpp"
+#include "../road/BridgeLayout.hpp"
 #include "../road/RoadConstruction.hpp"
 #include "../road/GuideSign.hpp"
 #include "../road/ArrowMarkingRegistry.hpp"
@@ -660,7 +661,11 @@ private:
 	IdTable<Array<PartMeshEntry>>              m_nodeCapCache;        ///< ノード ID → 部品メッシュ配列（Open/Existing エッジのみ）
 	HashTable<int, Array<std::pair<Vec3, Vec3>>>      m_nodeCapWireCache;    ///< ノード ID → ワイヤーフレーム輪郭線分配列（B パス用）
 	IdTable<EdgeBounds>                m_boundsCache;
-	IdTable<Array<Mesh>>              m_pierMeshCache;   ///< エッジ ID → 橋脚メッシュ配列
+	IdTable<Array<PartLodBatch>>       m_pierMeshCache;   ///< エッジ ID → 橋の材料別メッシュ
+	BridgeLayout::Index m_bridgeLayout;
+	size_t m_bridgeObjectCount = 0;
+	int m_bridgeNextEdge = 0;
+	void synchronizeBridgeLayout(const RoadNetwork& network);
 	IdTable<Array<FacilityMesh>>      m_facilityMeshCache; ///< エッジ ID → 料金所・点滅灯メッシュ
 	IdTable<Array<SignDraw>>           m_signCache;          ///< エッジ ID → 道路標識変換情報
 	HashSet<int>                              m_visibleEdges;     ///< 直近 render() の可視エッジ集合

@@ -1,4 +1,7 @@
 ﻿#include "../src/gen/RoadAlignment.hpp"
+#include "src/gen/WaterCrossings.hpp"
+#include "src/render/BridgeStructure.hpp"
+#include "src/save/RoadBinary.hpp"
 #include "TestCases.hpp"
 #include "src/render/ShaderAsset.hpp"
 #include "TestRunner.hpp"
@@ -22,6 +25,236 @@ namespace
 			world.installChunkDirect({x,z},HeightMapResult{Grid<float>(HEIGHT_CELLS+1,HEIGHT_CELLS+1,height),height,height});
 		}
 	}
+	/// @brief 川を渡る連続高架。水域の自動分割と同じく、径間より短い道路を逆向きも混ぜて連結する。
+	Array<int> bridgeRoad(RoadNetwork& roads, int count, double step, double height, EdgeState state)
+	{
+		const Vec3 origin{ 32900, height, 33280 };
+		int from = roads.addNode(origin);
+		Array<int> ids;
+		for (int i = 0; i < count; ++i)
+		{
+			const int to = roads.addNode(origin + Vec3{ step * (i + 1), 0, 0 });
+			const int a = (i % 2) ? to : from, b = (i % 2) ? from : to;
+			const Vec3 p = roads.getNode(a)->position, q = roads.getNode(b)->position;
+			const int id = *roads.addEdge(a, b, p.lerp(q, 1.0 / 3), p.lerp(q, 2.0 / 3), RoadType::Arterial, 2);
+			auto& edge = *roads.getEdge(id);
+			edge.useElevation = true;
+			edge.edgeState = state;
+			ids << id;
+			from = to;
+		}
+		return ids;
+	}
+
+	/// @brief 幅員外の骨組み、支間、中央径間の下に普通橋脚・通常桁が残っていないことを実メッシュでも調べる。
+	void bridgeSpans(TestContext& context)
+	{
+		using BridgeLayout::Lift;
+		World world;
+		installMountain(world, -2);
+		constexpr double kDeck = 8;
+		for (const int count : { 4, 10, 20 })
+		{
+			RoadNetwork roads;
+			const auto ids = bridgeRoad(roads, count, 40, kDeck, EdgeState::Existing);
+			const auto summary = PierLayout::placeAll(roads, world);
+			context.expectEqual(summary.longBridges, 1, U"One water crossing across {} edges"_fmt(count));
+			context.expectEqual(summary.piers, count == 4 ? 2 : 4, U"Only end bearings and tower foundations remain");
+			context.expect(summary.longestSpan > count * 18., U"The main span crosses several edge boundaries");
+			const auto index = BridgeLayout::buildIndex(roads);
+			// 最初の 40 m と、逆向きの次区間の手前 20 m まで架設する。
+			const double progress = 60. / (40 * count);
+			for (const int id : ids)
+			{
+				const auto [a, b] = BridgeLayout::at(index, id).builtRange(0, 40, progress);
+				context.expectNear(b - a, id == ids.front() ? 40 : id == ids[1] ? 20 : 0, .01, U"One continuous deck under construction");
+				if (id == ids[1]) { context.expectNear(b, 40, .01, U"Assembly of a reversed edge starts at B"); }
+			}
+			int towers = 0, cables = 0, diagonals = 0, hangers = 0;
+			double summit = 0, lowCable = Math::Inf;
+			for (const int id : ids)
+			{
+				const auto& edge = *roads.getEdge(id);
+				const auto curve = *roads.getBezier(id);
+				const auto& layout = BridgeLayout::at(index, id);
+				const auto geometry = BridgeStructure::build(edge, curve, layout, 0, curve.totalLength);
+				context.expect(!geometry.steel.indices.isEmpty() && !geometry.deck.indices.isEmpty(), U"Steel and slab reach edge {}"_fmt(id));
+				context.expect(geometry.steel.indices.size() <= layout.members.size() * 12, U"Member tessellation stays bounded");
+				if (id != ids.front() && id != ids.back())
+				{
+					context.expect(geometry.girders.indices.isEmpty(), U"No ordinary girders inside the reinforced deck");
+				}
+				for (const auto& member : layout.members)
+				{
+					const Vec3 delta = member.to.position - member.from.position;
+					const double rise = Abs(delta.y);
+					towers += member.lift == Lift::Tower && rise > 10;
+					diagonals += member.lift == Lift::Deck && Abs(delta.x) > 1 && rise > 1;
+					hangers += member.lift == Lift::Deck && Abs(delta.x) < .01 && rise > 3;
+					cables += member.lift == Lift::Cable;
+					for (const auto& node : { member.from, member.to })
+					{
+						const double y = node.position.y - kDeck;
+						summit = Max(summit, y);
+						if (member.lift == Lift::Cable && Abs(node.position.x - 33300) < 80) { lowCable = Min(lowCable, y); }
+						context.expect(InRange(node.arc, -.01, curve.totalLength + .01), U"Member kept in its owning edge");
+					}
+				}
+				const bool clear = geometry.steel.vertices.all([&](const Vertex3D& vertex)
+				{
+					return vertex.normal.lengthSq() > .98f && (vertex.pos.y < kDeck || vertex.pos.y > kDeck + 5
+						|| Abs(vertex.pos.z - 33280) > edge.totalWidth() * .5);
+				});
+				context.expect(clear, U"No steel enters the roadway clearance");
+			}
+			context.expectEqual(towers, count == 4 ? 0 : 4, U"Exactly two pairs of tower legs on cable-supported spans");
+			if (count == 4) { context.expect(diagonals >= 16 && summit > 7 && cables == 0, U"Through truss with paired diagonals"); }
+			if (count == 10) { context.expect(diagonals >= 20 && summit > 35 && cables == 0, U"Fan stays rise to the tower shafts"); }
+			if (count == 20) { context.expect(cables > 60 && hangers > 50 && lowCable < summit * .3, U"Sagging main cables with vertical suspenders"); }
+		}
+	}
+
+	/// @brief 保存や分割で ID と弧長の原点が変わっても、鋼材の総延長と支点の位置を保存する。
+	void bridgeReconstruction(TestContext& context)
+	{
+		World world;
+		installMountain(world, 26);
+		RoadNetwork roads;
+		const int id = bridgeRoad(roads, 1, 800, 46, EdgeState::UnderConstruction).front();
+		roads.generatePiersForEdge(id, world);
+		const auto measure = [](const RoadNetwork& network)
+		{
+			double length = 0;
+			for (const auto& entry : BridgeLayout::buildIndex(network))
+			{
+				for (const auto& member : entry.second.members) { length += member.from.position.distanceFrom(member.to.position); }
+			}
+			return length;
+		};
+		const auto original = BridgeLayout::buildIndex(roads);
+		const auto& layout = BridgeLayout::at(original, id);
+		const auto curve = *roads.getBezier(id);
+		const auto& edge = *roads.getEdge(id);
+		context.expect(!layout.members.isEmpty(), U"New construction uses the same layout as generated roads");
+		const auto bare = BridgeStructure::build(edge, curve, layout, 0, 0, 0, false);
+		const auto towers = BridgeStructure::build(edge, curve, layout, 0, 0, .5, false);
+		const auto rigged = BridgeStructure::build(edge, curve, layout, 0, 0);
+		const auto half = BridgeStructure::build(edge, curve, layout, 0, 400);
+		const auto complete = BridgeStructure::build(edge, curve, layout, 0, 800);
+		context.expect(bare.steel.indices.isEmpty() && !towers.steel.indices.isEmpty() && rigged.steel.indices.size() > towers.steel.indices.size(),
+			U"Foundations precede towers, which precede main cables");
+		context.expect(half.steel.indices.size() > rigged.steel.indices.size() && half.steel.indices.size() < complete.steel.indices.size()
+			&& half.deck.indices.size() * 2 == complete.deck.indices.size(), U"Deck and attached members advance with construction");
+		const double length = measure(roads);
+		for (const int objectId : layout.piers)
+		{
+			auto* pier = roads.getObject(objectId);
+			pier->scale *= .93f;
+			pier->columnLeft -= .12f;
+			pier->columnRight -= .12f;
+		}
+		context.expectNear(measure(roads), length, .05, U"Adjusted foundation dimensions do not select a different system");
+		const auto adjusted = BridgeLayout::buildIndex(roads);
+		const auto& members = BridgeLayout::at(adjusted, id).members;
+		if (!members.isEmpty() && !layout.members.isEmpty())
+		{
+			context.expectNear(members.front().from.position.z - layout.members.front().from.position.z, .12, .001,
+				U"Tower feet actually follow the shifted support columns");
+		}
+		const FilePath path = U"TestResults/mountain_bridge.bin";
+		RoadNetwork loaded;
+		const bool restored = RoadBinary::writeGlobal(path, roads) && RoadBinary::readGlobal(path, loaded);
+		context.expect(restored, U"Actual global save and load preserve bridge bearings");
+		if (!restored) { return; }
+		context.expectNear(measure(loaded), length, .05, U"Reconstruction uses saved pier stations and column positions");
+		const int joint = loaded.splitEdgeAt(id, 321.f);
+		context.expect(joint >= 0, U"Split between the two towers");
+		if (joint < 0) { return; }
+		context.expectNear(measure(loaded), length, .05, U"Splitting steel across a new joint neither loses nor doubles steel");
+		const auto children = loaded.getNode(joint)->edgeIds();
+		for (const int child : children) { loaded.getEdge(child)->edgeState = EdgeState::Open; }
+		context.expectNear(measure(loaded), length, .05, U"Opening preserves the built structure");
+		const auto placed = PierLayout::place(loaded, world, { children.back() });
+		context.expectEqual(placed.longBridges, 1, U"Replanning one split child covers the complete bridge");
+		context.expectNear(measure(loaded), length, .05, U"Replanning retains global stationing");
+	}
+
+	/// @brief 側径間のない門型、短い高架、曲がったランプ、地中区間を誤って架橋しない。
+	void bridgeFallback(TestContext& context)
+	{
+		World world;
+		installMountain(world, 26);
+		RoadNetwork roads;
+		const int low = bridgeRoad(roads, 1, 400, 36, EdgeState::Existing).front();
+		const int shortEdge = bridgeRoad(roads, 1, 70, 50, EdgeState::Existing).front();
+		const int bend = bridgeRoad(roads, 1, 245, 56, EdgeState::Existing).front();
+		roads.getEdge(bend)->ctrlA.z += 120;
+		roads.getEdge(bend)->ctrlB.z += 120;
+		const int tunnel = bridgeRoad(roads, 1, 350, 18, EdgeState::Existing).front();
+		roads.getEdge(tunnel)->tunnel = true;
+		const auto summary = PierLayout::placeAll(roads, world);
+		context.expectEqual(summary.longBridges, 0, U"Low, short, curved and underground alignments keep ordinary structures");
+		context.expect(summary.piers > 0, U"Ordinary viaduct piers are still generated");
+		roads.removeObjectsByEdge(low);
+		for (const float arc : { 25.f, 102.f, 298.f, 375.f })
+		{
+			RoadObject pier;
+			pier.parentEdgeId = low;
+			pier.arcPos = arc;
+			pier.columnLeft = -4;
+			pier.columnRight = 6;
+			roads.addObject(pier);
+		}
+		const auto index = BridgeLayout::buildIndex(roads);
+		for (const int id : { shortEdge, low, bend, tunnel })
+		{
+			context.expect(BridgeLayout::at(index, id).members.isEmpty(), U"Ordinary portals straddling a road do not create towers");
+		}
+	}
+
+	/// @brief 水域横断の細分化を本番の処理で行う。主塔の予定位置を横切る道があれば支点をずらす。
+	void bridgeSite(TestContext& context)
+	{
+		World world;
+		installMountain(world, -2);
+		RoadNetwork river;
+		const int crossing = bridgeRoad(river, 1, 800, 2, EdgeState::Existing).front();
+		river.getEdge(crossing)->useElevation = false;
+		const auto result = WaterCrossings::repair(river,
+			[&](double x, double z) { return world.sampleHeight(static_cast<float>(x), static_cast<float>(z)); },
+			[&](double x, double z) { return world.waterPlanningHeight(x, z); });
+		const auto overWater = PierLayout::placeAll(river, world);
+		context.expect(result.elevatedEdges > 10 && overWater.longBridges == 1 && overWater.longestSpan > 400,
+			U"Water crossing repair creates one long span over many short edges");
+		int steelEdges = 0;
+		for (const auto& entry : BridgeLayout::buildIndex(river)) { steelEdges += !entry.second.members.isEmpty(); }
+		context.expectEqual(steelEdges, result.elevatedEdges, U"Generated approaches and main span share one alignment");
+
+		World valley;
+		installMountain(valley, 26);
+		RoadNetwork roads;
+		const int elevated = bridgeRoad(roads, 1, 400, 46, EdgeState::Existing).front();
+		const Vec3 from{ 32995, 26, 33220 }, to{ 32995, 26, 33340 };
+		const int street = *roads.addEdge(roads.addNode(from), roads.addNode(to), from.lerp(to, 1. / 3), from.lerp(to, 2. / 3));
+		roads.getEdge(street)->edgeState = EdgeState::Existing;
+		const auto overStreet = PierLayout::placeAll(roads, valley);
+		context.expect(overStreet.longBridges == 1 && overStreet.onRoad == 0, U"Preserve the span while avoiding the road below");
+		const auto half = RoadGeometry::roadbedRangeAt(*roads.getEdge(street), .5f).width() * .5;
+		const auto index = BridgeLayout::buildIndex(roads);
+		const auto& layout = BridgeLayout::at(index, elevated);
+		context.expect(layout.members.any([](const auto& member) { return member.lift == BridgeLayout::Lift::Tower; }),
+			U"Off-centre support spacing still reconstructs both towers");
+		for (const int id : layout.piers)
+		{
+			const auto& pier = *roads.getObject(id);
+			const auto columns = PierLayout::columnsOf(*roads.getEdge(elevated), *roads.getBezier(elevated), pier);
+			for (const auto& column : columns)
+			{
+				context.expect(Abs(column.position.x - from.x) > half + column.footingHalf, U"Both tower foundations clear the roadbed");
+			}
+		}
+	}
+
 	bool hitsPortal(const MeshData& mesh,Vec3 from,Vec3 direction,double maximumDistance=4)
 	{
 		for (const auto face : mesh.indices)
@@ -41,6 +274,10 @@ namespace
 
 void registerMountainRoadTests(TestRunner& runner)
 {
+	runner.add(U"MountainRoad.BridgeSpans", bridgeSpans);
+	runner.add(U"MountainRoad.BridgeReconstruction", bridgeReconstruction);
+	runner.add(U"MountainRoad.BridgeFallback", bridgeFallback);
+	runner.add(U"MountainRoad.BridgeSite", bridgeSite);
 	runner.add(U"MountainRoad.CablePassingCameraGpu",[](TestContext& context)
 	{
 		const FilePath directory=FileSystem::CurrentDirectory();

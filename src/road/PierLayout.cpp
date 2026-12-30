@@ -1,4 +1,5 @@
 ﻿#include "PierLayout.hpp"
+#include "BridgeAssembly.hpp"
 #include "BezierUtil.hpp"
 #include "RoadGeometry.hpp"
 #include "../debug/DebugLog.hpp"
@@ -11,7 +12,7 @@ namespace PierLayout
 	namespace
 	{
 		constexpr double kSingleFooting = 2.4;    ///< 単柱の基礎の半幅 [m]（BridgeStructure::pier と同じ）
-		constexpr double kPortalFooting = 1.1;    ///< 門型の柱 1 本の根元の半幅 [m]（BridgeStructure::portal と同じ）
+		constexpr double kPortalFooting = BridgeLayout::kFootingHalf;    ///< 門型の柱 1 本の根元の半幅 [m]（BridgeStructure::portal と同じ）
 		constexpr double kColumnHalf = 1.25;      ///< 単柱の躯体の半幅 [m]
 		constexpr double kDeckSeparation = 3.0;   ///< これより低い路面を「下を通る道」とみなす高低差 [m]
 		constexpr double kCell = 32.0;
@@ -169,6 +170,8 @@ namespace PierLayout
 		{
 			float arc = 0;
 			float columnLeft = 0, columnRight = 0;
+			float scale = 1; ///< 柱・基礎の寸法倍率
+			bool bearing = false; ///< 長径間用の支点を普通橋脚と二重に置かない
 			double cost = kPierCost;
 			bool onRoad = false;
 			bool grounded = false; ///< 路面が地面に近く、橋脚がいらない
@@ -314,6 +317,169 @@ namespace PierLayout
 			const World& m_world;
 			const Surfaces& m_surfaces;
 		};
+
+		/// @brief 水面・深い谷の連続部分を橋軸上で切り出す。一般の低い市街地高架には通常の支間を使う。
+		struct Crossing
+		{
+			double start, end;
+		};
+
+		using namespace BridgeLayout::Detail;
+
+		[[nodiscard]] Array<Crossing> crossings(const Alignment& path, const World& world)
+		{
+			constexpr double kStep = 8, kValley = 14, kBank = .4, kEndMargin = 12;
+			constexpr double kMaxGrade = .065, kMinCosine = .986, kWidthChange = 1.5;
+			Array<Crossing> result;
+			// 浮動小数の弧長表は分割前後で数 mm 揺れる。測点数や径間境界を変えないよう cm 単位に丸める。
+			constexpr double kCm = 100;
+			const double usable = Round((path.length - 2 * kEndMargin) * kCm) / kCm;
+			if (usable < kDesigns[0].minimum) { return result; }
+			const int count = static_cast<int>(Ceil(usable / kStep));
+			Optional<double> begin;
+			Section first{};
+			const auto finish = [&](double end)
+			{
+				if (begin && end - *begin >= kDesigns[0].minimum) { result << Crossing{ *begin, end }; }
+				begin.reset();
+			};
+			double previous = 0;
+			for (int i = 0; i <= count; ++i)
+			{
+				const double station = kEndMargin + usable * i / count;
+				const Section section = path.section(station);
+				const Vec3 p = section.centre;
+				const double ground = world.sampleHeight(static_cast<float>(p.x), static_cast<float>(p.z));
+				const auto& piece = path.pieces[path.pieceAt(station)];
+				const double grade = Abs(piece.curve.tangentAt(static_cast<float>(piece.local(station))).y);
+				if ((p.y - ground < kValley && ground > world.waterPlanningHeight(p.x, p.z) + kBank)
+					|| p.y - ground < GenerationSettings::get().roads_pierMinimumClearance || grade > kMaxGrade
+					|| section.halfWidth * 2 < kMinimumWidth)
+				{
+					finish(previous);
+					continue;
+				}
+				if (begin && (first.right.dot(section.right) < kMinCosine || Abs(first.halfWidth - section.halfWidth) > kWidthChange))
+				{
+					finish(previous);
+				}
+				if (!begin) { begin = station; first = section; }
+				previous = station;
+			}
+			finish(previous);
+			return result;
+		}
+
+		/// @brief 斜材の水平投影が車道内に入り込む急曲線には、短径間の桁を残す。
+		[[nodiscard]] bool fitsChord(const Alignment& path, double a, double b, double tolerance)
+		{
+			constexpr double kInterval = 6;
+			const Section first = path.section(a), last = path.section(b);
+			const int count = static_cast<int>(Ceil((b - a) / kInterval));
+			for (int i = 1; i < count; ++i)
+			{
+				const double t = static_cast<double>(i) / count;
+				const Section section = path.section(Math::Lerp(a, b, t));
+				for (const int side : { 0, 1 })
+				{
+					const Vec3 chord = first.point(side, 0).lerp(last.point(side, 0), t);
+					if (Abs((chord - section.point(side, 0)).dot(section.right)) > tolerance) { return false; }
+				}
+			}
+			return true;
+		}
+
+		/// @brief 両柱と基礎が収まる支点を探す。主塔は側径間の比率を保てる範囲で前後へ動かす。
+		[[nodiscard]] Optional<Support> bearingAt(const Alignment& path, double& station, double reach, float scale,
+			const World& world, const Surfaces& surfaces)
+		{
+			constexpr double kStep = 2, kClearance = 4;
+			const int steps = static_cast<int>(Floor(reach / kStep));
+			for (int i = 0; i <= steps * 2; ++i)
+			{
+				const double trial = station + (i % 2 ? 1 : -1) * ((i + 1) / 2) * kStep;
+				const auto& piece = path.pieces[path.pieceAt(trial)];
+				const Section section = path.section(trial);
+				bool clear = true;
+				for (const int side : { 0, 1 })
+				{
+					const Vec3 p = section.point(side, 0);
+					const double ground = world.sampleHeight(static_cast<float>(p.x), static_cast<float>(p.z));
+					const Contact contact = surfaces.at({ p.x, p.z }, kPortalFooting * scale, p.y, piece.edge->id);
+					clear &= p.y - ground >= kClearance && contact.depth <= 0;
+				}
+				if (!clear) { continue; }
+				station = trial;
+				Support support;
+				support.arc = static_cast<float>(piece.local(station));
+				support.bearing = true;
+				support.scale = scale;
+				support.columnLeft = static_cast<float>(piece.reverse ? -section.rightEdge : section.left);
+				support.columnRight = static_cast<float>(piece.reverse ? -section.left : section.rightEdge);
+				return support;
+			}
+			return none;
+		}
+
+		/// @brief 接続点で向きの変わる複数のエッジでも、支間を通して普通橋脚を外し、両端・主塔位置で受ける。
+		void placeCrossing(const Alignment& path, Crossing crossing, const World& world, const Surfaces& surfaces,
+			const HashTable<int, size_t>& slots, Array<Plan>& plans, Summary& summary)
+		{
+			constexpr double kSeparation = 10, kCurveTolerance = .65, kTrussTolerance = 3;
+			constexpr double kShiftRatio = .04, kMaxShift = 20;
+			const int units = static_cast<int>(Ceil((crossing.end - crossing.start) / kMaximumUnit));
+			const double length = (crossing.end - crossing.start) / units;
+			for (int unit = 0; unit < units; ++unit)
+			{
+				const double start = crossing.start + unit * length, end = start + length;
+				const Design* design = &kDesigns[0];
+				for (const auto& choice : kDesigns)
+				{
+					if (length >= choice.minimum) { design = &choice; }
+				}
+				Array<double> stations{ start };
+				if (design->side > 0)
+				{
+					stations << start + length * design->side << end - length * design->side;
+				}
+				stations << end;
+				// 全支点の柱と基礎を置ける場合だけ採用する。
+				Array<Support> supports;
+				for (size_t i = 0; i < stations.size(); ++i)
+				{
+					const bool tower = i > 0 && i + 1 < stations.size();
+					const double reach = tower ? Min(kMaxShift, length * kShiftRatio) : 0;
+					const auto support = bearingAt(path, stations[i], reach, tower ? design->towerScale : design->bearingScale, world, surfaces);
+					const double tolerance = design->side > 0 ? kCurveTolerance : kTrussTolerance;
+					if (!support || (i > 0 && !fitsChord(path, stations[i - 1], stations[i], tolerance))) { break; }
+					supports << *support;
+				}
+				if (supports.size() != stations.size()) { continue; }
+				for (size_t i = path.pieceAt(Max(0., start - kSeparation)); i < path.pieces.size(); ++i)
+				{
+					const auto& piece = path.pieces[i];
+					if (piece.start > end + kSeparation) { break; }
+					auto& plan = plans[slots.at(piece.edge->id)];
+					plan.supports.remove_if([&](const Support& support)
+					{
+						const double station = piece.stationOf(support.arc);
+						return !support.bearing && station >= start - kSeparation && station <= end + kSeparation;
+					});
+				}
+				for (size_t i = 0; i < stations.size(); ++i)
+				{
+					const auto& piece = path.pieces[path.pieceAt(stations[i])];
+					auto& plan = plans[slots.at(piece.edge->id)];
+					if (i > 0) { plan.longestSpan = Max(plan.longestSpan, stations[i] - stations[i - 1]); }
+					// 連続するユニットは同じ支点を共用する。
+					if (!plan.supports.any([&](const Support& s) { return s.bearing && Abs(s.arc - supports[i].arc) < .01f; }))
+					{
+						plan.supports << supports[i];
+					}
+				}
+				++summary.longBridges;
+			}
+		}
 	}
 
 	Vec3 deckCentre(const RoadEdge& edge, const CubicBezier& curve, float arc)
@@ -328,7 +494,8 @@ namespace PierLayout
 		const Vec3 centre = deckCentre(edge, curve, pier.arcPos);
 		const Vec3 right = tangentToRight(curve.tangentAt(Clamp(pier.arcPos, 0.0f, curve.totalLength)));
 		if (!isPortal(pier)) { return {{centre + right * pier.columnLeft, kSingleFooting}}; }
-		return {{centre + right * pier.columnLeft, kPortalFooting}, {centre + right * pier.columnRight, kPortalFooting}};
+		const double footing = kPortalFooting * pier.scale;
+		return {{centre + right * pier.columnLeft, footing}, {centre + right * pier.columnRight, footing}};
 	}
 
 	Summary place(RoadNetwork& network, const World& world, const Array<int>& edgeIds)
@@ -336,20 +503,34 @@ namespace PierLayout
 		Stopwatch timer{StartImmediately::Yes};
 		Summary summary;
 		Array<int> targets;
+		HashSet<int> selected, visited;
+		Array<std::pair<Alignment, Array<Crossing>>> bridges;
+		// 走査中は読み取り専用の道路網を使う。部分的な再配置でも、同じ橋の他の径間を分断しない。
+		const RoadNetwork& roads = network;
 		for (const int id : edgeIds)
 		{
-			if (const auto* edge = network.getEdge(id); edge && edge->useElevation) { targets << id; }
+			const auto* edge = roads.getEdge(id);
+			if (!edge || !edge->useElevation) { continue; }
+			if (selected.insert(id).second) { targets << id; }
+			if (!eligible(*edge) || visited.contains(id)) { continue; }
+			Alignment path{ roads, *edge, visited };
+			auto intervals = crossings(path, world);
+			if (intervals.isEmpty()) { continue; }
+			for (const auto& piece : path.pieces)
+			{
+				if (selected.insert(piece.edge->id).second) { targets << piece.edge->id; }
+			}
+			bridges.emplace_back(std::move(path), std::move(intervals));
 		}
 		if (targets.isEmpty()) { return summary; }
 
-		const HashSet<int> replaced{targets.begin(), targets.end()};
 		Array<int> removed;
 		for (const auto& object : network.objects())
 		{
-			if (object.id >= 0 && object.type == RoadObjectType::Pier && replaced.contains(object.parentEdgeId)) { removed << object.id; }
+			if (object.id >= 0 && object.type == RoadObjectType::Pier && selected.contains(object.parentEdgeId)) { removed << object.id; }
 		}
 		for (const int id : removed) { network.removeObject(id); }
-		targets.remove_if([&](int id) { return network.getEdge(id)->tunnel; });
+		targets.remove_if([&](int id) { return roads.getEdge(id)->tunnel; });
 
 		const Surfaces surfaces{network, world, targets};
 		Array<Plan> plans(targets.size());
@@ -358,9 +539,18 @@ namespace PierLayout
 		{
 			for (size_t i = batch * kBatch; i < Min(targets.size(), (batch + 1) * kBatch); ++i)
 			{
-				if (const auto curve = network.getBezier(targets[i])) { plans[i] = Planner{*network.getEdge(targets[i]), *curve, world, surfaces}.solve(); }
+				if (const auto curve = roads.getBezier(targets[i])) { plans[i] = Planner{*roads.getEdge(targets[i]), *curve, world, surfaces}.solve(); }
 			}
 		});
+		if (!bridges.isEmpty())
+		{
+			HashTable<int, size_t> slots;
+			for (size_t i = 0; i < targets.size(); ++i) { slots.emplace(targets[i], i); }
+			for (const auto& [path, intervals] : bridges)
+			{
+				for (const auto& interval : intervals) { placeCrossing(path, interval, world, surfaces, slots, plans, summary); }
+			}
+		}
 		for (size_t i = 0; i < targets.size(); ++i)
 		{
 			const Plan& plan = plans[i];
@@ -373,6 +563,7 @@ namespace PierLayout
 				pier.parentEdgeId = targets[i];
 				pier.arcPos = support.arc;
 				pier.type = RoadObjectType::Pier;
+				pier.scale = support.scale;
 				pier.columnLeft = support.columnLeft;
 				pier.columnRight = support.columnRight;
 				network.addObject(pier);
@@ -381,8 +572,8 @@ namespace PierLayout
 				summary.onRoad += support.onRoad;
 			}
 		}
-		DBG_LOG(U"[PierLayout] edges={} piers={} portals={} onRoadRegular={} onRoad={} longestSpan={:.0f} ms={:.1f}"_fmt(
-			summary.edges, summary.piers, summary.portals, summary.onRoadRegular, summary.onRoad, summary.longestSpan, timer.msF()));
+		DBG_LOG(U"[PierLayout] edges={} piers={} portals={} longBridges={} onRoadRegular={} onRoad={} longestSpan={:.0f} ms={:.1f}"_fmt(
+			summary.edges, summary.piers, summary.portals, summary.longBridges, summary.onRoadRegular, summary.onRoad, summary.longestSpan, timer.msF()));
 		return summary;
 	}
 
@@ -392,4 +583,85 @@ namespace PierLayout
 		for (const auto& edge : network.edges()) { if (edge.id >= 0 && edge.useElevation) { targets << edge.id; } }
 		return place(network, world, targets);
 	}
+}
+
+BridgeLayout::Index BridgeLayout::buildIndex(const RoadNetwork& network)
+{
+	using namespace Detail;
+	Index index;
+	Array<int> seeds;
+	for (const auto& object : network.objects())
+	{
+		if (object.id < 0 || object.type != RoadObjectType::Pier) { continue; }
+		index[object.parentEdgeId].piers << object.id;
+		if (PierLayout::isPortal(object)) { seeds << object.parentEdgeId; }
+	}
+
+	HashSet<int> visited;
+	for (const int id : seeds)
+	{
+		const auto* edge = network.getEdge(id);
+		if (!edge || !eligible(*edge) || visited.contains(id)) { continue; }
+		const Alignment path{ network, *edge, visited };
+		Array<Bearing> bearings;
+		for (const auto& piece : path.pieces)
+		{
+			for (const int objectId : at(index, piece.edge->id).piers)
+			{
+				const auto& pier = *network.getObject(objectId);
+				const double station = piece.stationOf(Clamp(pier.arcPos, 0.f, piece.curve.totalLength));
+				const auto section = path.section(station);
+				const double left = piece.reverse ? -pier.columnRight : pier.columnLeft;
+				const double right = piece.reverse ? -pier.columnLeft : pier.columnRight;
+				const Vec2 offset{ left - section.left, right - section.rightEdge };
+				// 対向する両構面を支える柱が必要。普通の門型は下の道に合わせた位置に立つ。
+				constexpr double kBearingAllowance = .60;
+				const bool supportsSides = PierLayout::isPortal(pier) && Max(Abs(offset.x), Abs(offset.y)) <= kBearingAllowance;
+				bearings << Bearing{ station, offset, supportsSides };
+			}
+		}
+		bearings.sort_by([](const Bearing& a, const Bearing& b) { return a.station < b.station; });
+		bool assembled = false;
+		// 長い中央径間と二つの側径間を先に照合し、側径間だけを独立した橋と誤認しない。
+		for (size_t first = 0; first + 1 < bearings.size(); ++first)
+		{
+			if (!bearings[first].supportsSides) { continue; }
+			double maximum = kMaximumUnit;
+			for (auto it = std::rbegin(kDesigns); it != std::rend(kDesigns); ++it)
+			{
+				const Design& design = *it;
+				const size_t last = first + (design.side > 0 ? 3 : 1);
+				constexpr double kArcTolerance = .02, kSideTolerance = .045;
+				const double upper = maximum;
+				maximum = design.minimum;
+				if (last >= bearings.size() || !bearings[last].supportsSides) { continue; }
+				const double length = bearings[last].station - bearings[first].station;
+				if (length < design.minimum - kArcTolerance || length > upper + kArcTolerance) { continue; }
+				if (design.side > 0)
+				{
+					const auto& a = bearings[first + 1];
+					const auto& b = bearings[last - 1];
+					if (!a.supportsSides || !b.supportsSides
+						|| Abs((a.station - bearings[first].station) / length - design.side) > kSideTolerance
+						|| Abs((bearings[last].station - b.station) / length - design.side) > kSideTolerance) { continue; }
+				}
+				const Array<Bearing> unit(bearings.begin() + first, bearings.begin() + last + 1);
+				Assembly{ path, index, unit }.build(design);
+				assembled = true;
+				first = last - 1;
+				break;
+			}
+		}
+		if (assembled)
+		{
+			for (const auto& piece : path.pieces)
+			{
+				auto& layout = index[piece.edge->id];
+				layout.progressA = piece.stationOf(0) / path.length;
+				layout.progressB = piece.stationOf(piece.curve.totalLength) / path.length;
+				layout.reinforced.sort();
+			}
+		}
+	}
+	return index;
 }
