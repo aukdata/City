@@ -26,6 +26,9 @@ namespace MountainRoadGeometry
 	///   判定は隣の道まで続けて行うので、短い道に分かれていても柵は途切れない。
 	struct GuardRail
 	{
+		/// @brief 上道の床版と取付舗装。非同期の法面構築には近傍の短い区間だけを渡す。
+		struct Deck { Vec3 a, b; double halfWidth; };
+		Array<Deck> decks;
 		/// 隣の道と柵をつなぐ端。両側の道が同じ点を使う。
 		struct Joint { Vec3 right; std::array<double,2> offset; };
 		int count=0;                        ///< 道を等分した区間の数

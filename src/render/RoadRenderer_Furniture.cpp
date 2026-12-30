@@ -440,6 +440,56 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 	return batches;
 }
 
+/// @brief 既存の空間索引から上道の断面を拾う。同期描画と詳細描画の両方で同じ法枠を作る。
+MountainRoadGeometry::GuardRail RoadRenderer::roadsidePlan(const RoadNetwork& network, const World& world, const RoadEdge& edge) const
+{
+	auto plan = MountainRoadGeometry::planGuardRail(network, world, edge);
+	if (edge.useElevation || edge.tunnel || !edge.hasRoadLanes() || !edge.designGrade) { return plan; }
+	const auto cells = m_edgeCells.find(edge.id);
+	const auto own = m_boundsCache.find(edge.id);
+	if (cells == m_edgeCells.end() || own == m_boundsCache.end()) { return plan; }
+	const Vec3 centre{ own->second.center };
+	const double radius = Sqrt(own->second.radiusSq) + 20.;
+	HashSet<int> seen;
+	for (const auto key : cells->second)
+	{
+		const auto nearby = m_spatialEdges.find(key);
+		if (nearby == m_spatialEdges.end()) { continue; }
+		for (const int id : nearby->second)
+		{
+			const auto* upper = network.getEdge(id);
+			if (!upper || !upper->useElevation || upper->tunnel || !upper->isRoadbedBuilt() || !upper->hasRoadLanes()) { continue; }
+			const auto other = m_boundsCache.find(id);
+			if (other == m_boundsCache.end() || !seen.insert(id).second) { continue; }
+			const double reach = radius + Sqrt(other->second.radiusSq);
+			if ((Vec3{other->second.center} - centre).xz().lengthSq() > Square(reach)) { continue; }
+			const auto curve = network.getBezier(id);
+			if (!curve || curve->totalLength < .01f) { continue; }
+			const auto& layout = BridgeLayout::at(m_bridgeLayout, id);
+			const int steps = Max(1, static_cast<int>(Ceil(curve->totalLength / 6.)));
+			Vec3 previous = curve->p0;
+			double previousWidth = 0;
+			for (int i = 0; i <= steps; ++i)
+			{
+				const float t = static_cast<float>(i) / steps, arc = t * curve->totalLength;
+				const auto [left, right] = upper->structuralSpanAt(t);
+				const Vec3 point = curve->positionAt(arc) + tangentToRight(curve->tangentAt(arc)) * ((left + right) * .5);
+				const double width = (right - left) * .5;
+				if (i > 0) { plan.decks << MountainRoadGeometry::GuardRail::Deck{ previous, point, Max(width, previousWidth) }; }
+				const auto& end = i == 0 ? layout.approachA : layout.approachB;
+				if ((i == 0 || i == steps) && end)
+				{
+					plan.decks << MountainRoadGeometry::GuardRail::Deck{ point, (end->left + end->right) * .5,
+						Max(width, end->left.distanceFrom(end->right) * .5) };
+				}
+				previous = point;
+				previousWidth = width;
+			}
+		}
+	}
+	return plan;
+}
+
 Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildStreetFurnitureBatches(const RoadNetwork& network,const RoadEdge& edge,const CubicBezier& curve,const World& world,float marginA,float marginB) const
 {
 	RoadEdge resolved=edge;
@@ -453,6 +503,6 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildStreetFurnitureBatches(con
 	for(const auto p:{curve.p0,curve.p1,curve.p2,curve.p3}) { lower.x=Min(lower.x,p.x);lower.y=Min(lower.y,p.z);upper.x=Max(upper.x,p.x);upper.y=Max(upper.y,p.z); }
 	HeightSnapshot heights{world,RectF{lower,upper-lower}.stretched(equipmentPadding(edge))};
 	Array<LaneLineBatch> batches;
-	for(auto& data:buildFurnitureMeshData(resolved,curve,heights,MountainRoadGeometry::planGuardRail(network,world,edge),marginA,marginB,junctionWires(network,edge,curve,world))) { batches << LaneLineBatch{data.color,data.mesh,data.cable,std::move(data.lamps)}; }
+	for(auto& data:buildFurnitureMeshData(resolved,curve,heights,roadsidePlan(network, world, edge),marginA,marginB,junctionWires(network,edge,curve,world))) { batches << LaneLineBatch{data.color,data.mesh,data.cable,std::move(data.lamps)}; }
 	return batches;
 }

@@ -582,9 +582,42 @@ void RoadRenderer::synchronizeSpatialIndex(const RoadNetwork& network, const Wor
 	};
 	for(size_t i=m_indexedEdges;i<network.edges().size();++i) { if(network.edges()[i].id>=0) { m_dirtySpatialEdges.insert(network.edges()[i].id); } }
 	for(size_t i=m_indexedNodes;i<network.nodes().size();++i) { if(network.nodes()[i].id>=0) { m_dirtySpatialNodes.insert(network.nodes()[i].id); } }
+	// 上道の移設・撤去・開通では接続しない下道の法面も変わる。移設前後の区画を拾う。
+	HashSet<int64> bridgeCells;
+	const auto collect = [&](int id)
+	{
+		const auto cells = m_edgeCells.find(id);
+		if (cells == m_edgeCells.end()) { return; }
+		for (const int64 key : cells->second) { bridgeCells.insert(key); }
+	};
+	if (m_indexedEdges)
+	{
+		for (int id : m_dirtySpatialEdges) { if (m_bridgeLayout.contains(id)) { collect(id); } }
+	}
 	if (world) { synchronizeBridgeLayout(network, *world); }
 	else if (!m_dirtySpatialEdges.empty()) { m_bridgeNextEdge = -1; } // 信号検索だけなら次の描画時に地盤高を参照する。
-	for(int id:m_dirtySpatialEdges) { index(id,false); }for(int id:m_dirtySpatialNodes) { index(id,true); }
+	for (const int id : m_dirtySpatialEdges)
+	{
+		index(id, false);
+		const auto* road = network.getEdge(id);
+		if (m_indexedEdges && road && road->useElevation && !road->tunnel) { collect(id); }
+	}
+	for (const int id : m_dirtySpatialNodes) { index(id, true); }
+	for (const int64 key : bridgeCells)
+	{
+		const auto found = m_spatialEdges.find(key);
+		if (found == m_spatialEdges.end()) { continue; }
+		for (const int id : found->second)
+		{
+			const auto* road = network.getEdge(id);
+			if (!road || !road->designGrade || road->useElevation || road->tunnel || m_dirtySpatialEdges.contains(id)) { continue; }
+			if (!m_streetFurnitureCache.contains(id) && !m_detailJobs.any([&](const DetailJob& job) { return job.edge == id; })) { continue; }
+			releaseFromCluster(static_cast<int64>(id) * 2);
+			++m_detailRevisions[id];
+			m_streetFurnitureCache.erase(id);
+			++m_geometryRevision;
+		}
+	}
 	m_dirtySpatialEdges.clear();m_dirtySpatialNodes.clear();m_indexedEdges=network.edges().size();m_indexedNodes=network.nodes().size();
 }
 Array<int> RoadRenderer::querySpatial(Vec3 eye,const ViewFrustum& frustum,bool nodes) const

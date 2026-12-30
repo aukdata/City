@@ -49,7 +49,7 @@ Optional<RoadRenderer::DetailInput> RoadRenderer::makeDetailInput(const RoadEdge
 	DetailInput input{edge, *curve, HeightSnapshot{world, RectF{lower, upper - lower}.stretched(padding)},
 		signSites(network, edge, *curve), std::move(guides),
 		RoadSign::poleMetadata(), GuideSign::poleMetadata(), marginA, marginB,
-		MountainRoadGeometry::planGuardRail(network, world, edge),junctionWires(network,edge,*curve,world)};
+		roadsidePlan(network, world, edge),junctionWires(network,edge,*curve,world)};
 	for (auto& part : input.edge.parts)
 	{
 		if (part.defId.isEmpty()) { continue; }

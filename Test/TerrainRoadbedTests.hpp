@@ -145,6 +145,30 @@ namespace TerrainRoadbedTests
 		}
 	}
 
+	/// @brief 高架に交差する切土の法枠・擁壁が上の車道へ突き出さないことを確認する。
+	inline void overpass(TestContext& context)
+	{
+		World world;
+		world.reserveChunks();
+		world.installChunkDirect({0,0}, HeightMapResult{Grid<float>(HEIGHT_CELLS+1, HEIGHT_CELLS+1, 38.f), 38, 38});
+		RoadNetwork roads;
+		const Vec3 a{300,30,400}, b{400,30,400};
+		const int id = *roads.addEdge(roads.addNode(a), roads.addNode(b), a.lerp(b, 1./3), a.lerp(b, 2./3));
+		auto& edge = *roads.getEdge(id);
+		edge.designGrade = true;
+		ExpresswayCrossSection::applyCarriageway(edge, {.cutting=true});
+		auto plan = MountainRoadGeometry::planGuardRail(roads, world, edge);
+		plan.decks << MountainRoadGeometry::GuardRail::Deck{{350,37,380}, {350,37,420}, 6.};
+		const auto mesh = MountainRoadGeometry::build(edge, *roads.getBezier(id), world, plan, 0, 100);
+		context.expect(mesh.wall.vertices.any([](const auto& v) { return v.pos.x < 330 && v.pos.y > 37; }),
+			U"The open cut still reaches the original ground outside the bridge");
+		for (const auto* part : { &mesh.wall, &mesh.shotcrete, &mesh.frame })
+		{
+			context.expect(part->vertices.all([](const auto& v) { return Abs(v.pos.x - 350) > 6 || v.pos.y < 37; }),
+				U"Neither wall nor concrete lattice may enter the upper roadway");
+		}
+	}
+
 	/// @brief 隅切りの外に露出した浅い切土端で、残る地面と路床に同じ断面を使う。
 	inline void verge(TestContext& context)
 	{
@@ -177,5 +201,6 @@ namespace TerrainRoadbedTests
 		runner.add(U"Terrain.CutVerge", verge);
 		runner.add(U"Terrain.RetainingWallJoints", joints);
 		runner.add(U"Terrain.BridgeApproachRoadbed", approach);
+		runner.add(U"Terrain.OverpassSlope", overpass);
 	}
 }

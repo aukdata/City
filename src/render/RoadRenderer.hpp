@@ -237,6 +237,8 @@ private:
 	struct PoleAnchor { Vec3 center; Vec2 right; };
 	struct PoleLink { PoleAnchor from,to; bool draw; };
 	Array<PoleLink> junctionWires(const RoadNetwork& network,const RoadEdge& edge,const CubicBezier& curve,const World& world) const;
+	/// @brief 周囲の高架と取付部を考慮した防護柵・法面計画。
+	MountainRoadGeometry::GuardRail roadsidePlan(const RoadNetwork& network, const World& world, const RoadEdge& edge) const;
 
 	struct DetailInput
 	{

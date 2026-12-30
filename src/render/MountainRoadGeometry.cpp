@@ -21,6 +21,21 @@ namespace
 	constexpr int kSlopeRows = 8;                ///< 斜面方向の最大段数（水平約 14m）
 	constexpr double kSlopeSteepness = .28;      ///< これより緩い斜面には吹付をしない（高さ/水平距離）
 
+	/// @brief 下道から見た床版の下面。法枠が斜面に沿って上の道路へ伸びるのを防ぐ。
+	double deckBottom(const MountainRoadGeometry::GuardRail& plan, Vec3 point, double roadY, double margin)
+	{
+		double ceiling = Math::Inf;
+		for (const auto& deck : plan.decks)
+		{
+			const Vec2 axis = (deck.b - deck.a).xz();
+			const double t = Clamp((point - deck.a).xz().dot(axis) / Max(.001, axis.lengthSq()), 0., 1.);
+			const Vec3 centre = deck.a.lerp(deck.b, t);
+			if (centre.y < roadY + 3 || (point - centre).xz().lengthSq() > Square(deck.halfWidth + margin)) { continue; }
+			ceiling = Min(ceiling, centre.y - BridgeLayout::kSlabBottom);
+		}
+		return ceiling;
+	}
+
 	template<class Heights>
 	Vec3 groundPosition(const Heights& world,Vec3 position)
 	{
@@ -467,7 +482,10 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 					if (station+1==segments && dropB>.65) { closeEnd(b,rimB,footB); }
 				}
 			}
-			topA.y=Max(first.y,topA.y)+.03;topB.y=Max(last.y,topB.y)+.03;
+			const double deckA = deckBottom(rail, first, first.y, .25);
+			const double deckB = deckBottom(rail, last, last.y, .25);
+			topA.y = Min(Max(first.y, topA.y) + .03, deckA);
+			topB.y = Min(Max(last.y, topB.y) + .03, deckB);
 			// 路肩が平らな切通しでも、その奥で山が立ち上がる区間には法枠を付ける。
 			const bool cutSlope = edge.designGrade && edge.roadType == RoadType::Arterial
 				&& groundPosition(world,first+rightA*(side*10.)).y > topA.y+3.2
@@ -479,7 +497,8 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 			const Vec3 lipA=topA+rightA*(side*.20),lipB=topB+rightB*(side*.20);
 			doubleQuad(result.wall,topA,topB,lipB,lipA);
 			const double height=Min(topA.y-first.y,topB.y-last.y);
-			if (cutSlope || height>=kSlopeProtectionWall)
+			// 橋下は垂直な擁壁で受け、切削前の斜面に沿う吹付や法枠を張らない。
+			if ((cutSlope || height>=kSlopeProtectionWall) && !IsFinite(deckA) && !IsFinite(deckB))
 			{
 				// 擁壁の上の急な切土をモルタル吹付で覆い、法枠を斜面に沿って格子に組む。緩くなった所で止める。
 				Vec3 previousA=topA,previousB=topB;
@@ -487,6 +506,9 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 				{
 					const double reach=row*kSlopeStep;
 					Vec3 nextA=groundPosition(world,first+rightA*(side*reach)),nextB=groundPosition(world,last+rightB*(side*reach));
+					// 格子の一辺が路肩をまたぐ段もここで止める。
+					const double margin = .3 + .5 * (nextA - nextB).xz().length();
+					if (IsFinite(deckBottom(rail, (nextA + nextB) * .5, (a.y + b.y) * .5, margin))) { break; }
 					const double rise=Min(nextA.y-topA.y,nextB.y-topB.y);
 					if (rise<reach*kSlopeSteepness && !(cutSlope && row<=2)) { break; }
 					if (Min(nextA.y-previousA.y,nextB.y-previousB.y)<-.5) { break; }
