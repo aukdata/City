@@ -48,7 +48,7 @@ namespace DistrictRoads
 	/// @brief 鉄道敷設後、街路のない奥行きの深い街区を、長辺方向の路地で二分して接道できる宅地を増やす。
 	/// @details 路地は街区内だけを通り、既存の道路・鉄道・水域・急斜面を横切らない。計画住宅地は設計済みなので対象外。
 	/// @return 追加した路地のエッジ id。地形への摺り付けは呼び出し側で行う。
-	HashSet<int> subdivideDeepBlocks(const Array<MapGenerator::Settlement>& settlements, const World& world,
+	HashSet<int> subdivideDeepBlocks(Array<MapGenerator::Settlement>& settlements, const World& world,
 		RoadNetwork& network, const TrainNetwork& railway);
 
 	/// @brief 駅前広場の外側に、広場と向き合う店が並ぶ通りを通し、両端を近くの街路へつなぐ。

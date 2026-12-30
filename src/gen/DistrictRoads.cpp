@@ -29,6 +29,47 @@ namespace DistrictRoads
 			return v;
 		}
 
+		/// @brief 街路が届かない外縁を農地に戻す。駅前は後から追加する広場の取付道路・路地も含める。
+		void trimUnservedBlocks(MapGenerator::Settlement& settlement,const RoadNetwork& network,bool stationPass)
+		{
+			const auto& plan=settlement.plan;
+			const Vec2 axisX=settlement.gridAxisX,axisZ=settlement.gridAxisZ,halfExtent=plan.halfExtent;
+			if (plan.footprint.empty() || (stationPass && (!plan.station || plan.scale!=0))) { return; }
+			constexpr double kServedDistance=46,kEstateServedDistance=90,kSampleStep=20;
+			auto& footprint=settlement.plan.footprint;
+			Grid<float> roadDistance(footprint.cells.size(),1000.0f);
+			const Vec2 reach=halfExtent+Vec2{kServedDistance,kServedDistance};
+			for (const auto& edge:network.edges())
+			{
+				if (edge.id<0 || !edge.hasRoadLanes() || (stationPass ? edge.tunnel || edge.useElevation : edge.designGrade)) { continue; }
+				const auto toLocal=[&](Vec3 position) { const Vec2 delta{position.x-settlement.center.x,position.z-settlement.center.y}; return Vec2{delta.dot(axisX),delta.dot(axisZ)}; };
+				const Vec2 a=toLocal(network.getNode(edge.nodeA)->position),b=toLocal(network.getNode(edge.nodeB)->position);
+				if (Min(Abs(a.x),Abs(b.x))>reach.x+edge.length || Min(Abs(a.y),Abs(b.y))>reach.y+edge.length) { continue; }
+				const auto curve=network.getBezier(edge.id); if (!curve) { continue; }
+				const int samples=Max(1,static_cast<int>(Ceil(curve->totalLength/kSampleStep)));
+				for (int sample=0;sample<=samples;++sample)
+				{
+					const Vec2 point=toLocal(curve->positionAt(curve->totalLength*sample/samples));
+					const Point cell{static_cast<int>(Floor((point.x-footprint.origin.x)/UrbanMorphology::Footprint::kCell)),static_cast<int>(Floor((point.y-footprint.origin.y)/UrbanMorphology::Footprint::kCell))};
+					for (int dy=-3;dy<=3;++dy) { for (int dx=-3;dx<=3;++dx)
+					{
+						const Point other=cell+Point{dx,dy};
+						if (roadDistance.inBounds(other)) { roadDistance[other]=Min(roadDistance[other],static_cast<float>(footprint.center(other).distanceFrom(point))); }
+					} }
+				}
+			}
+			for (const Point cell:step(roadDistance.size()))
+			{
+				if (roadDistance[cell]<kServedDistance || footprint.at(cell)!=UrbanMorphology::Footprint::Use::Built) { continue; }
+				const bool nearStation=plan.station && plan.scale==0 && footprint.center(cell).distanceFromSq(*plan.station)<Square(420.);
+				if (stationPass!=nearStation) { continue; }
+				// 城址と公園は奥に道がなくても残す。工業地は敷地が深いぶん、道から遠い所まで残す。
+				const auto district=UrbanMorphology::sample(plan,footprint.center(cell)).district;
+				if (district!=UrbanMorphology::District::Civic && (district!=UrbanMorphology::District::Industry || roadDistance[cell]>=kEstateServedDistance)) { footprint.cells[cell]=static_cast<uint8>(UrbanMorphology::Footprint::Use::Outside); }
+			}
+			footprint.rebuildDistances();
+		}
+
 		struct Lane { Vec2 from, to; };
 
 		/// @brief 駅近くで街路の向きが変わる大街区を、既存街路と直交する路地で分ける。
@@ -2500,47 +2541,13 @@ namespace DistrictRoads
 			}
 			DBG_LOG(U"[ShortArterialReview] town={} shortRuns={} downgraded={}"_fmt(settlementIndex,shortRuns,downgraded));
 		}
-		if (shaped)
-		{
-			// 実際に街路が届いた範囲だけを市街地とし、道のない縁は農地へ戻す。
-			constexpr double kServedDistance=46,kEstateServedDistance=90,kSampleStep=20;
-			auto& footprint=settlement.plan.footprint;
-			Grid<float> roadDistance(footprint.cells.size(),1000.0f);
-			const Vec2 reach=halfExtent+Vec2{kServedDistance,kServedDistance};
-			for (const auto& edge:network.edges())
-			{
-				if (edge.id<0 || !edge.hasRoadLanes() || edge.designGrade) { continue; }
-				const auto toLocal=[&](Vec3 position) { const Vec2 delta{position.x-settlement.center.x,position.z-settlement.center.y}; return Vec2{delta.dot(axisX),delta.dot(axisZ)}; };
-				const Vec2 a=toLocal(network.getNode(edge.nodeA)->position),b=toLocal(network.getNode(edge.nodeB)->position);
-				if (Min(Abs(a.x),Abs(b.x))>reach.x+edge.length || Min(Abs(a.y),Abs(b.y))>reach.y+edge.length) { continue; }
-				const auto curve=network.getBezier(edge.id); if (!curve) { continue; }
-				const int samples=Max(1,static_cast<int>(Ceil(curve->totalLength/kSampleStep)));
-				for (int sample=0;sample<=samples;++sample)
-				{
-					const Vec2 point=toLocal(curve->positionAt(curve->totalLength*sample/samples));
-					const Point cell{static_cast<int>(Floor((point.x-footprint.origin.x)/UrbanMorphology::Footprint::kCell)),static_cast<int>(Floor((point.y-footprint.origin.y)/UrbanMorphology::Footprint::kCell))};
-					for (int dy=-3;dy<=3;++dy) { for (int dx=-3;dx<=3;++dx)
-					{
-						const Point other=cell+Point{dx,dy};
-						if (roadDistance.inBounds(other)) { roadDistance[other]=Min(roadDistance[other],static_cast<float>(footprint.center(other).distanceFrom(point))); }
-					} }
-				}
-			}
-			for (const Point cell:step(roadDistance.size()))
-			{
-				if (roadDistance[cell]<kServedDistance || footprint.at(cell)!=UrbanMorphology::Footprint::Use::Built) { continue; }
-				// 城址と公園は奥に道がなくても残す。工業地は敷地が深いぶん、道から遠い所まで残す。
-				const auto district=UrbanMorphology::sample(plan,footprint.center(cell)).district;
-				if (district!=UrbanMorphology::District::Civic && (district!=UrbanMorphology::District::Industry || roadDistance[cell]>=kEstateServedDistance)) { footprint.cells[cell]=static_cast<uint8>(UrbanMorphology::Footprint::Use::Outside); }
-			}
-			footprint.rebuildDistances();
-		}
+		trimUnservedBlocks(settlement,network,false);
 		DBG_LOG(U"[BlockAlleys] town={} alleys={}"_fmt(settlementIndex,alleyCount));
 		DBG_LOG(U"[SettlementPlan] index={} origin={} scale={} extent=({}, {}) nodes={} entrances={} connected={} station={}"_fmt(
 			settlementIndex,UrbanMorphology::originName(plan.origin),plan.scale,halfExtent.x,halfExtent.y,n*rows,arterialWorkNodes.size(),connectedOuterGridPoints.size(),plan.station.has_value()));
 	}
 
-	HashSet<int> subdivideDeepBlocks(const Array<MapGenerator::Settlement>& settlements, const World& world,
+	HashSet<int> subdivideDeepBlocks(Array<MapGenerator::Settlement>& settlements, const World& world,
 		RoadNetwork& network, const TrainNetwork& railway)
 	{
 		// 両側に1列ずつ宅地（奥行き約32m）を取っても内側に空地が残る深さから分割する。
@@ -2753,6 +2760,7 @@ namespace DistrictRoads
 			collectMs+=passTimer.msF();
 			if (!attachLanes(lanes,true)) { break; }
 		}
+		for (auto& town : settlements) { trimUnservedBlocks(town,network,true); }
 		DBG_LOG(U"[DeepBlockLanes] added={} rejectedCrossing={} rejectedTerrain={} rejectedEdge={} ms={:.0f} collectMs={:.0f} attachMs={:.0f}"_fmt(added, rejectedCrossing, rejectedTerrain, rejectedEdge, timer.msF(), collectMs, attachMs));
 		return lanesAdded;
 	}
