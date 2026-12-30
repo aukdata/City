@@ -19,6 +19,10 @@ namespace RoadGeometry
 	/// @param network 指定時は隣の流入路も含む車道を避け、柱を立てられない場合は none。
 	[[nodiscard]] Optional<SignalAnchor> signalAnchor(const RoadEdge& edge, const CubicBezier& bezier, int nodeId, const RoadNetwork* network = nullptr);
 
+	/// @brief 曲線沿いに指定位置から最寄りの車道外の標識位置を探す。交差点端から inset だけ離す。
+	[[nodiscard]] Optional<float> roadsideSignArc(const RoadNetwork& network, const RoadEdge& edge, const CubicBezier& curve,
+		float desired, float lateral, float inset, float maxShift);
+
 	struct LateralRange
 	{
 		float left = 0.0f;

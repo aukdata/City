@@ -6,6 +6,56 @@
 
 namespace RoadGeometry
 {
+	/// @brief 鋭角交差点で隣の流入路に柱が立たないよう、柱脚を各車道の中心線に投影する。
+	static bool clearOfApproaches(const RoadNetwork& network, const RoadNode& joint, int edgeId, const Vec3& foot)
+	{
+		for (const auto& arm : joint.attachments)
+		{
+			if (arm.edgeId==edgeId) { continue; }
+			const auto* other=network.getEdge(arm.edgeId);
+			if (!other || !other->hasRoadLanes()) { continue; }
+			const auto curve=network.getBezier(arm.edgeId);
+			if (!curve || curve->totalLength<.01f) { continue; }
+			float s=other->nodeA==joint.id ? 0.f : curve->totalLength;
+			for (int i=0;i<3;++i)
+			{
+				const auto delta=foot-curve->positionAt(s);
+				const double change=delta.xz().dot(curve->tangentAt(s).xz());
+				s=Clamp(s+static_cast<float>(change),0.f,curve->totalLength);
+				if (Abs(change)<.02) { break; }
+			}
+			const Vec3 delta=foot-curve->positionAt(s);
+			const Vec3 tangent=curve->tangentAt(s);
+			if (Abs(delta.xz().dot(tangent.xz()))>.5) { continue; }
+			const double lateral=delta.dot(tangentToRight(tangent));
+			const auto roadbed=roadbedRangeAt(*other,s/curve->totalLength);
+			if (roadbed.valid && lateral>roadbed.left-.32 && lateral<roadbed.right+.32) { return false; }
+		}
+		return true;
+	}
+
+	Optional<float> roadsideSignArc(const RoadNetwork& network, const RoadEdge& edge, const CubicBezier& curve,
+		float desired, float lateral, float inset, float maxShift)
+	{
+		const float start=edge.cutoffA+inset, end=curve.totalLength-edge.cutoffB-inset;
+		if (start>end || curve.totalLength<.01f) { return none; }
+		const auto* a=network.getNode(edge.nodeA);
+		const auto* b=network.getNode(edge.nodeB);
+		const float origin=Clamp(desired,start,end);
+		for (int step=0;step<=maxShift*4;++step)
+		{
+			const float arc=origin+((step%2) ? 1.f : -1.f)*((step+1)/2)*.5f;
+			if (arc<start || arc>end || Abs(arc-desired)>maxShift) { continue; }
+			const auto range=roadbedRangeAt(edge,arc/curve.totalLength);
+			if (range.valid && lateral>range.left-.18f && lateral<range.right+.18f) { continue; }
+			const Vec3 foot=curve.positionAt(arc)+tangentToRight(curve.tangentAt(arc))*lateral;
+			if (a && !clearOfApproaches(network,*a,edge.id,foot)) { continue; }
+			if (b && !clearOfApproaches(network,*b,edge.id,foot)) { continue; }
+			return arc;
+		}
+		return none;
+	}
+
 	Optional<SignalAnchor> signalAnchor(const RoadEdge& edge, const CubicBezier& bezier, int nodeId, const RoadNetwork* network)
 	{
 		if (nodeId != edge.nodeA && nodeId != edge.nodeB) { return none; }
@@ -64,34 +114,7 @@ namespace RoadGeometry
 		const auto* joint=network ? network->getNode(nodeId) : nullptr;
 		if (!joint) { return anchorAt(setback); }
 
-		// 鋭角の五差路などでは片方の歩道にもう一方の車道がかぶる。
-		// 柱脚を各流入路の曲線に投影し、最初に全車道から外れる断面を使う。
-		const auto clear=[&](const Vec3& foot)
-		{
-			for (const auto& arm : joint->attachments)
-			{
-				if (arm.edgeId==edge.id) { continue; }
-				const auto* other=network->getEdge(arm.edgeId);
-				if (!other || !other->hasRoadLanes()) { continue; }
-				const auto curve=network->getBezier(arm.edgeId);
-				if (!curve || curve->totalLength<.01f) { continue; }
-				float s=other->nodeA==nodeId ? 0.f : curve->totalLength;
-				for (int i=0;i<3;++i)
-				{
-					const auto delta=foot-curve->positionAt(s);
-					const double change=delta.xz().dot(curve->tangentAt(s).xz());
-					s=Clamp(s+static_cast<float>(change),0.f,curve->totalLength);
-					if (Abs(change)<.02) { break; }
-				}
-				const Vec3 delta=foot-curve->positionAt(s);
-				const Vec3 tangent=curve->tangentAt(s);
-				if (Abs(delta.xz().dot(tangent.xz()))>.5) { continue; }
-				const double lateral=delta.dot(tangentToRight(tangent));
-				const auto roadbed=roadbedRangeAt(*other,s/curve->totalLength);
-				if (roadbed.valid && lateral>roadbed.left-.32 && lateral<roadbed.right+.32) { return false; }
-			}
-			return true;
-		};
+		const auto clear=[&](const Vec3& foot) { return clearOfApproaches(*network,*joint,edge.id,foot); };
 		const float end=Min(setback+1.5f,Max(setback,bezier.totalLength-(isNodeA ? edge.cutoffB : edge.cutoffA)));
 		for (float distance=setback;distance<=end;distance+=.5f)
 		{

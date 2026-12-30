@@ -218,10 +218,24 @@ private:
 
 	/// @brief Captured metadata and CPU geometry only; no graphics assets enter workers.
 	struct GuideSignMeshData { Mat4x4 poleMat,boardMat; Vec3 poleTop; MeshData board,back; uint64 texKey=0; bool overhead=false; MeshData gantry; };
+	/// @brief 隣接道路の情報がある間に位置を確定し、非同期の描画処理には座標と標識の内容だけを渡す。
+	struct SignSite
+	{
+		RoadSignType type;
+		float arc,lateral;
+		bool facesTangent;
+		int number;
+		String label;
+	};
+	Array<SignSite> signSites(const RoadNetwork& network, const RoadEdge& edge, const CubicBezier& curve) const;
+	template<class Heights>
+	static Array<SignDraw> drawSignsAt(const RoadEdge& edge, const CubicBezier& curve, const Heights& heights,
+		const RoadSign::PoleMetadata& meta, const Array<SignSite>& sites);
+
 	struct DetailInput
 	{
 		RoadEdge edge; CubicBezier curve; HeightSnapshot heights;
-		Array<LocationSigns::Boundary> boundaries;
+		Array<SignSite> signSites;
 		Array<GuideSignPlacement> guides;
 		RoadSign::PoleMetadata signMeta; GuideSign::PoleMetadata guideMeta;
 		float marginA,marginB;

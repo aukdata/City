@@ -47,7 +47,7 @@ Optional<RoadRenderer::DetailInput> RoadRenderer::makeDetailInput(const RoadEdge
 		padding = Max(padding, Abs(static_cast<double>(guide.lateralOffset)) + 32);
 	}
 	DetailInput input{edge, *curve, HeightSnapshot{world, RectF{lower, upper - lower}.stretched(padding)},
-		LocationSigns::boundaries(*curve, m_municipalityLookup), std::move(guides),
+		signSites(network, edge, *curve), std::move(guides),
 		RoadSign::poleMetadata(), GuideSign::poleMetadata(), marginA, marginB,
 		MountainRoadGeometry::planGuardRail(network, world, edge)};
 	for (auto& part : input.edge.parts)
