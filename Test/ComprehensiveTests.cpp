@@ -10,6 +10,7 @@
 #include "src/gen/AgriculturalLayout.hpp"
 #include "src/ui/Camera.hpp"
 #include "src/gen/RoadTerrainFit.hpp"
+#include "src/gen/RoadHierarchy.hpp"
 #include "src/gen/RoadDesignLimits.hpp"
 #include "src/gen/RoadConstructionCost.hpp"
 #include "src/road/RoadConstructionStart.hpp"
@@ -507,8 +508,17 @@ void registerComprehensiveTests(TestRunner& runner)
 			}
 			roads.rebuildNodeConnectivity(node,node);const auto* crossing=roads.getNode(node);
 			context.expect(crossing->laneConnections.size()>8,U"Signal policy is exercised on a connected four-way junction");
-			context.expect(crossing->signalPlacement.has_value()==(scenario>=2),U"Only major or wide approaches trigger automatic signals");
-			if(scenario<2) { for(const auto& attachment:crossing->attachments) { context.expect(attachment.control!=TrafficControl::Signal,U"Unsignalized small streets also retain unsignalized traffic controls"); } }
+			if (scenario == 2) { RoadHierarchy::setSideStreetStops(roads); }
+			context.expect(crossing->signalPlacement.has_value() == (scenario == 3), U"細い脇道だけが交わる幹線を自動信号で分断しない");
+			for (const auto& arm : crossing->attachments)
+			{
+				if (scenario == 2)
+				{
+					const bool main = roads.getEdge(arm.edgeId)->roadType == RoadType::Arterial;
+					context.expect(arm.control == (main ? TrafficControl::None : TrafficControl::Stop), U"直進する幹線は優先し、生活道路だけ一時停止");
+				}
+				else if (scenario < 2) { context.expect(arm.control != TrafficControl::Signal, U"細い道路だけなら無信号"); }
+			}
 			if(scenario==0)
 			{
 				roads.getNode(node)->signalPlacement=SignalPlacement{U"signal_3lamp"};roads.rebuildNodeConnectivity(node,node);
