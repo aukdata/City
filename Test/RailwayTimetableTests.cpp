@@ -227,7 +227,12 @@ void registerRailwayTimetableTests(TestRunner& runner)
 			RailwaySite::prepareForecourts(network,world,roads);
 			const auto& forecourt = network.getNode(0)->forecourt;
 			context.expect(forecourt && RailwaySite::hasTransitCircle(*forecourt),U"The main station gets a plaza with a bus and taxi circle");
-			if (forecourt) { context.expect(!ParcelRoadIndex{roads,false,false}.overlaps(RailwaySite::forecourtFootprint(frame,*forecourt)),U"No street remains under the plaza"); }
+			if (forecourt)
+			{
+				context.expect(!ParcelRoadIndex{roads,false,false}.overlaps(RailwaySite::forecourtFootprint(frame,*forecourt)),U"No street remains under the plaza");
+				const auto geometry = RailFacilities::station(network,world,0);
+				context.expect(!geometry.parts[RailFacilities::Asphalt].indices.isEmpty(),U"ロータリーには車道舗装がある");
+			}
 		}
 	});
 	runner.add(U"Railway.StationHeightIsOptimised", [](TestContext& context)
@@ -328,9 +333,12 @@ void registerRailwayTimetableTests(TestRunner& runner)
 		const Vec3 center = site.origin + frame.right * (4 - site.size.x * .5) + frame.along * (site.size.y * .5);
 		context.expect(reserved.overlaps(ParcelGeometry::footprint({center.x,center.z},1,0)),U"Homes and farm tracks cannot occupy the plaza");
 		const auto geometry = RailFacilities::station(network,world,0);
-		for (const auto material : {RailFacilities::Paving,RailFacilities::Asphalt,RailFacilities::Greenery})
+		// 道路に隣接したこの小広場は歩行者用。車道につながらないロータリーを描かない。
+		context.expect(!RailwaySite::hasTransitCircle(site) && geometry.parts[RailFacilities::Asphalt].indices.isEmpty(),
+			U"歩道から入る小さな駅前広場に孤立した車道がない");
+		for (const auto material : {RailFacilities::Paving,RailFacilities::Greenery})
 		{
-			context.expect(!geometry.parts[material].indices.isEmpty(),U"The station has a tiled forecourt, a vehicle band and planted waiting space");
+			context.expect(!geometry.parts[material].indices.isEmpty(),U"駅前広場の舗装と待合の植栽がある");
 			for (const auto& vertex : geometry.parts[material].vertices)
 			{
 				context.expect(std::isfinite(vertex.pos.y) && vertex.pos.y >= 9.9 && vertex.pos.y <= (material == RailFacilities::Greenery ? 17.0 : 10.8),U"Forecourt surfaces are supported on the ground");
