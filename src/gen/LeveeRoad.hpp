@@ -2,6 +2,7 @@
 #include "../world/World.hpp"
 #include "../road/RoadNetwork.hpp"
 #include "RoadNodeIndex.hpp"
+#include "../road/RoadPlanDraft.hpp"
 #include "StreetProfile.hpp"
 #include "../debug/DebugLog.hpp"
 
@@ -15,16 +16,46 @@ namespace LeveeRoad
 		return (static_cast<uint64>(static_cast<uint32>(x))<<32)|static_cast<uint32>(z);
 	}
 
-	/// @brief Dry, reasonably graded link from a riverbank road to an existing junction.
-	inline bool dryConnection(const World& world,Vec3 a,Vec3 b)
+	/// @brief 堤防の曲がりや支流で道路が水域を横切らないよう、両端を含めて計画水位と比べる。
+	inline bool drySegment(const World& world, Vec3 a, Vec3 b, double distance)
 	{
-		const double distance=Vec2{a.x-b.x,a.z-b.z}.length();
-		if (distance<12 || distance>210 || Abs(a.y-b.y)/distance>.08) { return false; }
-		for (double along=0;along<=distance;along+=20)
+		const int steps = Max(1, static_cast<int>(Ceil(distance / GenerationSettings::get().crossings_waterSampleStep)));
+		for (int i = 0; i <= steps; ++i)
 		{
-			const Vec3 point=a.lerp(b,along/distance);
+			const Vec3 point = a.lerp(b, static_cast<double>(i) / steps);
 			const double ground=world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.z));
 			if (ground<world.waterPlanningHeight(point.x,point.z)+.2) { return false; }
+		}
+		return true;
+	}
+
+	/// @brief 堤防道路と既存の交差点を結ぶ取付区間の長さ、勾配、水域を確認する。
+	inline bool dryConnection(const World& world, Vec3 a, Vec3 b)
+	{
+		const double distance = a.xz().distanceFrom(b.xz());
+		if (distance < 12 || distance > 210 || Abs(a.y - b.y) / distance > .08) { return false; }
+		return drySegment(world, a, b, distance);
+	}
+
+	/// @brief 既存道との横断は許し、堤防の途中で路肩どうしが接する並走を避ける。
+	inline bool clearOfParallelRoad(const RoadNetwork& network,const RoadPlanSnapIndex& existing,
+		Vec3 a,Vec3 b,double run,double halfWidth)
+	{
+		const Vec2 direction=(b-a).xz()/run;
+		const int steps=static_cast<int>(Ceil(run/6.0));
+		for (int i=0;i<=steps;++i)
+		{
+			const Vec3 point=a.lerp(b,static_cast<double>(i)/steps);
+			const auto hit=existing.find(network,point,24.,4.,false,[](const RoadEdge& edge)
+			{
+				return edge.hasRoadLanes() && !edge.tunnel;
+			});
+			if (!hit.edgeId) { continue; }
+			const auto* road=network.getEdge(*hit.edgeId);
+			const double clearance=halfWidth+road->totalWidth()*.5+3.;
+			if (point.xz().distanceFromSq(hit.position.xz())>=Square(clearance)) { continue; }
+			const auto curve=network.getBezier(road->id);
+			if (curve && Abs(direction.dot(curve->tangent(hit.curveT).xz().normalized()))>Cos(35_deg)) { return false; }
 		}
 		return true;
 	}
@@ -39,6 +70,10 @@ namespace LeveeRoad
 		{
 			downstream[nodeKey(reaches[index].start)]=static_cast<int>(index);
 		}
+		RoadPlanSnapIndex existing;
+		existing.rebuild(network);
+		RoadEdge profile;
+		GeneratedStreet::apply(profile,GeneratedStreet::describe(GeneratedStreet::Role::Village));
 		RoadNodeIndex access;
 		for (const RoadNode& node:network.nodes())
 		{
@@ -98,36 +133,54 @@ namespace LeveeRoad
 				}
 				if (length<400 || points.size()<4) { continue; }
 				++validPaths;
-				const auto findAccess=[&](Vec3 roadPoint,int exclude)
+				const auto findAccess=[&](size_t endpoint,int exclude)
 				{
+					const Vec3 roadPoint=points[endpoint];
+					const Vec2 along=(points[endpoint==0 ? 1 : endpoint-1]-roadPoint).xz().normalized();
 					return access.findBest(roadPoint,network,210,[&](const RoadNode& node,float distanceSq)->Optional<double>
 					{
 						if (node.id==exclude || node.attachments.isEmpty()
 							|| !dryConnection(world,node.position,roadPoint)) { return none; }
+						// 取付道路が天端に折り返したり、既存道の上を引き返したりする接続は避ける。
+						const Vec2 approach=(roadPoint-node.position).xz().normalized();
+						if ((-approach).dot(along)>Cos(60_deg)) { return none; }
+						for (const auto& arm : node.attachments)
+						{
+							const auto* edge=network.getEdge(arm.edgeId);
+							if (!edge || edge->tunnel || edge->useElevation) { return none; }
+							const Vec2 heading=((edge->nodeA==node.id ? edge->ctrlA : edge->ctrlB)-node.position).xz();
+							if (heading.lengthSq()>1e-6 && approach.dot(heading.normalized())>Cos(40_deg)) { return none; }
+						}
 						return distanceSq;
 					});
 				};
-				const auto start=findAccess(points.front(),-1);
+				const auto start=findAccess(0,-1);
 				if (!start) { continue; }
 				++startAccesses;
-				auto finish=findAccess(points.back(),*start);
+				auto finish=findAccess(points.size()-1,*start);
 				// 下流端で道へ戻れない場合は、手前の取り付け可能な地点まで短くする。行き止まりの堤防道路は作らない。
 				for (size_t last=points.size()-1;!finish && last>=4;--last)
 				{
 					double prefix=0;
 					for (size_t index=1;index<last;++index) { prefix+=points[index].xz().distanceFrom(points[index-1].xz()); }
 					if (prefix<400) { break; }
-					if ((finish=findAccess(points[last-1],*start))) { points.resize(last); }
+					if ((finish=findAccess(last-1,*start))) { points.resize(last); }
 				}
 				if (!finish) { continue; }
 				++bothAccesses;
-				bool gentle=true;
-				for (size_t index=1;index<points.size();++index)
+				bool suitable = true;
+				for (size_t index = 1; index < points.size(); ++index)
 				{
-					const double run=points[index].xz().distanceFrom(points[index-1].xz());
-					if (run<30 || Abs(points[index].y-points[index-1].y)/run>.075) { gentle=false;break; }
+					const Vec3 a = points[index - 1], b = points[index];
+					const double run = a.xz().distanceFrom(b.xz());
+					if (run < 30 || Abs(b.y - a.y) / run > .075 || !drySegment(world, a, b, run)
+						|| !clearOfParallelRoad(network,existing,a,b,run,profile.totalWidth()*.5))
+					{
+						suitable = false;
+						break;
+					}
 				}
-				if (!gentle) { continue; }
+				if (!suitable) { continue; }
 				Array<int> nodes;
 				nodes << *start;
 				for (const Vec3 point:points) { nodes << network.addNode(point); }

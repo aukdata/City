@@ -596,7 +596,8 @@ void RoadAlignment::repairSteepEdges(RoadNetwork& roads,const World& world)
 				if (node->attachments.size()!=2) { break; }
 				Optional<int> next;
 				for (const auto& attachment : node->attachments) { if (!visited.contains(attachment.edgeId)) { next=attachment.edgeId; } }
-				if (!next || roads.getEdge(*next)->roadType!=first.roadType) { break; }
+				// 堤防の取付点をまたいで一般道と一体で経路を引き直さない。
+				if (!next || roads.getEdge(*next)->roadType!=first.roadType || roads.getEdge(*next)->leveeRoad!=first.leveeRoad) { break; }
 				visited.insert(*next); const auto* edge=roads.getEdge(*next); const int other=edge->nodeA==id ? edge->nodeB : edge->nodeA;
 				if (end==0) { chain.insert(chain.begin(),*next); points.insert(points.begin(),other); }
 				else { chain << *next; points << other; }
@@ -698,8 +699,9 @@ void RoadAlignment::repairSteepEdges(RoadNetwork& roads,const World& world)
 	}
 	for (size_t i = 0; i < corridors.size(); ++i)
 	{
-		if (candidates.contains(i)) { continue; }
 		const auto& corridor = corridors[i];
+		// 天端を通ること自体に意味がある。縦断の修復は行い、工費だけで内陸の既設道に短絡させない。
+		if (candidates.contains(i) || roads.getEdge(corridor.edges.front())->leveeRoad) { continue; }
 		Array<CubicBezier> curves; double length = 0;
 		for (const int id : corridor.edges) { if (const auto curve = roads.getBezier(id)) { curves << *curve; length += curve->totalLength; } }
 		if (!curves.isEmpty() && roads.getEdge(corridor.edges.front())->nodeA!=corridor.start) { const auto c=curves.front();curves.front()=CubicBezier{c.p3,c.p2,c.p1,c.p0}; }
