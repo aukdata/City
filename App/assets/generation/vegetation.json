@@ -5,7 +5,7 @@
   "flatClearingAltitude": 600,
   "flatClearingSlope": 0.055,
   "forestDensityPercent": 95,
-  "interiorCandidates": 1,
+  "interiorCandidates": 4,
   "roadsideCandidates": 3,
   "treeScaleMinimum": 0.86,
   "cedarWidth": 14,

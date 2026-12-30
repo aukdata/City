@@ -1,4 +1,4 @@
-//-----------------------------------------------
+﻿//-----------------------------------------------
 //
 //	This file is part of the Siv3D Engine.
 //
@@ -632,7 +632,12 @@ float4 Foliage_PS(s3d::PSInput input) : SV_TARGET
 	bool crown=input.uv.x>=2;
 	if (crown)
 	{
-		color*=lerp(float3(.63,.82,.95),float3(1.25,1.12,.78),saturate(input.uv.x-2));
+		// Vary stands as well as individual trees. Cool, dense canopies alternate
+		// with the lighter foliage of younger growth, including in the far meshes.
+		float2 slope=float2(.81*p.x+.58*p.z,.81*p.z-.58*p.x);
+		float stand=valueNoise(slope/117.)*.66+valueNoise(slope/33.+9.6)*.34;
+		color*=lerp(float3(.43,.61,.78),float3(1.06,1.14,.83),smoothstep(.21,.8,stand));
+		color*=lerp(float3(.68,.85,.95),float3(1.16,1.08,.78),saturate(input.uv.x-2));
 		color*=lerp(.54,1.22,smoothstep(.26,1,input.uv.y))*lerp(.76,1.12,saturate(n.y*.52+.48));
 	}
 	[branch] if (cluster>0)

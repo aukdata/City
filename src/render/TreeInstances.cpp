@@ -111,6 +111,12 @@ void TreeInstanceRenderer::append(const Array<TreeInstance>& trees, Vec3 eye, do
 		const bool detailed=distanceSq<Square(480.+120.*jitter);
 		const bool close=detailed && (tree.model==kShrubModel || distanceSq<Square(142.+66.*jitter));
 		if (!detailed && tree.model == kShrubModel) { continue; }
+		// 遠い山肌は同じ分布の林床に引き継ぎ、林内だけ徐々に間引く。街路樹と公園の木は残す。
+		if (!detailed && tree.model >= 8 && renderDistance == RenderDistance::kDefault)
+		{
+			const double limit = 1100. + 1500. * jitter;
+			if (distanceSq > Square(limit) && (hash & 3u) != 0) { continue; }
+		}
 		if (!detailed && renderDistance == RenderDistance::kDefault)
 		{
 			// チャンク単位で森が消えるのを避ける。個体ごとの表示距離は同じ場所で一定。

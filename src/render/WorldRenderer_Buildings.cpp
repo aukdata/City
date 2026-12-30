@@ -1435,8 +1435,12 @@ namespace
 			for (uint32 candidate=0;candidate<candidateCount;++candidate)
 			{
 				const uint32 hash=cellVisualHash(chunk.coord,col,row,179u+candidate*31u);
-				const float x=chunk.coord.x*CHUNK_SIZE+(col+.5f)*16+static_cast<float>((hash>>8)%141u)*.1f-7.0f;
-				const float z=chunk.coord.y*CHUNK_SIZE+(row+.5f)*16+static_cast<float>((hash>>16)%141u)*.1f-7.0f;
+				// 林内では16m四方を四分し、各区画の中で幹をずらす。幹の重複と格子状の空白を防ぐ。
+				const bool stratified=forestCandidates>=4 && candidate<4;
+				const float dx=stratified ? (candidate%2)*8.f+1.f+((hash>>8)%61u)*.1f : 1.f+((hash>>8)%141u)*.1f;
+				const float dz=stratified ? (candidate/2)*8.f+1.f+((hash>>16)%61u)*.1f : 1.f+((hash>>16)%141u)*.1f;
+				const float x=chunk.coord.x*CHUNK_SIZE+col*16+dx;
+				const float z=chunk.coord.y*CHUNK_SIZE+row*16+dz;
 				const Vec2 position{x,z};const float ground=world.sampleHeight(x,z);
 				if (!rivers.vegetationAllowed(position,ground,7)) { continue; }
 				const double slope=Max(Abs(world.sampleHeight(x+8,z)-world.sampleHeight(x-8,z)),Abs(world.sampleHeight(x,z+8)-world.sampleHeight(x,z-8)))/16;
@@ -1446,7 +1450,7 @@ namespace
 					slope < .3 ? riverside : 0.);
 				// 木立のために増やした候補は木立だけに使い、森の密度は変えない。
 				const bool forestCandidate=candidate<forestCandidates;
-				const double probability=altitude.trees*Max(forestCandidate ? boundary.density(position) : 0.0,grove)*GenerationSettings::get().vegetation_forestDensityPercent/100.0;
+				const double probability=altitude.trees*Max(forestCandidate ? VegetationProfile::canopyDensity(boundary,position) : 0.0,grove)*GenerationSettings::get().vegetation_forestDensityPercent/100.0;
 				const double draw=(hash%10000u)/10000.0;
 				const bool alpine=forestCandidate && draw>=probability && draw<probability+altitude.alpine
 					&& slope<=GenerationSettings::get().vegetation_maximumForestSlope;
@@ -1456,15 +1460,23 @@ namespace
 					* (alpine ? 1 : altitude.treeScale * (.78 + .27 * Sqrt(maturity))));
 				// 樹種の境目に混交林を作り、同じ斜面でも若い木と成木が混じるようにする。
 				const double mixture = ((hash >> 7) % 1024u) / 1023.0 - .5;
+				// 小班ごとの樹齢差。生長している林と低い更新林が尾根や斜面で入り交じる。
+				const double stand=VegetationProfile::copse(position,.46);
+				const double age=1.04-.29*stand+.08*Sin(x*.027+z*.052);
 				const bool cedar=mixture * 1.65 + Sin(x*GenerationSettings::get().vegetation_speciesFrequencyX)+Cos(z*GenerationSettings::get().vegetation_speciesFrequencyZ)+Sin((x-z)*GenerationSettings::get().vegetation_speciesFrequencyDiagonal) > GenerationSettings::get().vegetation_speciesThreshold;
 				// 河畔の木立は低い広葉樹を中心にする。候補をずらした後も堤防の法尻と水際は空ける。
 				const bool bankTree = riverside > draw && !alpine;
-				if (bankTree)
+				if (!rivers.reaches.isEmpty())
 				{
 					const auto river = rivers.nearest(position);
-					if (river.reach < 0 || ground <= river.surface + .2) { continue; }
-					const double toe = RiverNetwork::leveed(rivers.reaches[river.reach]) ? RiverNetwork::kLeveeOuterToe : 14.;
-					if (river.distance - river.halfWidth < toe + 5.) { continue; }
+					if (bankTree && (river.reach < 0 || ground <= river.surface + .2)) { continue; }
+					if (river.reach >= 0)
+					{
+						// 河畔林以外の高木も堤防と管理用通路の外に置く。
+						const bool levee=RiverNetwork::leveed(rivers.reaches[river.reach]);
+						const double bank=river.distance-river.halfWidth;
+						if ((levee && bank<RiverNetwork::kLeveeOuterToe+6.) || (bankTree && bank<19.)) { continue; }
+					}
 				}
 				const double treeWidth = (bankTree ? 10. : alpine ? GenerationSettings::get().vegetation_alpineWidth
 					: cedar ? GenerationSettings::get().vegetation_cedarWidth : GenerationSettings::get().vegetation_broadleafWidth) * scale;
@@ -1478,7 +1490,8 @@ namespace
 				}
 				if (!clear || !clearOfPatches(position,treeWidth*.4 + (bankTree ? 2. : 0.))) { continue; }
 				const double height = (bankTree ? 9. : alpine ? GenerationSettings::get().vegetation_alpineHeight
-					: cedar ? GenerationSettings::get().vegetation_cedarHeight : GenerationSettings::get().vegetation_broadleafHeight) * scale;
+					: cedar ? GenerationSettings::get().vegetation_cedarHeight : GenerationSettings::get().vegetation_broadleafHeight) * scale
+					* (bankTree || alpine || groveGround ? 1. : age);
 				appendLandscapeTree(groups,position,ground,hash,treeWidth,height,cedar && !alpine && !bankTree,!bankTree);
 				if (candidate==0 && !alpine)
 				{

@@ -81,6 +81,12 @@ namespace VegetationProfile
 			return blend(distance,0,m_fade);
 		}
 	};
+	/// @brief 林縁の間伐された範囲を過ぎると樹冠が重なる。狭い尾根にも連続した林を残す。
+	inline double canopyDensity(const BoundaryField& field, Vec2 point)
+	{
+		const double open = 1. - field.density(point);
+		return 1. - open * open * open * open;
+	}
 	/// @brief 森が広がる土地か。用途地域のない土地と、農業地域の斜面だけが森になる。詳細LODの木と遠景の林床が共有する。
 	template<class Source>
 	bool forestHabitat(const Source& world,Vec2 point)
@@ -119,7 +125,7 @@ namespace VegetationProfile
 		[[nodiscard]] double at(Vec2 point,double height) const
 		{
 			if (height<2) { return 0; }
-			return VegetationProfile::at(height).trees*m_field.density(point)*GenerationSettings::get().vegetation_forestDensityPercent/100.0;
+			return VegetationProfile::at(height).trees*canopyDensity(m_field,point)*GenerationSettings::get().vegetation_forestDensityPercent/100.0;
 		}
 		static std::shared_ptr<const ForestCover> current()
 		{

@@ -43,7 +43,7 @@ namespace TreeGeometry
 		constexpr std::array<Vec2, 5> conifer = {{{.08,.31},{.30,.21},{.34,.28},{.55,.13},{.60,.19}}};
 		constexpr std::array<Vec2, 5> broadleaf = {{{.13,.22},{.33,.33},{.57,.36},{.75,.32},{.90,.22}}};
 		const auto& rings = cedar ? conifer : broadleaf;
-		const double base = cedar ? (woodland ? .47 : .20) : (woodland ? .39 : .30);
+		const double base = cedar ? (woodland ? .29 : .20) : (woodland ? .31 : .30);
 		MeshData mesh;
 		mesh.vertices << Vertex3D{Float3{0,static_cast<float>(base),0},Float3{0,-1,0},Float2{0,0}};
 		const uint32 top = 1 + sides * static_cast<uint32>(rings.size());
@@ -164,7 +164,7 @@ namespace TreeGeometry
 	{
 		Geometry result;
 		const auto wave=[&](double n) { return Sin(n*13.73+seed*2.137); };
-		const double base=(cedar ? (woodland ? .455 : .21) : (woodland ? .42 : .30))+.042*wave(14);
+		const double base=(cedar ? (woodland ? .29 : .21) : (woodland ? .33 : .30))+.042*wave(14);
 		const double girth=woodland ? (cedar ? .017 : .021) : .029;
 		const Vec3 up{0,1,0},lean{.035*wave(2),0,.033*wave(7)};
 		const auto trunk=[&](double y) { return up*y+lean*Square(y); };
@@ -186,7 +186,7 @@ namespace TreeGeometry
 			auto core=distantCrown(seed,true,woodland,false);
 			for (auto& vertex : core.vertices)
 			{
-				const double y=base+(vertex.pos.y-(woodland ? .47 : .20))*(1-base)/(woodland ? .53 : .80);
+				const double y=base+(vertex.pos.y-(woodland ? .29 : .20))*(1-base)/(woodland ? .71 : .80);
 				const double taper=close ? .61 : .77;
 				vertex.pos=Float3{trunk(y)+Vec3{vertex.pos.x,0,vertex.pos.z}*taper};
 			}
