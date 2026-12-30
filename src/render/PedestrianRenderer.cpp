@@ -178,16 +178,22 @@ void PedestrianRenderer::prepare()
 	}
 	stopPost(m_sign[0].source.geometry,m_sign[1].source.geometry,m_sign[2].source.geometry);
 	for (auto* part : {&m_bag,&m_coat,&m_bob,&m_satchel,&m_collar,&m_sign[0],&m_sign[1],&m_sign[2]}) { part->source.material.diffuse=ColorF{1}; }
-	box(m_far.source.geometry, {0, .86, 0}, {.38, 1.48, .25});
-	box(m_far.source.geometry, {0, 1.64, 0}, {.22, .24, .22});
-	m_far.source.material.diffuse = ColorF{1};
+	// 遠景の群衆は三色の共通メッシュ。上着の裾で脚を分け、歩道のボラードと区別できるようにする。
+	box(m_far[0].source.geometry,{0,1.15,0},{.43,.66,.26});
+	for (const double side : {-1.,1.})
+	{
+		box(m_far[1].source.geometry,{side*.098,.42,side*.052},{.157,.84,.181},side*.12);
+	}
+	box(m_far[1].source.geometry,{0,1.675,-.016},{.212,.141,.225});
+	box(m_far[2].source.geometry,{0,1.555,.018},{.184,.181,.19});
+	for (auto& part : m_far) { part.source.material.diffuse=ColorF{1}; }
 }
 void PedestrianRenderer::render(
 	const Array<Pedestrian>& people, double now, const BasicCamera3D& camera, const std::function<bool(Vec3)>& visible,const Array<PedestrianManager::BusSign>& signs)
 {
 	prepare();
 	m_stats = {};
-	m_far.batch.clear();
+	for (auto& part : m_far) { part.batch.clear(); }
 	for (auto* part : {&m_bag,&m_coat,&m_bob,&m_satchel,&m_collar}) { part->batch.clear(); }
 	for (auto& part : m_sign) { part.batch.clear(); }
 	for (auto& pose : m_near)
@@ -250,10 +256,13 @@ void PedestrianRenderer::render(
 										 static_cast<float>(position.z));
 		const Float4 paint=tint(person.id%5<2 ? (person.id%2 ? ColorF{.208,.23,.27} : ColorF{.68,.67,.63})
 			: clothes[person.id % clothes.size()]);
+		const auto dark=tint(person.id%3 ? ColorF{.16,.17,.196} : ColorF{.285,.224,.189});
 		++m_stats.submitted;
 		if (distance > detail * detail)
 		{
-			m_far.batch.append(m_far.source, transform, paint);
+			m_far[0].batch.append(m_far[0].source,transform,paint);
+			m_far[1].batch.append(m_far[1].source,transform,dark);
+			m_far[2].batch.append(m_far[2].source,transform,tint(ColorF{.83,.64,.51}));
 			continue;
 		}
 		++m_stats.detailed;
@@ -261,7 +270,6 @@ void PedestrianRenderer::render(
 		m_near[pose][0].batch.append(m_near[pose][0].source, transform, paint);
 		m_near[pose][1].batch.append(m_near[pose][1].source, transform,
 			tint(ColorF{.80 + (person.id % 5) * .018, .61 + (person.id % 3) * .035, .46 + (person.id % 4) * .025}));
-		const auto dark=tint(person.id%3 ? ColorF{.16,.17,.196} : ColorF{.285,.224,.189});
 		m_near[pose][2].batch.append(m_near[pose][2].source,transform,dark);
 		const uint32 style=static_cast<uint32>(person.id)*2654435761u;
 		if (!seated)
@@ -291,13 +299,16 @@ void PedestrianRenderer::render(
 		m_stats.triangles+=part->batch.triangles();
 		m_stats.drawCalls+=part->batch.draw();
 	}
-	m_stats.triangles += m_far.batch.triangles();
-	m_stats.drawCalls += m_far.batch.draw();
+	for (auto& part : m_far)
+	{
+		m_stats.triangles+=part.batch.triangles();
+		m_stats.drawCalls+=part.batch.draw();
+	}
 }
 
 void PedestrianRenderer::preload()
 {
 	prepare();VehicleInstanceBatch::preloadShaders();
 	for(auto& pose:m_near) for(auto& part:pose) { part.batch.append(part.source,Mat4x4::Identity());part.batch.clear(); }
-	m_far.batch.append(m_far.source,Mat4x4::Identity());m_far.batch.clear();
+	for (auto& part : m_far) { part.batch.append(part.source,Mat4x4::Identity()); part.batch.clear(); }
 }
