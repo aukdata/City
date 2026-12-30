@@ -657,11 +657,13 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 			}
 		}
 	}
-	if (distToStop > 0 && crossesPedestrians(v,exitNId,simGraph))
+	const bool crossing = distToStop > 0 && crossesPedestrians(v,exitNId,simGraph);
+	if (crossing)
 	{
 		// 横断中は停止線に仮想の先行車を置き、車両の通常の制動処理で待つ。
 		accel = Min(accel, idmFollowingAcceleration(v.speed, params, stopLine ? distToStop : distToStop + params.s0, 0));
 	}
+	bool blocked = false;
 	// 進入先が詰まっているときは交差点手前で待つ。動いている車は到着までに進む距離も見込む。
 	if (!neighbors.front && distToMouth < 45 && v.goalEdgeId != v.currentEdge)
 	{
@@ -685,6 +687,7 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 					< length + queue.front->length * .5f + params.s0;
 				if (full || (distToMouth < 12 && !canEnter(m_laneTraffic, *node, connection, v)))
 				{
+					blocked = true;
 					if (const auto braking = stopLineAccel(v.speed, distToStop, 50, params)) { accel = Min(accel, *braking); }
 					gap = Min(gap, Max(0.f, distToMouth - length * .5f));
 				}
@@ -741,10 +744,20 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 		// IDM の仮想先行車から s0 離れた点が停止位置。車種によって s0 は異なる。
 		if (v.stoppedAtSign)
 		{
-			if (v.speed<kStopArrivalThreshold && hasConflictingTraffic(v,exitNId,simGraph,network))
+			if (v.speed < kStopArrivalThreshold)
 			{
-				v.speed=0;
-				return;
+				// 横断待ちで止まっていた本線車も再発進する。短い切れ目に釣られて停止線を越えない。
+				constexpr float kRecheckSeconds = .55f;
+				if (crossing || blocked || hasConflictingTraffic(v,exitNId,simGraph,network))
+				{
+					v.stopSignWait = kRecheckSeconds;
+				}
+				else { v.stopSignWait = Max(0.f, v.stopSignWait - static_cast<float>(dt)); }
+				if (v.stopSignWait > 0.f)
+				{
+					v.speed = 0;
+					return;
+				}
 			}
 			break;
 		}
