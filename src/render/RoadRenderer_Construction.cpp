@@ -150,14 +150,13 @@ void RoadRenderer::drawConstruction(const RoadEdge& edge, const RoadNetwork& net
 				const double poured = phase == 1 ? Clamp((fraction - .20) / pourTime, 0.0, 1.0) : 1;
 				if (phase >= 1)
 				{
-					const double top = curve->positionAt(object.arcPos).y + kRoadSurfaceLift - BridgeLayout::kBearingDepth;
-					BridgeStructure::append(concrete, BridgeStructure::support(edge, *curve, object, world, top, poured));
+					BridgeStructure::append(concrete, BridgeStructure::support(edge, *curve, object, world, layout, poured));
 				}
 				for(const auto& column:PierLayout::columnsOf(edge,*curve,object))
 				{
 					const Vec3 p=column.position;
 					const double ground=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
-					const double top = p.y + kRoadSurfaceLift - BridgeLayout::kBearingDepth;
+					const double top = p.y + kRoadSurfaceLift - layout.seatDepth(object.arcPos);
 					const double height=Max(.1,top-ground);
 					const double footing=column.footingHalf*2+1.2;
 					site.box(6,{p.x,ground+.025,p.z},{footing,.05,footing});

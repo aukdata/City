@@ -62,7 +62,7 @@ namespace PierLayout
 		class Surfaces
 		{
 		public:
-			Surfaces(const RoadNetwork& network, const World& world, const Array<int>& targets)
+			Surfaces(const RoadNetwork& network, const World* world, const Array<int>& targets)
 			{
 				HashSet<int64> wanted;
 				for (const int id : targets)
@@ -148,14 +148,14 @@ namespace PierLayout
 			}
 
 		private:
-			void add(const RoadNetwork& network, const World& world, const RoadEdge& edge, const HashSet<int64>& wanted)
+			void add(const RoadNetwork& network, const World* world, const RoadEdge& edge, const HashSet<int64>& wanted)
 			{
 				const auto curve = network.getBezier(edge.id);
 				if (!curve || curve->totalLength < .1f) { return; }
 				const int count = Max(1, static_cast<int>(std::ceil(curve->totalLength / 6)));
 				const auto roadHeight = [&](const Vec3& p) -> double
 				{
-					return edge.usesDesignHeight() ? p.y : world.sampleHeight(static_cast<float>(p.x), static_cast<float>(p.z));
+					return !world || edge.usesDesignHeight() ? p.y : world->sampleHeight(static_cast<float>(p.x), static_cast<float>(p.z));
 				};
 				Vec3 previous = curve->positionAt(0);
 				double previousHeight = roadHeight(previous);
@@ -198,6 +198,189 @@ namespace PierLayout
 			Array<Strip> m_strips;
 			HashTable<int64, Array<size_t>> m_cells;
 		};
+
+		/// @brief 床版全幅と交差する最も高い下道から、設計線の下に使える深さを求める。
+		[[nodiscard]] double availableDepth(const BridgeLayout::Detail::Alignment& path, const Surfaces& surfaces,
+			double station, const RoadObject* pier = nullptr)
+		{
+			const auto section = path.section(station);
+			const int id = path.pieces[path.pieceAt(station)].edge->id;
+			double extent = section.halfWidth;
+			if (pier && isPortal(*pier))
+			{
+				extent = Max({ extent, Abs(static_cast<double>(pier->columnLeft)) + pier->scale,
+					Abs(static_cast<double>(pier->columnRight)) + pier->scale });
+			}
+			// 縦横 2.5 m 以下の格子。斜めの交差や横梁端も拾い、縦断勾配と分割誤差の分を残す。
+			const int across = Max(1, static_cast<int>(Ceil(2 * extent / 2.5)));
+			double highest = -Math::Inf;
+			for (int i = 0; i <= across; ++i)
+			{
+				const Vec3 p = section.centre + section.right * (extent * (2. * i / across - 1));
+				highest = Max(highest, surfaces.at({ p.x, p.z }, kSingleFooting, p.y, id).highest);
+			}
+			return section.centre.y - highest - kPortalClearance - .08;
+		}
+
+		/// @brief 実支間を先に測り、桁高・沓座と横桁位置を決めてから各エッジの弧長に戻す。
+		void sizeGirders(const RoadNetwork& network, const BridgeLayout::Detail::Alignment& path, const Array<BridgeLayout::Detail::Bearing>& bearings,
+			const Surfaces& surfaces, const World* world, BridgeLayout::Index& index)
+		{
+			using namespace BridgeLayout;
+			constexpr double kSeatLimit = kBearingDepth - kRoadSurfaceLift - kPadHeight;
+			struct Station
+			{
+				double arc;
+				double limit = Math::Inf;
+				double depth = 0;
+				double minimumSoffit = -Math::Inf;
+				bool supported = false;
+				bool reinforced = false;
+				bool abutment = false;
+			};
+			Array<Station> points{ Station{ 0 } };
+			for (const auto& bearing : bearings)
+			{
+				if (bearing.station - points.back().arc > .01) { points << Station{ bearing.station }; }
+				auto& point = points.back();
+				point.supported = true;
+				const auto& pier = *bearing.pier;
+				const double cap = isPortal(pier) ? beamDepth(pier.columnRight - pier.columnLeft, pier.scale) : .95;
+				const double space = availableDepth(path, surfaces, point.arc, &pier);
+				const Vec3 p = path.section(point.arc).centre;
+				point.minimumSoffit = Max(point.minimumSoffit, p.y - space);
+				point.limit = Min(point.limit, Max(kSeatLimit, space - cap - kPadHeight));
+				if (world)
+				{
+					const double height = p.y - world->sampleHeight(static_cast<float>(p.x), static_cast<float>(p.z));
+					point.limit = Min(point.limit, Max(kSeatLimit, height - kPadHeight - .65));
+				}
+			}
+			if (path.length - points.back().arc > .01) { points << Station{ path.length }; }
+			else { points.back().arc = path.length; }
+			// 一本道の舗装は節点の両側を一つの面で結ぶ。その裏を地上側の切り口まで受ける。
+			for (const bool last : { false, true })
+			{
+				const auto& piece = last ? path.pieces.back() : path.pieces.front();
+				const bool atB = last != piece.reverse;
+				const auto* road = continuation(network, *piece.edge, atB);
+				if (!road) { continue; }
+				const auto curve = network.getBezier(road->id);
+				if (!curve || curve->totalLength <= .01f) { continue; }
+				const bool startsHere = road->nodeA == (atB ? piece.edge->nodeB : piece.edge->nodeA);
+				const float cut = Clamp(startsHere ? road->cutoffA : road->cutoffB, 0.f, curve->totalLength);
+				if (cut > .01f)
+				{
+					const float arc = startsHere ? cut : curve->totalLength - cut;
+					Vec3 p = curve->positionAt(arc);
+					if (world && !road->usesDesignHeight()) { p.y = world->sampleHeight(static_cast<float>(p.x), static_cast<float>(p.z)); }
+					const Vec3 lateral = tangentToRight(curve->tangentAt(arc));
+					const auto [left, right] = road->structuralSpanAt(arc / curve->totalLength);
+					auto& layout = index[piece.edge->id];
+					(atB ? layout.approachB : layout.approachA) = Approach{
+						p + lateral * (atB == startsHere ? left : right), p + lateral * (atB == startsHere ? right : left) };
+				}
+
+				// 既設の端支点を優先する。なければ盛土に掛かる短い沓座を橋内側に設ける。
+				constexpr double kInset = .60, kEndReach = 2.5;
+				if (path.length < 2 * kInset + .5 || (!bearings.isEmpty()
+					&& (last ? path.length - bearings.back().station : bearings.front().station) < kEndReach)) { continue; }
+				Station seat{ last ? path.length - kInset : kInset };
+				seat.supported = seat.abutment = true;
+				const double space = availableDepth(path, surfaces, seat.arc);
+				seat.limit = Max(kSeatLimit, space - kPadHeight - kAbutmentDepth);
+				seat.minimumSoffit = path.section(seat.arc).centre.y - space;
+				points.insert(last ? points.end() - 1 : points.begin() + 1, seat);
+			}
+
+			double width = 0;
+			for (const auto& piece : path.pieces)
+			{
+				for (const float t : { 0.f, .5f, 1.f })
+				{
+					const auto [left, right] = piece.edge->structuralSpanAt(t);
+					width = Max<double>(width, right - left);
+				}
+			}
+			const int count = girderCount(width);
+			for (const auto& piece : path.pieces)
+			{
+				auto& layout = index[piece.edge->id];
+				layout.count = count;
+				layout.terminalA = piece.reverse ? piece.end() == path.length : piece.start == 0;
+				layout.terminalB = piece.reverse ? piece.start == 0 : piece.end() == path.length;
+			}
+
+			Array<double> depths(points.size() - 1, 0.);
+			for (size_t i = 0; i < depths.size(); ++i)
+			{
+				auto& a = points[i];
+				auto& b = points[i + 1];
+				const double length = b.arc - a.arc;
+				const double middle = (a.arc + b.arc) * .5;
+				const auto& piece = path.pieces[path.pieceAt(middle)];
+				const double arc = piece.local(middle);
+				if (index[piece.edge->id].reinforced.any([&](const auto& range) { return range.first <= arc && arc <= range.second; }))
+				{
+					a.reinforced = b.reinforced = true;
+					a.limit = b.limit = kSeatLimit;
+					continue;
+				}
+				// 茨城県 橋梁計画・設計マニュアル 表2.9 の桁高支間比を参考にした景観用寸法。
+				const double nominal = kSlabBottom + length / (count == 2 ? 23. : 20.);
+				double limit = 3.1;
+				const int steps = Max(1, static_cast<int>(Ceil(length / 2.5)));
+				for (int j = 0; j <= steps; ++j)
+				{
+					limit = Min(limit, availableDepth(path, surfaces, a.arc + length * j / steps));
+				}
+				// 最低限の既存断面を下回る離隔は、道路の縦断計画側で解決する。
+				depths[i] = Max(1.17, Min(nominal, limit));
+				for (auto* point : { &a, &b })
+				{
+					point->limit = Min(point->limit, Max(1.17, limit));
+					point->depth = Max(point->depth, depths[i]);
+				}
+			}
+			for (auto& point : points)
+			{
+				point.depth = Min(point.depth, point.limit);
+				if (!point.supported || point.reinforced) { continue; }
+				const auto& piece = path.pieces[path.pieceAt(point.arc)];
+				const double bottom = path.section(point.arc).centre.y - point.depth;
+				const bool pads = point.minimumSoffit + (point.abutment ? kAbutmentDepth : kMinimumBeamDepth) < bottom;
+				index[piece.edge->id].frames << Frame{ piece.local(point.arc), true, pads, point.minimumSoffit, point.abutment };
+			}
+			for (size_t i = 0; i < depths.size(); ++i)
+			{
+				if (depths[i] <= 0) { continue; }
+				auto& a = points[i];
+				auto& b = points[i + 1];
+				// 支点の外側の短い張出しでは主桁を絞らず、端横桁まで同じ断面を通す。
+				if (b.arc - a.arc < 2.5)
+				{
+					if (!a.supported) { depths[i] = a.depth = b.depth; }
+					else if (!b.supported) { depths[i] = b.depth = a.depth; }
+				}
+				for (size_t j = path.pieceAt(a.arc); j < path.pieces.size() && path.pieces[j].start < b.arc; ++j)
+				{
+					const auto& piece = path.pieces[j];
+					const auto& first = piece.reverse ? b : a;
+					const auto& last = piece.reverse ? a : b;
+					index[piece.edge->id].spans << GirderSpan{ piece.local(first.arc), piece.local(last.arc),
+						depths[i], first.depth, last.depth };
+				}
+				// 閉断面には支点の横桁だけを置く。開断面は中間を対傾構で結ぶ。
+				if (count == 2) { continue; }
+				const int bays = static_cast<int>(Ceil((b.arc - a.arc) / 7.5));
+				for (int j = 1; j < bays; ++j)
+				{
+					const double station = a.arc + (b.arc - a.arc) * j / bays;
+					const auto& piece = path.pieces[path.pieceAt(station)];
+					index[piece.edge->id].frames << Frame{ piece.local(station), false, false };
+				}
+			}
+		}
 
 		/// @brief 1 か所の支え方と費用。
 		struct Support
@@ -566,7 +749,7 @@ namespace PierLayout
 		for (const int id : removed) { network.removeObject(id); }
 		targets.remove_if([&](int id) { return roads.getEdge(id)->tunnel; });
 
-		const Surfaces surfaces{network, world, targets};
+		const Surfaces surfaces{network, &world, targets};
 		Array<Plan> plans(targets.size());
 		constexpr size_t kBatch = 64;
 		ParallelJobs::run(static_cast<int>((targets.size() + kBatch - 1) / kBatch), [&](int batch)
@@ -622,7 +805,7 @@ namespace PierLayout
 	}
 }
 
-BridgeLayout::Index BridgeLayout::buildIndex(const RoadNetwork& network)
+BridgeLayout::Index BridgeLayout::buildIndex(const RoadNetwork& network, const World* world)
 {
 	using namespace Detail;
 	Index index;
@@ -631,15 +814,19 @@ BridgeLayout::Index BridgeLayout::buildIndex(const RoadNetwork& network)
 	{
 		if (object.id < 0 || object.type != RoadObjectType::Pier) { continue; }
 		index[object.parentEdgeId].piers << object.id;
-		if (PierLayout::isPortal(object)) { seeds << object.parentEdgeId; }
 	}
-
+	for (const auto& edge : network.edges())
+	{
+		if (edge.id >= 0 && roadDeck(edge)) { seeds << edge.id; }
+	}
+	const PierLayout::Surfaces surfaces{ network, world, seeds };
 	HashSet<int> visited;
 	for (const int id : seeds)
 	{
 		const auto* edge = network.getEdge(id);
-		if (!edge || !eligible(*edge) || visited.contains(id)) { continue; }
+		if (!edge || visited.contains(id)) { continue; }
 		const Alignment path{ network, *edge, visited };
+		if (path.pieces.isEmpty()) { continue; }
 		Array<Bearing> bearings;
 		for (const auto& piece : path.pieces)
 		{
@@ -653,12 +840,11 @@ BridgeLayout::Index BridgeLayout::buildIndex(const RoadNetwork& network)
 				const Vec2 offset{ left - section.left, right - section.rightEdge };
 				// 対向する両構面を支える柱が必要。普通の門型は下の道に合わせた位置に立つ。
 				constexpr double kBearingAllowance = .60;
-				const bool supportsSides = PierLayout::isPortal(pier) && Max(Abs(offset.x), Abs(offset.y)) <= kBearingAllowance;
-				bearings << Bearing{ station, offset, supportsSides };
+				const bool supportsSides = eligible(*edge) && PierLayout::isPortal(pier) && Max(Abs(offset.x), Abs(offset.y)) <= kBearingAllowance;
+				bearings << Bearing{ station, offset, supportsSides, &pier };
 			}
 		}
 		bearings.sort_by([](const Bearing& a, const Bearing& b) { return a.station < b.station; });
-		bool assembled = false;
 		// 長い中央径間と二つの側径間を先に照合し、側径間だけを独立した橋と誤認しない。
 		for (size_t first = 0; first + 1 < bearings.size(); ++first)
 		{
@@ -684,21 +870,18 @@ BridgeLayout::Index BridgeLayout::buildIndex(const RoadNetwork& network)
 				}
 				const Array<Bearing> unit(bearings.begin() + first, bearings.begin() + last + 1);
 				Assembly{ path, index, unit }.build(design);
-				assembled = true;
 				first = last - 1;
 				break;
 			}
 		}
-		if (assembled)
+		for (const auto& piece : path.pieces)
 		{
-			for (const auto& piece : path.pieces)
-			{
-				auto& layout = index[piece.edge->id];
-				layout.progressA = piece.stationOf(0) / path.length;
-				layout.progressB = piece.stationOf(piece.curve.totalLength) / path.length;
-				layout.reinforced.sort();
-			}
+			auto& layout = index[piece.edge->id];
+			layout.progressA = piece.stationOf(0) / path.length;
+			layout.progressB = piece.stationOf(piece.curve.totalLength) / path.length;
+			layout.reinforced.sort();
 		}
+		PierLayout::sizeGirders(network, path, bearings, surfaces, world, index);
 	}
 	return index;
 }

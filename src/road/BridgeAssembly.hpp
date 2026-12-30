@@ -65,10 +65,14 @@ namespace BridgeLayout::Detail
 		}
 	};
 
+	[[nodiscard]] inline bool roadDeck(const RoadEdge& edge)
+	{
+		return edge.useElevation && !edge.tunnel && edge.hasRoadLanes() && !edge.hasRailLanes();
+	}
+
 	[[nodiscard]] inline bool eligible(const RoadEdge& edge)
 	{
-		return edge.useElevation && !edge.tunnel && edge.hasRoadLanes() && !edge.hasRailLanes()
-			&& edge.lanes.size() >= 2 && edge.totalWidth() >= kMinimumWidth;
+		return roadDeck(edge) && edge.lanes.size() >= 2 && edge.totalWidth() >= kMinimumWidth;
 	}
 
 	/// @brief 交差点、トンネル、急な折れ、施工対象の境界で止める。閉路には両岸がない。
@@ -89,7 +93,7 @@ namespace BridgeLayout::Detail
 					if (node->attachments.size() != 2) { break; }
 					const auto& links = node->attachments;
 					const auto* next = network.getEdge(links[links.front().edgeId == current->id ? 1 : 0].edgeId);
-					if (!next || !eligible(*next) || visited.contains(next->id)) { break; }
+					if (!next || !roadDeck(*next) || eligible(*next) != eligible(seed) || visited.contains(next->id)) { break; }
 					const auto active = [](const RoadEdge& edge)
 					{
 						return edge.edgeState == EdgeState::UnderConstruction || edge.edgeState == EdgeState::Planned;
@@ -156,6 +160,7 @@ namespace BridgeLayout::Detail
 		double station;
 		Vec2 offset;
 		bool supportsSides;
+		const RoadObject* pier;
 	};
 
 	/// @brief 弦・横梁・斜材が共有する左右の節点。異なる高さの列も同じ接続規則で結ぶ。

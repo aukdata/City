@@ -129,7 +129,7 @@ void RoadRenderer::preloadFallbacks(const RoadNetwork& network,const World& worl
 	for(size_t i=0;i<overviewKeys.size();++i) { uploadOverview(overviewKeys[i],overviews[i]); overviews[i].clear(); }
 	DBG_LOG(U"[RoadFallback] overviewMs={:.2f}"_fmt(timer.msF()-commitMs));
 	DBG_LOG(U"[RoadOverview] batches={} sources={}"_fmt(m_overviewBatches.size(), m_overviewSources.size()));
-	synchronizeSpatialIndex(network);
+	synchronizeSpatialIndex(network, &world);
 	m_cacheBuildStats={};
 }
 
@@ -151,7 +151,7 @@ void RoadRenderer::render(const RoadNetwork& network, const World& world,
 	Profiler::EnableAssetCreationWarning(false);
 
 	synchronizeTerrainChanges(world, network);
-	synchronizeSpatialIndex(network);
+	synchronizeSpatialIndex(network, &world);
 	drawOverview(frustum, cameraPos);
 	drawPowerLines(cameraPos);
 	// ---- エッジ描画（端をノード半幅分カット）----
@@ -282,7 +282,7 @@ void RoadRenderer::render(const RoadNetwork& network, const World& world,
 /// @brief Invalidate every road crossing an edited chunk, including roads whose endpoints are outside.
 void RoadRenderer::synchronizeTerrainChanges(const World& world, const RoadNetwork& network)
 {
-	synchronizeSpatialIndex(network);
+	synchronizeSpatialIndex(network, &world);
 	for (const Chunk* chunk : world.getActiveChunks())
 	{
 		if (!chunk) { continue; }
@@ -550,7 +550,7 @@ namespace
 	/// @brief Preserve negative grid coordinates without shifting a negative signed value.
 	int64 spatialKey(int x,int z) { return static_cast<int64>((static_cast<uint64>(static_cast<uint32>(x))<<32)|static_cast<uint32>(z)); }
 }
-void RoadRenderer::synchronizeSpatialIndex(const RoadNetwork& network)
+void RoadRenderer::synchronizeSpatialIndex(const RoadNetwork& network, const World* world)
 {
 	if(m_spatialNetwork!=&network || m_indexedEdges>network.edges().size() || m_indexedNodes>network.nodes().size())
 	{
@@ -582,7 +582,8 @@ void RoadRenderer::synchronizeSpatialIndex(const RoadNetwork& network)
 	};
 	for(size_t i=m_indexedEdges;i<network.edges().size();++i) { if(network.edges()[i].id>=0) { m_dirtySpatialEdges.insert(network.edges()[i].id); } }
 	for(size_t i=m_indexedNodes;i<network.nodes().size();++i) { if(network.nodes()[i].id>=0) { m_dirtySpatialNodes.insert(network.nodes()[i].id); } }
-	synchronizeBridgeLayout(network);
+	if (world) { synchronizeBridgeLayout(network, *world); }
+	else if (!m_dirtySpatialEdges.empty()) { m_bridgeNextEdge = -1; } // 信号検索だけなら次の描画時に地盤高を参照する。
 	for(int id:m_dirtySpatialEdges) { index(id,false); }for(int id:m_dirtySpatialNodes) { index(id,true); }
 	m_dirtySpatialEdges.clear();m_dirtySpatialNodes.clear();m_indexedEdges=network.edges().size();m_indexedNodes=network.nodes().size();
 }

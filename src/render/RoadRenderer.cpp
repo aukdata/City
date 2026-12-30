@@ -37,20 +37,13 @@ namespace
 }
 
 /// @brief 通常は O(1)。編集時だけ橋脚と部材を再索引し、同じ橋の別エッジでも内容の変わったキャッシュを外す。
-void RoadRenderer::synchronizeBridgeLayout(const RoadNetwork& network)
+void RoadRenderer::synchronizeBridgeLayout(const RoadNetwork& network, const World& world)
 {
-	bool dirty = m_bridgeNextEdge != network.nextEdgeId() || m_bridgeObjectCount != network.objects().size();
-	if (!dirty)
-	{
-		for (const int id : m_dirtySpatialEdges)
-		{
-			const auto* edge = network.getEdge(id);
-			if ((edge && edge->useElevation) || m_bridgeLayout.contains(id)) { dirty = true; break; }
-		}
-	}
-	if (!dirty) { return; }
+	// 下道だけの追加・撤去・地形編集でも、交差する高架の使える桁高が変わる。
+	if (m_dirtySpatialEdges.empty() && m_bridgeNextEdge == network.nextEdgeId()
+		&& m_bridgeObjectCount == network.objects().size()) { return; }
 	const Stopwatch timer{ StartImmediately::Yes };
-	auto next = BridgeLayout::buildIndex(network);
+	auto next = BridgeLayout::buildIndex(network, &world);
 	const auto invalidate = [&](int id, bool boundsChanged)
 	{
 		m_pierMeshCache.erase(id);
@@ -272,10 +265,10 @@ void RoadRenderer::drawEdge(const RoadEdge& edge, const RoadNetwork& network,
 				const auto* object = network.getObject(id);
 				if (!object) { continue; }
 				const Vec3 pos = PierLayout::deckCentre(edge, *curve, object->arcPos);
-				const double top = pos.y + kRoadSurfaceLift - BridgeLayout::kBearingDepth;
+				const double top = pos.y + kRoadSurfaceLift - layout.seatDepth(object->arcPos);
 				constexpr double kMinimumHeight = .35;
 				if (top < world.sampleHeight(static_cast<float>(pos.x), static_cast<float>(pos.z)) + kMinimumHeight) { continue; }
-				BridgeStructure::append(geometry.deck, BridgeStructure::support(edge, *curve, *object, world, top));
+				BridgeStructure::append(geometry.deck, BridgeStructure::support(edge, *curve, *object, world, layout));
 			}
 			auto& batches = m_pierMeshCache[edge.id];
 			if (!geometry.deck.indices.isEmpty()) { batches << PartLodBatch{ Mesh{ geometry.deck }, ColorF{ 1 }, &m_constructionConcrete }; }
@@ -584,7 +577,7 @@ void RoadRenderer::drawNodeCapWireframe(const RoadNetwork& network, int nodeId, 
 void RoadRenderer::renderWireframes(const RoadNetwork& network, const World& world,
                                      const ViewFrustum& frustum, Vec3 cameraPos)
 {
-	synchronizeSpatialIndex(network);
+	synchronizeSpatialIndex(network, &world);
 	// Only planned edges and their junctions draw a wireframe; most frames have none.
 	if (!m_plannedNearby)
 	{

@@ -144,7 +144,7 @@ namespace
 		context.expect(bare.steel.indices.isEmpty() && !towers.steel.indices.isEmpty() && rigged.steel.indices.size() > towers.steel.indices.size(),
 			U"Foundations precede towers, which precede main cables");
 		context.expect(half.steel.indices.size() > rigged.steel.indices.size() && half.steel.indices.size() < complete.steel.indices.size()
-			&& half.deck.indices.size() * 2 == complete.deck.indices.size(), U"Deck and attached members advance with construction");
+			&& half.deck.indices.size() * 2 == complete.deck.indices.size() + 4, U"Deck and attached members advance with construction");
 		const double length = measure(roads);
 		for (const int objectId : layout.piers)
 		{
@@ -292,8 +292,9 @@ namespace
 		const auto& edge = *roads.getEdge(above);
 		const auto curve = *roads.getBezier(above);
 		const auto& street = *roads.getEdge(below);
-		const auto layout = BridgeLayout::buildIndex(roads);
-		const auto geometry = BridgeStructure::build(edge, curve, BridgeLayout::at(layout, above), 0, curve.totalLength);
+		const auto layout = BridgeLayout::buildIndex(roads, &world);
+		const auto& structure = BridgeLayout::at(layout, above);
+		const auto geometry = BridgeStructure::build(edge, curve, structure, 0, curve.totalLength);
 		const double low = ground + lower + kRoadSurfaceLift, high = low + gap;
 		constexpr double kRequired = 4.7, kTolerance = .001;
 		int checked = 0;
@@ -301,7 +302,8 @@ namespace
 		{
 			if (pier.id < 0 || pier.parentEdgeId != above || !PierLayout::isPortal(pier)) { continue; }
 			++checked;
-			const auto mesh = BridgeStructure::support(edge, curve, pier, world, high - BridgeLayout::kBearingDepth);
+			const double seat = high - structure.seatDepth(pier.arcPos);
+			const auto mesh = BridgeStructure::support(edge, curve, pier, world, structure);
 			double soffit = Math::Inf, beamTop = -Math::Inf;
 			for (const auto& v : mesh.vertices)
 			{
@@ -311,11 +313,11 @@ namespace
 			}
 			context.expect(soffit - low >= kRequired - kTolerance && beamTop - soffit >= .90 - kTolerance,
 				U"Portal {} at {:.2f} m leaves {:.3f} m over lower road {:.1f} m (gap {:.1f} m)"_fmt(pier.id, pier.arcPos, soffit - low, lower, gap));
-			context.expect(beamTop <= high - .24 && beamTop >= high - BridgeLayout::kBearingDepth - kTolerance,
+			context.expect(beamTop <= high - .24 && beamTop >= seat - kTolerance,
 				U"The crosshead supports the girders without entering the upper slab");
 			if (gap >= 10)
 			{
-				context.expectNear(beamTop, high - BridgeLayout::kBearingDepth, kTolerance, U"Normal headroom preserves the original seat");
+				context.expectNear(beamTop, seat, kTolerance, U"With normal headroom, bearings sit on the full-depth cap");
 				context.expectNear(beamTop - soffit, (pier.columnRight - pier.columnLeft) / 9., kTolerance, U"Keep the original beam depth");
 			}
 			for (const double offset : { -.7, 0., .7 })
@@ -342,6 +344,199 @@ namespace
 			{ return v.pos.y >= low + kRequired - kTolerance; }), U"Girder undersides also leave clearance");
 	}
 
+	/// @brief 共有支点を持つ異なる実支間。保存・分割と途中の交差を経ても桁と支承が連続することを実メッシュで確認。
+	void bridgeSoffit(TestContext& context)
+	{
+		World world;
+		world.reserveChunks();
+		constexpr float kGround = 20;
+		world.installChunkDirect({ 0, 0 }, HeightMapResult{ Grid<float>(HEIGHT_CELLS + 1, HEIGHT_CELLS + 1, kGround), kGround, kGround });
+		RoadNetwork roads;
+		const Vec3 a{ 400, 36, 400 }, b{ 500, 36, 400 };
+		const int id = *roads.addEdge(roads.addNode(a), roads.addNode(b), a.lerp(b, 1. / 3), a.lerp(b, 2. / 3), RoadType::Arterial, 2);
+		auto& edge = *roads.getEdge(id);
+		edge.useElevation = true;
+		edge.edgeState = EdgeState::UnderConstruction;
+		for (const float arc : { 10.f, 40.f, 90.f })
+		{
+			RoadObject pier;
+			pier.parentEdgeId = id;
+			pier.arcPos = arc;
+			roads.addObject(pier);
+		}
+		const auto original = BridgeLayout::buildIndex(roads, &world);
+		const auto& layout = BridgeLayout::at(original, id);
+		const auto curve = *roads.getBezier(id);
+		const auto full = BridgeStructure::build(edge, curve, layout, 0, curve.totalLength);
+		const auto half = BridgeStructure::build(edge, curve, layout, 0, 50);
+		context.expect(layout.count >= 4 && layout.spans.size() == 4 && !full.girders.indices.isEmpty(),
+			U"Wide deck carries multiple girders across four physical spans");
+		context.expect(full.girders.indices.size() < 7000 && half.girders.indices.size() < full.girders.indices.size()
+			&& half.girders.vertices.all([](const auto& v) { return v.pos.x <= 450.01f; }),
+			U"Only erected frames and flanges are drawn, with bounded tessellation");
+		context.expect(layout.seatDepth(65) > layout.seatDepth(25) + .8 && layout.seatDepth(25) > 1.8,
+			U"Longer spans have a deeper section even on the same road");
+		for (const int object : layout.piers)
+		{
+			const auto& pier = *roads.getObject(object);
+			const double seat = a.y + kRoadSurfaceLift - layout.seatDepth(pier.arcPos);
+			const auto mesh = BridgeStructure::support(edge, curve, pier, world, layout);
+			int pads = 0;
+			for (const auto& vertex : full.girders.vertices)
+			{
+				if (vertex.normal.y > -.99 || Abs(vertex.pos.y - seat) > .001 || Abs(vertex.pos.x - a.x - pier.arcPos) > .5) { continue; }
+				++pads;
+				context.expect(hitsPortal(mesh, Vec3{ vertex.pos } + Vec3{ 0, .05, 0 }, { 0, -1, 0 }, .06),
+					U"Every corner of each bearing lands on the actual crosshead");
+			}
+			context.expectEqual(pads, layout.count * 4, U"Exactly one pad under each girder");
+			context.expect(full.girders.vertices.any([&](const auto& v)
+			{
+				return v.normal.y < -.9 && Abs(v.pos.x - a.x - pier.arcPos) < .001 && Abs(v.pos.y - seat - BridgeLayout::kPadHeight) < .001;
+			}), U"Flange meets bearing top");
+		}
+		const FilePath file = U"TestResults/ordinary_girders.bin";
+		RoadNetwork loaded;
+		const bool restored = RoadBinary::writeGlobal(file, roads) && RoadBinary::readGlobal(file, loaded);
+		context.expect(restored, U"Ordinary supports survive a real save");
+		if (!restored) { return; }
+		const auto saved = BridgeLayout::buildIndex(loaded, &world);
+		context.expect(BridgeLayout::at(saved, id) == layout, U"Restore reconstructs identical span, depth, bearing and frame data");
+		const int joint = loaded.splitEdgeAt(id, 58.f);
+		context.expect(joint >= 0, U"Split through the longer span");
+		if (joint < 0) { return; }
+		const auto children = loaded.getNode(joint)->edgeIds();
+		for (const int child : children) { loaded.getEdge(child)->edgeState = EdgeState::Open; }
+		const auto split = BridgeLayout::buildIndex(loaded, &world);
+		size_t frames = 0;
+		for (const int child : children)
+		{
+			const auto& part = BridgeLayout::at(split, child);
+			const auto* road = loaded.getEdge(child);
+			const auto path = *loaded.getBezier(child);
+			frames += part.frames.size();
+			const double seam = road->nodeA == joint ? 0. : path.totalLength;
+			context.expectNear(part.seatDepth(seam), layout.seatDepth(58), .002, U"Both sides keep the original depth at the split");
+			const auto built = BridgeStructure::build(*road, path, part, 0, path.totalLength);
+			context.expect(built.girders.vertices.any([&](const auto& v)
+			{
+				return Abs(v.pos.x - 458.) < .005 && Abs(v.pos.y - (a.y - 2.82)) < .002;
+			}), U"Both meshes reach the same flange at the new node");
+		}
+		context.expectEqual(frames, layout.frames.size(), U"No false transverse frame or duplicate pad at the split");
+
+		const Vec3 p{ 465, 30, 350 }, q{ 465, 30, 450 };
+		const int low = *roads.addEdge(roads.addNode(p), roads.addNode(q), p.lerp(q, 1. / 3), p.lerp(q, 2. / 3), RoadType::LocalRoad, 2);
+		roads.getEdge(low)->useElevation = true;
+		const auto crossing = BridgeLayout::buildIndex(roads, &world);
+		const auto& shallow = BridgeLayout::at(crossing, id);
+		const auto above = BridgeStructure::build(*roads.getEdge(id), curve, shallow, 0, curve.totalLength);
+		context.expect(above.girders.vertices.all([&](const auto& v)
+		{
+			return Abs(v.pos.x - p.x) > 5 || v.pos.y >= p.y + kRoadSurfaceLift + PierLayout::kPortalClearance;
+		}), U"Six metres between crossing decks leave headroom under the flange and diagonals");
+		context.expect(shallow.seatDepth(25) > shallow.seatDepth(65) + .4, U"Only the crossing span is constrained");
+		const auto& narrow = BridgeLayout::at(crossing, low);
+		context.expect(narrow.count == 2 && narrow.frames.all([](const auto& f) { return f.support; }),
+			U"Narrow twin closed sections have no open-web bracing");
+
+		// 下道が平行で、単柱の基礎には掛からず、張り出した梁の端だけが車道に掛かる。
+		const Vec3 r{ 385, 30, 407 }, s{ 515, 30, 407 };
+		const int side = *roads.addEdge(roads.addNode(r), roads.addNode(s), r.lerp(s, 1. / 3), r.lerp(s, 2. / 3), RoadType::LocalRoad, 2);
+		roads.getEdge(side)->useElevation = true;
+		const auto parallel = BridgeLayout::buildIndex(roads, &world);
+		const auto& constrained = BridgeLayout::at(parallel, id);
+		for (const int object : constrained.piers)
+		{
+			const auto& pier = *roads.getObject(object);
+			const auto mesh = BridgeStructure::support(*roads.getEdge(id), curve, pier, world, constrained);
+			for (const double dz : { 4.5, 5.5, 6.5, 7.5 })
+			{
+				const Vec3 from{ a.x + pier.arcPos, r.y + kRoadSurfaceLift, a.z + dz };
+				context.expect(!hitsPortal(mesh, from, { 0, 1, 0 }, PierLayout::kPortalClearance - .001),
+					U"Flared crosshead above the adjacent lane leaves clearance at {} m"_fmt(dz));
+			}
+		}
+	}
+
+	/// @brief 節点の路面切り口と橋脚位置が異なる直進接続。下から見た床版と端部の支持を検証する。
+	void bridgeApproachSupports(TestContext& context)
+	{
+		World world;
+		world.reserveChunks();
+		world.installChunkDirect({ 0, 0 }, HeightMapResult{ Grid<float>(HEIGHT_CELLS + 1, HEIGHT_CELLS + 1, 30.f), 30, 30 });
+		RoadNetwork roads;
+		const auto road = [&](int a, int b)
+		{
+			const auto p = roads.getNode(a)->position, q = roads.getNode(b)->position;
+			const int id = *roads.addEdge(a, b, p.lerp(q, 1. / 3), p.lerp(q, 2. / 3), RoadType::Expressway, 2);
+			roads.getEdge(id)->designGrade = true;
+			return id;
+		};
+		const int a = roads.addNode({ 300, 34, 200 }), b = roads.addNode({ 340, 34, 200 });
+		const int near = road(a, roads.addNode({ 200, 34, 200 }));
+		const int id = road(a, b);
+		const int far = road(b, roads.addNode({ 440, 34, 200 }));
+		roads.getEdge(id)->useElevation = true;
+		for (const int section : { near, id, far })
+		{
+			auto& edge = *roads.getEdge(section);
+			edge.cutoffA = edge.cutoffB = 5;
+		}
+		const auto curve = *roads.getBezier(id);
+		const auto [start, end] = BridgeStructure::limits(roads, *roads.getEdge(id), curve);
+		context.expectNear(start, 0., .001, U"Straight approach reaches the near node");
+		context.expectNear(end, 40., .001, U"Straight approach reaches past the road cutoff");
+		for (const bool hasPier : { false, true })
+		{
+			if (hasPier)
+			{
+				RoadObject pier;
+				pier.parentEdgeId = id;
+				pier.arcPos = 38.6f;
+				roads.addObject(pier);
+			}
+			const auto index = BridgeLayout::buildIndex(roads, &world);
+			const auto& layout = BridgeLayout::at(index, id);
+			const auto& edge = *roads.getEdge(id);
+			auto mesh = BridgeStructure::build(edge, curve, layout, start, end);
+			for (const int object : layout.piers)
+			{
+				BridgeStructure::append(mesh.deck, BridgeStructure::support(edge, curve, *roads.getObject(object), world, layout));
+			}
+			int missing = 0;
+			for (double x = 295.125; x < 345; x += .25)
+			{
+				for (const double z : { 197., 200., 203. })
+				{
+					missing += !hitsPortal(mesh.deck, { x, 33., z }, { 0, 1, 0 }, 1.1);
+				}
+			}
+			context.expectEqual(missing, 0, U"Slab underside continues between both ground cut mouths");
+			int supported = 0, seats = 0;
+			for (const auto& frame : layout.frames)
+			{
+				if (!frame.support) { continue; }
+				++supported;
+				seats += frame.abutment;
+				const double seat = 34 + kRoadSurfaceLift - layout.seatDepth(frame.arc);
+				int corners = 0;
+				for (const auto& v : mesh.girders.vertices)
+				{
+					if (v.normal.y > -.99 || Abs(v.pos.y - seat) > .001 || Abs(v.pos.x - 300 - frame.arc) > .5) { continue; }
+					corners += hitsPortal(mesh.deck, Vec3{ v.pos } + Vec3{ 0, .03, 0 }, { 0, -1, 0 }, .05);
+				}
+				context.expectEqual(corners, layout.count * 4, U"Every end bearing meets an actual seat");
+			}
+			context.expectEqual(supported, 2, U"Both ends supported exactly once");
+			context.expectEqual(seats, hasPier ? 1 : 2, U"Reuse the support inside the road cutoff");
+		}
+		road(a, roads.addNode({ 300, 34, 110 }));
+		roads.getEdge(id)->cutoffA = 5;
+		context.expectNear(BridgeStructure::limits(roads, *roads.getEdge(id), curve).first, 5., .001,
+			U"Keep the girder out of an actual intersecting road");
+	}
+
 	void bridgePortalClearance(TestContext& context)
 	{
 		World world;
@@ -365,6 +560,8 @@ void registerMountainRoadTests(TestRunner& runner)
 	runner.add(U"MountainRoad.BridgeFallback", bridgeFallback);
 	runner.add(U"MountainRoad.BridgeSite", bridgeSite);
 	runner.add(U"MountainRoad.BridgePortalClearance", bridgePortalClearance);
+	runner.add(U"MountainRoad.BridgeSoffit", bridgeSoffit);
+	runner.add(U"MountainRoad.BridgeApproachSupports", bridgeApproachSupports);
 	runner.add(U"MountainRoad.CablePassingCameraGpu",[](TestContext& context)
 	{
 		const FilePath directory=FileSystem::CurrentDirectory();

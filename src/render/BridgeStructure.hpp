@@ -22,11 +22,17 @@ namespace BridgeStructure
 		mesh.indices << TriangleIndex32{n,n+1,n+2} << TriangleIndex32{n,n+2,n+3};
 	}
 	/// @param columnOffset 柱の中心を床版の中心から横へずらす量 [m]（右が正）。梁は床版の中心に残す。
-	inline MeshData pier(Vec3 position,Vec3 right,double ground,double top,double roadWidth,double fraction=1,double columnOffset=0)
+	inline MeshData pier(Vec3 position,Vec3 right,double ground,double top,double roadWidth,double fraction=1,double columnOffset=0,
+		double minimumSoffit = -Math::Inf)
 	{
 		MeshData mesh;const Vec3 along{-right.z,0,right.x};
 		auto point=[&](double x,double y,double z){return Vec3{position.x,y,position.z}+right*x+along*z;};
-		const double height=Max(.5,top-ground),cap=Min(.95,height*.2),columnTop=top-cap;
+		const double height = Max(.5, top - ground);
+		const double normalCap = Min(.95, height * .2);
+		// 単柱でも梁の端だけが下道に掛かる。余裕がなければ桁と一体の横梁とする。
+		const double columnTop = Min(top, Max(top - normalCap, minimumSoffit));
+		const double cap = Max(top - columnTop, Min(normalCap, PierLayout::kMinimumBeamDepth));
+		top = columnTop + cap;
 		auto ringAt=[&](double x,double y,double width,double depth)
 		{
 			const double w=width*.5,d=depth*.5,chamfer=.16;
@@ -51,7 +57,7 @@ namespace BridgeStructure
 		if(poured>.01) join(ring(ground+.15,2.45,1.85),ring(ground+.15+columnHeight*poured,2.1,1.65));
 		if(fraction>=.99)
 		{
-			const double crosshead=Clamp(roadWidth*.78,3.6,12.0);
+			const double crosshead = Max(3.6, roadWidth - 1.0); // 外桁支承まで受ける。
 			join(ring(columnTop,2.1,1.65),ringAt(0,columnTop+cap*.65,crosshead,2.0));
 			join(ringAt(0,columnTop+cap*.65,crosshead,2.0),ringAt(0,top,crosshead,2.0));
 		}
@@ -61,7 +67,8 @@ namespace BridgeStructure
 	/// @param position 床版の中心。@param columnLeft,columnRight 柱の中心の横位置 [m]。@param grounds 左右の柱の地面の高さ。
 	/// @param centreGround 床版中央直下の地盤高。@param columnHeight 下の道路の高さから求めた柱高。
 	inline MeshData portal(Vec3 position, Vec3 right, std::pair<double, double> grounds, double top,
-		double columnLeft, double columnRight, double centreGround, double fraction = 1, double scale = 1, double columnHeight = -1)
+		double columnLeft, double columnRight, double centreGround, double fraction = 1, double scale = 1, double columnHeight = -1, double seatHalfWidth = 0,
+		double minimumSoffit = -Math::Inf)
 	{
 		MeshData mesh;const Vec3 along{-right.z,0,right.x};
 		auto box=[&](double left,double rightEdge,double bottom,double upper,double halfDepth)
@@ -74,7 +81,7 @@ namespace BridgeStructure
 		};
 		const double columnHalf = .8 * scale, depthHalf = .85 * scale, footing = BridgeLayout::kFootingHalf * scale;
 		const double beam = PierLayout::beamDepth(columnRight - columnLeft, scale);
-		const double minimum = centreGround + Max(PierLayout::kPortalClearance, columnHeight);
+		const double minimum = Max(minimumSoffit, centreGround + Max(PierLayout::kPortalClearance, columnHeight));
 		// 桁下に梁のせいを取れないときは主桁と一体の横梁にし、下端を沓座、上端を床版下面までに収める。
 		const double soffit = Min(top, Max(top - beam, minimum));
 		const double beamTop = Max(top, soffit + PierLayout::kMinimumBeamDepth);
@@ -87,58 +94,42 @@ namespace BridgeStructure
 				box(x - columnHalf, x + columnHalf, ground + .1, ground + .1 + Max(.2, soffit - ground - .1) * poured, depthHalf - .05);
 			}
 		}
-		if (fraction >= .99) { box(columnLeft - columnHalf - .2, columnRight + columnHalf + .2, soffit, beamTop, depthHalf + .1); }
+		if (fraction >= .99)
+		{
+			box(Min(columnLeft - columnHalf - .2, -seatHalfWidth), Max(columnRight + columnHalf + .2, seatHalfWidth),
+				soffit, beamTop, depthHalf + .1);
+		}
 		return mesh;
 	}
 	/// @brief 配置済みの橋脚を、単柱か門型かに応じて作る。
-	inline MeshData support(const RoadEdge& edge,const CubicBezier& curve,const RoadObject& object,const World& world,double top,double fraction=1)
+	inline MeshData support(const RoadEdge& edge,const CubicBezier& curve,const RoadObject& object,const World& world,double top,double fraction=1,
+		double minimumSoffit = -Math::Inf)
 	{
 		const Vec3 centre=PierLayout::deckCentre(edge,curve,object.arcPos),right=tangentToRight(curve.tangentAt(Clamp(object.arcPos,0.0f,curve.totalLength)));
 		const auto groundAt=[&](Vec3 p){return static_cast<double>(world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z)));};
-		if(PierLayout::isPortal(object))
-		{
-			return portal(centre,right,{groundAt(centre+right*object.columnLeft),groundAt(centre+right*object.columnRight)},top,object.columnLeft,object.columnRight,groundAt(centre),fraction,object.scale,object.heightOverride);
-		}
 		const auto [left,rightEdge]=edge.structuralSpanAt(curve.totalLength>0 ? Clamp(object.arcPos/curve.totalLength,0.0f,1.0f) : 0.0f);
-		return pier(centre,right,groundAt(centre+right*object.columnLeft),top,rightEdge-left,fraction,object.columnLeft);
-	}
-	/// @param span 弧長 [m] → 構造の左端・右端（道路中心からの横位置、右が正）。桁は床版の幅と中心に合わせる。
-	template<class Span>
-	inline MeshData girdersAlong(const CubicBezier& curve,Span span,double endArc,double startArc=0)
-	{
-		MeshData mesh;
-		for(double arc=startArc;arc<endArc-.01;arc+=5)
+		if (PierLayout::isPortal(object))
 		{
-			const double next=Min(endArc,arc+5);
-			const Vec3 rightA=tangentToRight(curve.tangentAt(static_cast<float>(arc))),rightB=tangentToRight(curve.tangentAt(static_cast<float>(next)));
-			const auto [leftA,rightEdgeA]=span(arc);const auto [leftB,rightEdgeB]=span(next);
-			const double centerA=(leftA+rightEdgeA)*.5,centerB=(leftB+rightEdgeB)*.5,widthA=rightEdgeA-leftA,widthB=rightEdgeB-leftB;
-			const Vec3 baseA=curve.positionAt(static_cast<float>(arc)),baseB=curve.positionAt(static_cast<float>(next));
-			const Vec3 right=tangentToRight(curve.tangentAt(static_cast<float>((arc+next)*.5)));
-			for(double girderSide:{-1.0,1.0})
-			{
-				const Vec3 a=baseA+rightA*(centerA+girderSide*widthA*.27),b=baseB+rightB*(centerB+girderSide*widthB*.27);
-				for(const auto& layer:std::array<Vec3,3>{Vec3{.46,.10,-1.12},Vec3{.12,.86,-.65},Vec3{.46,.10,-.20}})
-				{
-					const Vec3 p=a+Vec3{0,layer.z,0},q=b+Vec3{0,layer.z,0};
-					const Vec3 side=right*layer.x*.5,up{0,layer.y*.5,0};
-					quad(mesh,p-side-up,q-side-up,q-side+up,p-side+up);
-					quad(mesh,q+side-up,p+side-up,p+side+up,q+side+up);
-					quad(mesh,p-side+up,q-side+up,q+side+up,p+side+up);
-					quad(mesh,q-side-up,p-side-up,p+side-up,q+side-up);
-					quad(mesh,p-side-up,p-side+up,p+side+up,p+side-up);
-					quad(mesh,q+side-up,q+side+up,q-side+up,q-side-up);
-				}
-			}
+			return portal(centre, right, { groundAt(centre + right * object.columnLeft), groundAt(centre + right * object.columnRight) },
+				top, object.columnLeft, object.columnRight, groundAt(centre), fraction, object.scale, object.heightOverride,
+				(rightEdge - left) * .5 - .5, minimumSoffit);
 		}
-		return mesh;
+		return pier(centre,right,groundAt(centre+right*object.columnLeft),top,rightEdge-left,fraction,object.columnLeft,minimumSoffit);
 	}
+	/// @brief 同じ支点から沓座と下道による梁下面の制限を取り出す。施工途中も完成後も同じ高さにする。
+	inline MeshData support(const RoadEdge& edge, const CubicBezier& curve, const RoadObject& object,
+		const World& world, const BridgeLayout::Edge& layout, double fraction = 1)
+	{
+		const double top = curve.positionAt(object.arcPos).y + kRoadSurfaceLift - layout.seatDepth(object.arcPos);
+		return support(edge, curve, object, world, top, fraction, layout.minimumSoffit(object.arcPos));
+	}
+
 	/// @brief 床版の下面と側面。路面の帯は上面だけなので、見上げたときに抜けないようここで閉じる。
 	/// @param span girdersAlong と同じ。
 	template<class Span>
-	inline MeshData deckAlong(const CubicBezier& curve,Span span,double endArc,double startArc=0)
+	inline MeshData deckAlong(const CubicBezier& curve,Span span,double endArc,double startArc=0, bool capA=false, bool capB=false)
 	{
-		constexpr double kTop=-.02,kBottom=-.24;
+		constexpr double kTop=-.02,kBottom=-BridgeLayout::kSlabBottom;
 		MeshData mesh;
 		for(double arc=startArc;arc<endArc-.01;arc+=5)
 		{
@@ -151,6 +142,8 @@ namespace BridgeStructure
 			quad(mesh,al+bottom,ar+bottom,br+bottom,bl+bottom);
 			quad(mesh,bl+bottom,bl+top,al+top,al+bottom);
 			quad(mesh,ar+bottom,ar+top,br+top,br+bottom);
+			if (capA && arc == startArc) { quad(mesh, al+bottom, al+top, ar+top, ar+bottom); }
+			if (capB && next == endArc) { quad(mesh, br+bottom, br+top, bl+top, bl+bottom); }
 		}
 		return mesh;
 	}
@@ -177,11 +170,205 @@ namespace BridgeStructure
 		quad(mesh, b+side-up, b+side+up, b-side+up, b-side-up);
 	}
 
-	/// @brief 地上交差点の中に橋桁が突き出さないよう、路面と同じ位置で止める。
+	/// @brief 床版中心を原点とする桁列。両端と中央で幅が変わっても桁番号を保つ。
+	struct Section
+	{
+		Vec3 centre, right;
+		double spacing, flange, depth;
+		int count;
+
+		[[nodiscard]] Vec3 axis(int i) const { return centre + right * ((i - (count - 1) * .5) * spacing); }
+
+		/// @brief 2 主桁は広い底板を持つ閉断面。多主桁は上下フランジとウェブの外周を一筆でたどる。
+		[[nodiscard]] std::array<Vec3, 12> profile(int i) const
+		{
+			const Vec3 p = axis(i);
+			const auto at = [&](double x, double d) { return p + right * x - Vec3{ 0, d, 0 }; };
+			const double w = .5 * flange;
+			if (count == 2)
+			{
+				return { at(-w, depth), at(-w * 1.28, .18), at(w * 1.28, .18), at(w, depth) };
+			}
+			const double web = Min(w * .32, .064), lip = Clamp(depth * .055, .075, .125);
+			const double shoulder = BridgeLayout::kSlabBottom + lip;
+			return { at(-w, depth), at(-w, depth - lip), at(-web, depth - lip), at(-web, shoulder),
+				at(-w, shoulder), at(-w, .18), at(w, .18), at(w, shoulder),
+				at(web, shoulder), at(web, depth - lip), at(w, depth - lip), at(w, depth) };
+		}
+	};
+
+	/// @brief 支承は沓座から下フランジまで。中間の対傾構は下フランジより上に収める。
+	inline void crossFrame(MeshData& mesh, const Section& section, bool solid, bool pads)
+	{
+		const Vec3 down{ 0, -1, 0 };
+		const Vec3 along{ -section.right.z, 0, section.right.x };
+		const double top = BridgeLayout::kSlabBottom + .09, bottom = section.depth - .12;
+		if (solid)
+		{
+			const Vec3 offset = down * ((top + bottom) * .5);
+			addMember(mesh, section.axis(0) + offset, section.axis(section.count - 1) + offset,
+				.26, bottom - top, along);
+		}
+		else
+		{
+			for (int i = 1; i < section.count; ++i)
+			{
+				const Vec3 a = section.axis(i - 1), b = section.axis(i);
+				addMember(mesh, a + down * top, b + down * bottom, .105, .095, along);
+				addMember(mesh, a + down * bottom, b + down * top, .105, .095, along);
+			}
+		}
+		if (section.count > 2)
+		{
+			// 外桁のウェブを、横桁・対傾構の取付位置で上下のフランジへつなぐ。
+			for (const int i : { 0, section.count - 1 })
+			{
+				const Vec3 p = section.axis(i);
+				addMember(mesh, p + down * BridgeLayout::kSlabBottom, p + down * (section.depth - .055),
+					solid ? .16 : .10, section.flange * .9, along);
+			}
+		}
+		if (!pads) { return; }
+		for (int i = 0; i < section.count; ++i)
+		{
+			const Vec3 p = section.axis(i) + down * (section.depth + BridgeLayout::kPadHeight * .5);
+			const double half = Min(.45, .56 * section.flange);
+			addMember(mesh, p - section.right * half, p + section.right * half, .72, BridgeLayout::kPadHeight, along);
+		}
+	}
+
+	/// @brief 橋端と施工中の切り口だけを塞ぐ。分割点や通常の断面間には内部の蓋を作らない。
+	inline void closeGirders(MeshData& mesh, const Section& section, bool atStart)
+	{
+		for (int i = 0; i < section.count; ++i)
+		{
+			const auto ring = section.profile(i);
+			const auto face = [&](int a, int b, int c, int d)
+			{
+				if (atStart) { quad(mesh, ring[a], ring[b], ring[c], ring[d]); }
+				else { quad(mesh, ring[d], ring[c], ring[b], ring[a]); }
+			};
+			if (section.count == 2) { face(0, 1, 2, 3); }
+			else { face(0, 1, 10, 11); face(2, 3, 8, 9); face(4, 5, 6, 7); }
+		}
+	}
+
+	/// @param span 弧長 [m] → 床版の左右端。各断面の向きと幅を個別に使い、曲線でも隣接する面を共有する。
+	template<class Span>
+	inline MeshData girdersAlong(const CubicBezier& curve, Span span, double endArc, double startArc = 0,
+		const BridgeLayout::Edge& layout = {})
+	{
+		MeshData mesh;
+		if (endArc <= startArc) { return mesh; }
+		const auto [left, right] = span((startArc + endArc) * .5);
+		const int count = layout.count ? layout.count : BridgeLayout::girderCount(right - left);
+		const auto section = [&](double arc, double depth)
+		{
+			const auto [a, b] = span(arc);
+			const double width = b - a;
+			const double overhang = count == 2 ? width * .26 : Min(1.35, width / (2 * count));
+			const double spacing = (width - 2 * overhang) / (count - 1);
+			const double flange = count == 2 ? spacing * .51 : Min(spacing * .36, .48 + .14 * depth);
+			const float station = static_cast<float>(arc);
+			const Vec3 lateral = tangentToRight(curve.tangentAt(station));
+			return Section{ curve.positionAt(station) + lateral * ((a + b) * .5), lateral, spacing, flange, depth, count };
+		};
+		const int sides = count == 2 ? 4 : 12;
+		const auto sweep = [&](const BridgeLayout::GirderSpan& run)
+		{
+			const double start = Max(run.start, startArc), end = Min(run.end, endArc);
+			if (end - start < .001) { return; }
+			const double length = run.end - run.start;
+			const int cuts = Max(1, static_cast<int>(Ceil(length / 7.5))) * 2;
+			Section previous = section(start, run.depthAt(start));
+			const bool first = start == startArc && (layout.terminalA || !layout.count || startArc > .001);
+			const bool last = end == endArc && (layout.terminalB || !layout.count || endArc < curve.totalLength - .001);
+			if (first || layout.reinforced.any([&](const auto& range) { return Abs(start - range.second) < .001; }))
+			{
+				closeGirders(mesh, previous, true);
+			}
+			const int from = static_cast<int>(Floor((start - run.start) * cuts / length));
+			double cursor = start;
+			for (int i = from + 1; i <= cuts && cursor < end; ++i)
+			{
+				double next = Min(end, run.start + length * i / cuts);
+				if (end - next < .001) { next = end; }
+				if (next - cursor < .001) { continue; }
+				const Section current = section(next, run.depthAt(next));
+				for (int j = 0; j < count; ++j)
+				{
+					const auto p = previous.profile(j), q = current.profile(j);
+					for (int k = 0; k < sides; ++k)
+					{
+						const int l = (k + 1) % sides;
+						quad(mesh, p[k], q[k], q[l], p[l]);
+					}
+				}
+				cursor = next;
+				previous = current;
+			}
+			if (last || layout.reinforced.any([&](const auto& range) { return Abs(end - range.first) < .001; }))
+			{
+				closeGirders(mesh, previous, false);
+			}
+		};
+		if (!layout.count) { sweep({ startArc, endArc, 1.17, 1.17, 1.17 }); }
+		else { for (const auto& run : layout.spans) { sweep(run); } }
+		for (const auto& frame : layout.frames)
+		{
+			if (frame.arc < startArc || frame.arc > endArc) { continue; }
+			const double depth = layout.seatDepth(frame.arc) - kRoadSurfaceLift - BridgeLayout::kPadHeight;
+			crossFrame(mesh, section(frame.arc, depth), frame.support, frame.pads);
+		}
+		return mesh;
+	}
+
+	/// @brief 地上側の舗装端から橋端までの床版下面。盛土を閉じる擁壁や法面は地形側に任せる。
+	inline void approachDeck(MeshData& mesh, Vec3 leftA, Vec3 rightA, Vec3 leftB, Vec3 rightB)
+	{
+		const Vec3 bottom{ 0, -BridgeLayout::kSlabBottom, 0 }, rim{ 0, -.08, 0 };
+		quad(mesh, leftA + bottom, rightA + bottom, rightB + bottom, leftB + bottom);
+		quad(mesh, leftB + bottom, leftB + rim, leftA + rim, leftA + bottom);
+		quad(mesh, rightA + bottom, rightA + rim, rightB + rim, rightB + bottom);
+	}
+
+	/// @brief 床版と同じ断面にある端支点だけを構築する。手前の盛土には沓座の背面を差し込む。
+	inline void abutments(MeshData& mesh, const RoadEdge& edge, const CubicBezier& curve,
+		const BridgeLayout::Edge& layout, double start, double end)
+	{
+		for (const auto& frame : layout.frames)
+		{
+			if (!frame.abutment || frame.arc < start || frame.arc > end) { continue; }
+			const float arc = static_cast<float>(frame.arc);
+			const Vec3 centre = PierLayout::deckCentre(edge, curve, arc);
+			const Vec3 right = tangentToRight(curve.tangentAt(arc));
+			const auto [a, b] = edge.structuralSpanAt(arc / curve.totalLength);
+			const double half = Max(.5, (b - a) * .5 - .5);
+			const double seat = centre.y + kRoadSurfaceLift - layout.seatDepth(frame.arc);
+			const double depth = BridgeLayout::kAbutmentDepth;
+			const double soffit = Min(seat, Max(seat - depth, frame.minimumSoffit));
+			const Vec3 p{ centre.x, soffit + depth * .5, centre.z };
+			addMember(mesh, p - right * half, p + right * half, 1.55, depth, right);
+		}
+		for (const bool atB : { false, true })
+		{
+			const auto& approach = atB ? layout.approachB : layout.approachA;
+			if (!approach || (atB ? end < curve.totalLength - .001 : start > .001)) { continue; }
+			const float arc = atB ? curve.totalLength : 0.f;
+			const Vec3 p = curve.positionAt(arc), right = tangentToRight(curve.tangentAt(arc));
+			const auto [a, b] = edge.structuralSpanAt(atB ? 1.f : 0.f);
+			if (atB) { approachDeck(mesh, p + right * a, p + right * b, approach->left, approach->right); }
+			else { approachDeck(mesh, approach->left, approach->right, p + right * a, p + right * b); }
+		}
+	}
+
+	/// @brief 一本道では橋台の節点まで桁を通す。分岐交差点では路面と同じ切り口で止める。
 	[[nodiscard]] inline std::pair<double, double> limits(const RoadNetwork& network, const RoadEdge& edge, const CubicBezier& curve)
 	{
-		const double a = !edge.tunnel && RoadEnvironment::bridgeEnd(network, edge.nodeA) ? edge.cutoffA : 0;
-		const double b = !edge.tunnel && RoadEnvironment::bridgeEnd(network, edge.nodeB) ? edge.cutoffB : 0;
+		const double a = !edge.tunnel && RoadEnvironment::bridgeEnd(network, edge.nodeA)
+			&& !BridgeLayout::continuation(network, edge, false) ? edge.cutoffA : 0;
+		const double b = !edge.tunnel && RoadEnvironment::bridgeEnd(network, edge.nodeB)
+			&& !BridgeLayout::continuation(network, edge, true) ? edge.cutoffB : 0;
 		return { a, Max(a, curve.totalLength - b) };
 	}
 
@@ -195,15 +382,13 @@ namespace BridgeStructure
 		const auto spanAt = [&](double arc) { return edge.structuralSpanAt(static_cast<float>(arc / curve.totalLength)); };
 		if (endArc > startArc)
 		{
-			if (!edge.tunnel) { result.deck = deckAlong(curve, spanAt, endArc, startArc); }
-			if (layout.reinforced.isEmpty()) { result.girders = girdersAlong(curve, spanAt, endArc, startArc); }
-			double cursor = layout.reinforced.isEmpty() ? endArc : startArc;
-			for (const auto& [start, end] : layout.reinforced)
+			if (!edge.tunnel)
 			{
-				if (start > cursor) { append(result.girders, girdersAlong(curve, spanAt, Min(start, endArc), cursor)); }
-				cursor = Max(cursor, end);
+				result.deck = deckAlong(curve, spanAt, endArc, startArc, (layout.terminalA && !layout.approachA) || startArc > .001,
+					(layout.terminalB && !layout.approachB) || endArc < curve.totalLength - .001);
+				abutments(result.deck, edge, curve, layout, startArc, endArc);
 			}
-			if (cursor < endArc) { append(result.girders, girdersAlong(curve, spanAt, endArc, cursor)); }
+			result.girders = girdersAlong(curve, spanAt, endArc, startArc, layout);
 		}
 
 		result.steel.vertices.reserve(layout.members.size() * 24);
@@ -238,7 +423,7 @@ namespace BridgeStructure
 		return result;
 	}
 
-	[[nodiscard]] inline ColorF girderColor() { return ColorF{ .24, .29, .31 }.removeSRGBCurve(); }
+	[[nodiscard]] inline ColorF girderColor() { return ColorF{ .38, .47, .49 }.removeSRGBCurve(); }
 	[[nodiscard]] inline ColorF steelColor() { return ColorF{ .72, .79, .81 }.removeSRGBCurve(); }
 
 	inline MeshData girders(const CubicBezier& curve,double width,double endArc)

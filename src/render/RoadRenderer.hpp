@@ -280,7 +280,7 @@ private:
 	mutable Array<uint32> m_queryStamps; ///< querySpatial が最後に選んだ回。複数の区画にまたがる道を1度だけ返す。
 	mutable uint32 m_queryStamp=0;
 	bool m_plannedNearby=false; ///< 直近の render() で、描く範囲に計画中の道路があったか。
-	void synchronizeSpatialIndex(const RoadNetwork& network);
+	void synchronizeSpatialIndex(const RoadNetwork& network, const World* world = nullptr);
 	Array<int> querySpatial(Vec3 eye,const ViewFrustum& frustum,bool nodes) const;
 	Array<int> queryNearbyNodes(const RoadNetwork& network, Vec3 eye, double radius);
 	/// @brief Source strips stay indexed by owner so edits invalidate only their batch.
@@ -665,7 +665,7 @@ private:
 	BridgeLayout::Index m_bridgeLayout;
 	size_t m_bridgeObjectCount = 0;
 	int m_bridgeNextEdge = 0;
-	void synchronizeBridgeLayout(const RoadNetwork& network);
+	void synchronizeBridgeLayout(const RoadNetwork& network, const World& world);
 	IdTable<Array<FacilityMesh>>      m_facilityMeshCache; ///< エッジ ID → 料金所・点滅灯メッシュ
 	IdTable<Array<SignDraw>>           m_signCache;          ///< エッジ ID → 道路標識変換情報
 	HashSet<int>                              m_visibleEdges;     ///< 直近 render() の可視エッジ集合
