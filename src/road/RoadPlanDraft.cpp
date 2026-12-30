@@ -2,6 +2,7 @@
 #include "TransportCrossSection.hpp"
 #include "../gen/RoadAutoPlace.hpp"
 #include "../gen/RoadAlignment.hpp"
+#include "../gen/RoadSpans.hpp"
 #include "../debug/DebugLog.hpp"
 
 bool RoadPlanDraft::place(Vec3 point, bool replaceEnd)
@@ -20,6 +21,7 @@ bool RoadPlanDraft::place(Vec3 point, bool replaceEnd)
 	m_state.curves.clear();
 	if (replacing) { m_state.points.back() = point; }
 	else { m_state.points << point; }
+	m_state.guided = m_state.points.size() > 2;
 	return true;
 }
 
@@ -48,7 +50,12 @@ bool RoadPlanDraft::revise(Array<Vec3> points)
 			|| Vec2{delta.x, delta.z}.length() < kMinimumSegment) { return false; }
 	}
 	Array<CubicBezier> curves;
-	if (points.size() == m_state.points.size() && m_state.curves.size() + 1 == points.size())
+	if (m_state.guided && m_state.generated)
+	{
+		curves = RoadAlignment::throughPoints(points, false);
+		if (curves.isEmpty()) { return false; }
+	}
+	else if (points.size() == m_state.points.size() && m_state.curves.size() + 1 == points.size())
 	{
 		// ドラッグした節点の両側で接線を保つ。既存の滑らかな経路を粗い点列から再推定しない。
 		curves = m_state.curves;
@@ -67,11 +74,29 @@ bool RoadPlanDraft::revise(Array<Vec3> points)
 	return true;
 }
 
-bool RoadPlanDraft::generate(const World& world, const RoadEdge& roadTemplate)
+bool RoadPlanDraft::generate(const World& world, const RoadEdge& roadTemplate, bool uniformGrade)
 {
 	if (m_state.points.size() < 2) { return false; }
 	const Stopwatch timer{StartImmediately::Yes};
-	const auto result=RoadAlignment::find(world,m_state.points.front(),m_state.points.back(),roadTemplate.roadType,60000,roadTemplate.hasRailLanes() ? TransportMode::Rail : TransportMode::Road);
+	const auto mode = roadTemplate.hasRailLanes() ? TransportMode::Rail : TransportMode::Road;
+	if (m_state.guided || uniformGrade)
+	{
+		auto curves = RoadAlignment::throughPoints(m_state.points, uniformGrade);
+		if (curves.isEmpty() || !IsFinite(RoadAlignment::constructionCost(world, curves, roadTemplate.roadType, mode)))
+		{
+			invalidate();
+			DBG_LOG(U"[RoadPlan] invalid waypoints start={} end={} points={} uniformGrade={} ms={:.1f}"_fmt(
+				m_state.points.front(), m_state.points.back(), m_state.points.size(), uniformGrade, timer.msF()));
+			return false;
+		}
+		remember();
+		for (size_t i = 0; i < curves.size(); ++i) { m_state.points[i + 1] = curves[i].p3; }
+		m_state.curves = std::move(curves);
+		m_state.generated = true;
+		m_state.guided = true;
+		return rebuild(world, roadTemplate);
+	}
+	const auto result = RoadAlignment::find(world, m_state.points.front(), m_state.points.back(), roadTemplate.roadType, 60000, mode);
 	if(!result)
 	{
 		invalidate();DBG_LOG(U"[RoadPlan] no alignment start={} end={} type={} ms={:.1f}"_fmt(m_state.points.front(),m_state.points.back(),static_cast<int>(roadTemplate.roadType),timer.msF()));return false;
@@ -112,20 +137,42 @@ void RoadPlanDraft::clear()
 
 bool RoadPlanDraft::rebuild(const World& world, const RoadEdge& roadTemplate)
 {
+	if (m_state.guided && m_state.generated)
+	{
+		const auto mode = roadTemplate.hasRailLanes() ? TransportMode::Rail : TransportMode::Road;
+		if (m_state.curves.isEmpty() || !IsFinite(RoadAlignment::constructionCost(world, m_state.curves, roadTemplate.roadType, mode)))
+		{
+			invalidate();
+			return false;
+		}
+	}
 	m_preview = RoadNetwork{};
 	m_previewEdges = RoadAutoPlace::buildAlignment(m_preview,world,m_state.curves.isEmpty() ? RoadAlignment::fit(m_state.points) : m_state.curves,roadTemplate,.25f);
 	return valid();
 }
 
 Optional<RoadPlanDraft::Proposal> RoadPlanDraft::propose(
-	const RoadNetwork& network, const World& world, const RoadEdge& roadTemplate) const
+	const RoadNetwork& network, const World& world, const RoadEdge& roadTemplate, double* insufficientGap) const
 {
+	if (insufficientGap) { *insufficientGap = Math::Inf; }
 	if (!valid()) { return none; }
 	// 呼び出し側の追加検査まで同じ仮の道路網を使い、二重コピーを避ける。
 	Proposal proposal{ network, {} };
 	proposal.edgeIds = RoadAutoPlace::buildAlignment(proposal.network,world,m_state.curves.isEmpty() ? RoadAlignment::fit(m_state.points) : m_state.curves,roadTemplate,.5f);
 	if (proposal.edgeIds.isEmpty()) { return none; }
-	proposal.network.resolveIntersections(*std::min_element(proposal.edgeIds.begin(),proposal.edgeIds.end()),&proposal.edgeIds);
+	Array<std::pair<Vec3, Vec3>> crossings;
+	proposal.network.resolveIntersections(*std::min_element(proposal.edgeIds.begin(), proposal.edgeIds.end()), &proposal.edgeIds, &crossings);
+	for (const auto& [p, q] : crossings)
+	{
+		const double ground = world.sampleHeight(static_cast<float>(p.x), static_cast<float>(p.z));
+		const double required = RoadSpans::requiredClearance(p.y, q.y, ground);
+		const double gap = Abs(p.y - q.y);
+		if (gap + .001 >= required) { continue; }
+		if (insufficientGap) { *insufficientGap = gap; }
+		DBG_LOG(U"[RoadPlan] insufficient clearance first={} second={} gap={:.2f} required={:.2f}"_fmt(
+			p, q, gap, required));
+		return none;
+	}
 	return proposal;
 }
 

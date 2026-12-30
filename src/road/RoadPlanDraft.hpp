@@ -7,7 +7,11 @@ class RoadPlanDraft
 public:
 	static constexpr double kMinimumSegment = 2.0;
 	bool place(Vec3 point, bool replaceEnd = false);
-	bool generate(const World& world, const RoadEdge& roadTemplate);
+	/// @brief 2点は自動探索、手動で加えた経由点があればその順に通る。
+	/// @param uniformGrade 経由点の高さを始終点の高低差から割り振る。
+	bool generate(const World& world, const RoadEdge& roadTemplate, bool uniformGrade = false);
+	/// @brief ユーザーが平面線形を指定した計画か。自動探索が作った補間点とは区別する。
+	bool guided() const { return m_state.guided; }
 	bool revise(Array<Vec3> points);
 	bool generated() const { return m_state.generated; }
 	bool undo();
@@ -20,8 +24,9 @@ public:
 		RoadNetwork network;
 		Array<int> edgeIds;
 	};
+	/// @param insufficientGap 指定時は上下離隔で拒否した箇所の路面高差 [m]。該当なしは無限大。
 	[[nodiscard]] Optional<Proposal> propose(const RoadNetwork& network, const World& world,
-		const RoadEdge& roadTemplate) const;
+		const RoadEdge& roadTemplate, double* insufficientGap = nullptr) const;
 	/// @brief 成功した計画全体だけを反映する。失敗時は道路網を変更しない。
 	Array<int> apply(RoadNetwork& network, const World& world, const RoadEdge& roadTemplate) const;
 	const Array<Vec3>& points() const { return m_state.points; }
@@ -34,7 +39,7 @@ public:
 	static Vec3 constrainAngle(Vec3 origin, Vec3 cursor);
 	static RoadEdge makeRoadTemplate(int preset);
 private:
-	struct State { Array<Vec3> points; bool generated = false; Array<CubicBezier> curves; };
+	struct State { Array<Vec3> points; bool generated = false; Array<CubicBezier> curves; bool guided = false; };
 	State m_state;
 	Array<State> m_undo, m_redo;
 	void remember();

@@ -19,6 +19,9 @@ namespace RoadAlignment
 		int expansionLimit = 60000, TransportMode mode = TransportMode::Road, double maximumViaductHeight = Math::Inf);
 	/// @brief 全曲線を標本化して路面と地盤の最大高低差を測る。
 	double maximumClearance(const World& world, const Array<CubicBezier>& curves);
+	/// @brief 順序づけた通過点に沿い、平面接線と縦断勾配を共有する曲線列を作る。
+	/// @param uniformGrade 始終点の高低差を平面弧長で配分する。false なら各点の高さを保つ。
+	Array<CubicBezier> throughPoints(const Array<Vec3>& points, bool uniformGrade);
 	/// @brief 地形の高低差を短絡している接続を再探索する。街の端点は動かさない。
 	void repairSteepEdges(RoadNetwork& roads,const World& world);
 	/// @brief 編集点から接線を共有する曲線列を作る。高さは弦への射影で勾配上限を保つ。

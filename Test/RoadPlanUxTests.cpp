@@ -1,6 +1,10 @@
 ﻿#include "TestCases.hpp"
 #include "TestRunner.hpp"
 #include "src/road/RoadPlanDraft.hpp"
+#include "src/gen/RoadSpans.hpp"
+#include "src/gen/RoadTerrainFit.hpp"
+#include "src/road/RoadPlanConstruction.hpp"
+#include "src/save/RoadBinary.hpp"
 #include "src/ui/RoadPlanToolbar.hpp"
 #include "src/ui/RoadPlanInput.hpp"
 #include "src/world/World.hpp"
@@ -199,6 +203,132 @@ void registerRoadPlanUxTests(TestRunner& runner)
 		context.expect(!draft.place({200.5,7,300}),U"Accidental double click cannot create a tiny segment");
 		const Vec3 constrained = RoadPlanDraft::constrainAngle({0,0,0},{100,0,91});
 		context.expectNear(constrained.x,constrained.z,0.001,U"Shift alignment follows 45 degree directions");
+	});
+	runner.add(U"RoadPlan.LayeredWaypointsAndSave", [](TestContext& context)
+	{
+		World world;
+		world.reserveChunks();
+		world.setGenerationParams(42, WORLD_SIZE, WORLD_SIZE);
+		world.installChunkDirect({0,0}, HeightMapResult{Grid<float>(HEIGHT_CELLS + 1, HEIGHT_CELLS + 1, 20), 20, 20});
+		RoadPlanReplay replay;
+		const RoadEdge road = RoadPlanDraft::makeRoadTemplate(0);
+		// 上空から見て始点と重なる点も含め、2周を連続入力する。高さは両端だけ指定。
+		constexpr int segments = 16;
+		for (int i = 0; i <= segments; ++i)
+		{
+			const double angle = i * Math::Pi / 4;
+			const Vec3 point{500 + Cos(angle) * 60, i == segments ? 52.0 : 28.0, 500 + Sin(angle) * 60};
+			const auto placed = replay.input({point, point.xz(), true, true, RoadPlanInput::History::None, i >= 2});
+			context.expect(placed == RoadPlanInput::Result::Placed, U"Explicit extension wins over handles on a lower level");
+		}
+		auto& draft = replay.draft;
+		const auto original = draft.points();
+		context.expect(!draft.generate(world, road) && !draft.valid(), U"A steep final segment is not silently rerouted");
+		context.expect(draft.generate(world, road, true), U"Distribute the rise along the full horizontal route");
+		if (!draft.valid()) { return; }
+		context.expectNear(draft.length(), 754.36, 0.3, U"Costed length follows both turns, including their rise");
+		context.expect(draft.points().size() == segments + 1 && draft.guided(), U"Via points survive generation");
+		context.expectNear(draft.points()[8].y, 40, .001, U"Half the distance accounts for half the rise");
+		context.expect(draft.undo() && draft.points() == original && !draft.generated(), U"Undo restores the specified levels");
+		context.expect(draft.redo() && draft.rebuild(world, road), U"Redo restores the full spatial route");
+		RoadNetwork roads;
+		const auto built = RoadPlanConstruction::commit(roads, world, draft, road, {U"周回路", U"連絡線", none, true}, 0, 0);
+		const auto* receipt = std::get_if<RoadPlanConstruction::Receipt>(&built);
+		context.expect(receipt && receipt->edgeIds.size() == segments, U"Construction creates the whole continuous road");
+		if (!receipt || receipt->edgeIds.size() != segments) { return; }
+		context.expectEqual(roads.nodes().size(), segments + 1, U"Repeated plan coordinates at different heights remain separate");
+		const FilePath path = U"TestResults/road_spatial_plan.bin";
+		RoadNetwork loaded;
+		const bool saved = RoadBinary::writeGlobal(path, roads) && RoadBinary::readGlobal(path, loaded, true);
+		context.expect(saved, U"A layered road can be saved and loaded with the ordinary road format");
+		if (!saved) { return; }
+		for (int i = 0; i < segments; ++i)
+		{
+			const auto curve = loaded.getBezier(receipt->edgeIds[i]);
+			context.expect(curve && curve->p0 == draft.points()[i] && curve->p3 == draft.points()[i + 1],
+				U"Every section keeps its two elevations and orientation");
+			if (!curve || i == 0) { continue; }
+			const auto previous = loaded.getBezier(receipt->edgeIds[i - 1]);
+			context.expect(previous && previous->tangent(1).normalized().dot(curve->tangent(0).normalized()) > .999999,
+				U"The horizontal and vertical tangents match at every joint");
+		}
+	});
+	runner.add(U"RoadPlan.GradeSeparatedEarthwork", [](TestContext& context)
+	{
+		World world;
+		world.reserveChunks();
+		world.setGenerationParams(42, WORLD_SIZE, WORLD_SIZE);
+		world.installChunkDirect({0,0}, HeightMapResult{Grid<float>(HEIGHT_CELLS + 1, HEIGHT_CELLS + 1, 20), 20, 20});
+		const RoadEdge road = RoadPlanDraft::makeRoadTemplate(0);
+		RoadNetwork roads;
+		RoadPlanDraft ground;
+		ground.place({100,20,500});
+		ground.place({900,20,500});
+		context.expect(ground.rebuild(world, road) && ground.apply(roads, world, road).size() == 1, U"Create a surface road");
+		for (const double y : {26., 14., 13.})
+		{
+			const double x = y * 30;
+			RoadPlanDraft crossing;
+			crossing.place({x,y,350});
+			crossing.place({x,y,650});
+			context.expect(crossing.generate(world, road, true), U"The approach profile meets the grade limits");
+			const auto ids = crossing.apply(roads, world, road);
+			if (y == 14)
+			{
+				context.expect(ids.isEmpty(), U"A tunnel below a surface road must accommodate its crown and soil cover");
+				continue;
+			}
+			context.expect(ids.size() == 1, U"Separated crossing stays independent");
+			if (ids.size() != 1) { continue; }
+			const auto earth = RoadSpans::constructionEarthwork(roads, world, ids);
+			if (!earth.empty()) { RoadTerrainFit::apply(roads, world, earth); }
+			const auto* edge = roads.getEdge(ids.front());
+			context.expect(earth.empty() && edge->useElevation && edge->tunnel == (y < 20),
+				U"Ordinary fill and cut limits cannot override the vertical separation");
+			context.expectNear(world.sampleHeight(static_cast<float>(x), 500), 20, .01, U"Surface road remains at grade");
+		}
+	});
+	runner.add(U"RoadPlan.LevelSelectionAndHeadroom", [](TestContext& context)
+	{
+		World world;
+		world.reserveChunks();
+		world.setGenerationParams(42, WORLD_SIZE, WORLD_SIZE);
+		world.installChunkDirect({0,0}, HeightMapResult{Grid<float>(HEIGHT_CELLS + 1, HEIGHT_CELLS + 1, 20), 20, 20});
+		const RoadEdge road = RoadPlanDraft::makeRoadTemplate(0);
+		RoadNetwork roads;
+		for (const double y : {20.0, 32.0, 8.0})
+		{
+			RoadPlanDraft level;
+			level.place({100,y,500});
+			level.place({900,y,500});
+			context.expect(level.rebuild(world, road) && level.apply(roads, world, road).size() == 1,
+				U"Coincident horizontal profiles can occupy different levels");
+		}
+		RoadPlanDraft branch;
+		branch.place({500,32,500});
+		branch.place({500,32,650});
+		context.expect(branch.rebuild(world, road), U"The upper connection is feasible");
+		const auto added = branch.apply(roads, world, road);
+		context.expect(added.size() == 1 && roads.getEdge(0) && !roads.getEdge(1) && roads.getEdge(2),
+			U"Only the selected upper road is split, even with identical projections");
+		for (const double y : {8.0, 20.0, 32.0})
+		{
+			const auto node = roads.findNodeNear({100,y,500}, 1, .5);
+			context.expect(node && roads.getNode(*node)->position.y == y, U"Overlapping nodes can be chosen by elevation");
+		}
+		const int nextNode = roads.nextNodeId(), nextEdge = roads.nextEdgeId();
+		RoadPlanDraft conflict;
+		conflict.place({300,23,350});
+		conflict.place({300,23,650});
+		context.expect(conflict.generate(world, road, true), U"Fixed grades can also span a straight two-point road");
+		context.expect(conflict.points().size() == 2 && conflict.points().front().y == 23 && conflict.points().back().y == 23,
+			U"Height-locked construction cannot return to the surface between endpoints");
+		const auto refused = RoadPlanConstruction::commit(roads, world, conflict, road, {}, 1e9, 0);
+		const auto* reason = std::get_if<RoadPlanConstruction::Error>(&refused);
+		context.expect(reason && *reason == RoadPlanConstruction::Error::InsufficientClearance,
+			U"A crossing too low for traffic must not become a disconnected low ceiling");
+		context.expect(roads.nextNodeId() == nextNode && roads.nextEdgeId() == nextEdge,
+			U"Failed clearance checks leave the original network intact");
 	});
 	runner.add(U"RoadPlan.ShortRoadAndTransactionalFailure", [](TestContext& context)
 	{

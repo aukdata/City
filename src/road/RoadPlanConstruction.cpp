@@ -11,8 +11,9 @@ namespace RoadPlanConstruction
 			return Error::MissingRoute;
 		}
 
-		auto proposal = draft.propose(network, world, roadTemplate);
-		if (!proposal) { return Error::ConnectionFailed; }
+		double gap = Math::Inf;
+		auto proposal = draft.propose(network, world, roadTemplate, &gap);
+		if (!proposal) { return IsFinite(gap) ? Error::InsufficientClearance : Error::ConnectionFailed; }
 		auto& proposed = proposal->network;
 		const auto& edgeIds = proposal->edgeIds;
 		double weightedLength = 0.0;

@@ -17,6 +17,7 @@ namespace RoadPlanInput
 		bool down = false; ///< Fresh left-button press.
 		bool pressed = false; ///< Left button is still held in this frame.
 		History history = History::None;
+		bool extend = false; ///< 生成前に末尾へ点を追加。別の高さのハンドルに重なる場合も追加を優先する。
 	};
 
 	/// @brief Route a scene frame through the same input gates used by the live game.
@@ -71,6 +72,10 @@ namespace RoadPlanInput
 		}
 
 		const auto& points = draft.points();
+		if (frame.extend && !draft.generated() && !points.isEmpty())
+		{
+			return draft.place(*frame.groundPoint) ? Result::Placed : Result::PlacementRejected;
+		}
 		constexpr double kHandleRadius = 12;
 		Optional<size_t> selected;
 		double nearest = kHandleRadius;

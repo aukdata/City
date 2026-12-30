@@ -76,7 +76,7 @@ namespace RoadPlanToolbar
 			: state.points == 1 ? U"終点をクリック" : !state.generated ? U"「経路生成」を押す" : U"点・線をドラッグで調整";
 		font(step).draw(Arg::topRight = Point{width - kPad, 146}, ColorF{0.93});
 		button({kPad, 171, half, 34}, state.generated ? U"経路を再生成" : U"経路生成", Action::Generate, state.points >= 2 && !state.dragging);
-		const bool snap = state.snapping && !state.altHeld && Abs(state.elevation) < 0.1;
+		const bool snap = state.snapping && !state.altHeld;
 		button({right, 171, half, 34}, !state.snapping ? U"自動吸着  OFF" : snap ? U"自動吸着  ON" : U"自動吸着  一時停止", Action::Snap, true, snap);
 		const int undoWidth = (half - 6) / 2;
 		button({kPad, 211, undoWidth, 32}, U"戻す", Action::Undo, state.canUndo);
@@ -84,7 +84,7 @@ namespace RoadPlanToolbar
 		button({right, 211, 36, 32}, U"−", Action::Lower, state.elevation > -100);
 		button({right + 40, 211, half - 80, 32}, state.elevation == 0 ? U"地表  0 m" : U"{:+.0f} m"_fmt(state.elevation), Action::Ground, state.elevation != 0);
 		button({right + half - 36, 211, 36, 32}, U"＋", Action::Raise, state.elevation < 100);
-		font(U"右クリックで戻す").draw(kPad, 248, muted);
+		font(!state.generated && state.points >= 2 ? U"Shift＋クリックで延長" : U"右クリックで戻す").draw(kPad, 248, muted);
 		font(state.elevation == 0 ? U"Alt で吸着を一時解除" : U"高さを押すと地表へ").draw(Arg::topRight = Point{width - kPad, 248}, muted);
 
 		bold(U"3   見積もりと着工").draw(kPad, 278, accent);
@@ -113,7 +113,10 @@ namespace RoadPlanToolbar
 		Rect{kPad, 331, inner, 46}.rounded(4).draw(alert ? ColorF{0.25, 0.17, 0.15} : ColorF{0.12, 0.17, 0.21});
 		const double textSize = 14.0 * Min(1.0, (inner - 16.0) / Max(1.0, font(status).region().w));
 		font(status).draw(textSize, kPad + 8, 334, alert ? warning : ColorF{0.88});
-		font(ready ? U"着工時に用地内の建物・敷地を撤去" : U"Ctrl+Z で戻す　Ctrl+Y でやり直す").draw(kPad + 8, 355, muted);
+		const StringView tip = ready ? U"着工時に用地内の建物・敷地を撤去"
+			: !state.generated && state.points >= 2 ? U"Shift＋経路生成で始終点の高低差を均等配分"
+			: U"Ctrl+Z で戻す　Ctrl+Y でやり直す";
+		font(tip).draw(kPad + 8, 355, muted);
 		button({kPad, 385, inner - 116, 40}, U"確定して着工   Enter", Action::Construct, canBuild);
 		button({width - kPad - 108, 385, 108, 40}, U"破棄   Esc", Action::Clear, state.points > 0);
 		return action;

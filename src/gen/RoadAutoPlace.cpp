@@ -11,15 +11,15 @@ namespace
 		const float endpointSnapRadius = radius;
 		const float edgeSnapRadius = Min(radius, 15.0f);
 
-		if (const auto nearNode = roads.findNodeNear(worldPos, endpointSnapRadius))
+		// 先に階層を絞る。平面上で重なる別の階の道路が、同じ高さの接続先を隠さないようにする。
+		const double heightTolerance = Min(6.0f, radius);
+		if (const auto nearNode = roads.findNodeNear(worldPos, endpointSnapRadius, heightTolerance))
 		{
-			if (Abs(roads.getNode(*nearNode)->position.y-worldPos.y) <= 6.0) { return *nearNode; }
+			return *nearNode;
 		}
 
-		if (const auto edgeHit = roads.findEdgeNearDetailed(worldPos, edgeSnapRadius))
+		if (const auto edgeHit = roads.findEdgeNearDetailed(worldPos, edgeSnapRadius, heightTolerance))
 		{
-			const auto curve = roads.getBezier(edgeHit->first);
-			if (curve && Abs(curve->positionAt(edgeHit->second).y-worldPos.y) > 6.0) { return roads.addNode(worldPos); }
 			if (const int nodeId = roads.splitEdgeAt(edgeHit->first, edgeHit->second);
 			    nodeId >= 0)
 			{

@@ -843,7 +843,7 @@ void GameScene::renderEditModeOverlays()
 			const Vec3 to=raised(m_roadPlanCursor->position);
 			const ColorF guideColor = m_roadPlanCursor->connected ? ColorF{0.3,1.0,0.5}.removeSRGBCurve() : ColorF{0.95}.removeSRGBCurve();
 			Sphere{to,1.7}.draw(guideColor);
-			if (draft.points().size() == 1)
+			if (!draft.points().isEmpty() && !m_draftRoadPlan.draggedPoint && !draft.generated())
 			{
 				const auto& points=draft.points();
 				const Vec3 from=raised(points.back());
@@ -1136,7 +1136,14 @@ void GameScene::render2DUI()
 		const bool dragging = m_draftRoadPlan.draggedPoint.has_value();
 		const bool snapped = m_roadPlanCursor->connected;
 		String label = dragging ? U"離して位置を確定" : points.isEmpty() ? U"始点をクリック" : U"終点をクリック";
-		if (!dragging && points.size() == 1) { label += U"  {:.0f} m"_fmt(points.front().distanceFrom(m_roadPlanCursor->position)); }
+		if (!dragging && !points.isEmpty())
+		{
+			if (points.size() >= 2) { label = U"終点を延長"; }
+			const Vec3 delta = m_roadPlanCursor->position - points.back();
+			const double run = delta.xz().length();
+			label += U"  {:.0f} m"_fmt(run);
+			if (run >= RoadPlanDraft::kMinimumSegment) { label += U"  {:+.1f}%"_fmt(100.0 * delta.y / run); }
+		}
 		const String detail = snapped ? (m_roadPlanCursor->node ? U"交差点・端点に吸着" : U"道路の途中に吸着")
 			: U"高さ {:+.0f} m   PgUp / PgDn"_fmt(m_drawElevation);
 		const double width=Max(font(label).region().w,font(detail).region().w)+16;

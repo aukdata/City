@@ -159,6 +159,83 @@ Array<CubicBezier> RoadAlignment::fit(const Array<Vec3>& points)
 	return curves;
 }
 
+Array<CubicBezier> RoadAlignment::throughPoints(const Array<Vec3>& points, bool uniformGrade)
+{
+	const size_t count = points.size();
+	if (count < 2) { return {}; }
+	Array<Vec3> directions;
+	Array<Vec3> tangents(count);
+	for (size_t i = 1; i < count; ++i)
+	{
+		const Vec3 d = points[i] - points[i - 1];
+		const double run = horizontal(d).length();
+		if (!IsFinite(run) || !IsFinite(d.y) || run < 1e-4) { return {}; }
+		directions << Vec3{d.x / run, 0, d.z / run};
+	}
+
+	// 弦の二等分線を共通接線にする。両端では隣の接線を弦に対して反転する。
+	for (size_t i = 1; i + 1 < count; ++i)
+	{
+		const Vec3 sum = directions[i - 1] + directions[i];
+		if (sum.lengthSq() < 1e-8) { return {}; }
+		tangents[i] = sum.normalized();
+	}
+	tangents.front() = directions.front();
+	tangents.back() = directions.back();
+	if (count > 2)
+	{
+		tangents.front() = 2.0 * directions.front().dot(tangents[1]) * directions.front() - tangents[1];
+		tangents.back() = 2.0 * directions.back().dot(tangents[count - 2]) * directions.back() - tangents[count - 2];
+	}
+
+	// 円弧を近似する制御長を各端の角度から求める。縦断の距離は弦長ではなく平面の弧長。
+	Array<double> stations{0.0};
+	Array<Vec3> first, second;
+	for (size_t i = 0; i + 1 < count; ++i)
+	{
+		const Vec3 a{points[i].x, 0, points[i].z}, b{points[i + 1].x, 0, points[i + 1].z};
+		const auto arm = [&](Vec3 tangent)
+		{
+			return tangent * (2.0 * a.distanceFrom(b) / (3.0 * (1.0 + directions[i].dot(tangent))));
+		};
+		first << a + arm(tangents[i]);
+		second << b - arm(tangents[i + 1]);
+		const CubicBezier plan{a, first.back(), second.back(), b};
+		stations << stations.back() + plan.totalLength;
+	}
+
+	Array<Vec3> anchors = points;
+	if (uniformGrade)
+	{
+		for (size_t i = 1; i + 1 < count; ++i)
+		{
+			anchors[i].y = Math::Lerp(points.front().y, points.back().y, stations[i] / stations.back());
+		}
+	}
+	// 前後の勾配を調和平均でつなぐ。頂部と底部は水平にし、指定高を突き抜けないようにする。
+	Array<double> slopes;
+	for (size_t i = 1; i < count; ++i)
+	{
+		slopes << (anchors[i].y - anchors[i - 1].y) / (stations[i] - stations[i - 1]);
+	}
+	const auto grade = [&](size_t i)
+	{
+		if (i == 0) { return slopes.front(); }
+		if (i + 1 == count) { return slopes.back(); }
+		const double a = slopes[i - 1], b = slopes[i];
+		return a * b <= 0 ? 0.0 : 2.0 * a * b / (a + b);
+	};
+	Array<CubicBezier> curves;
+	for (size_t i = 0; i + 1 < count; ++i)
+	{
+		const Vec3 a = anchors[i], b = anchors[i + 1];
+		first[i].y = a.y + grade(i) * horizontal(first[i] - a).length();
+		second[i].y = b.y - grade(i + 1) * horizontal(second[i] - b).length();
+		curves << CubicBezier{a, first[i], second[i], b};
+	}
+	return curves;
+}
+
 double RoadAlignment::constructionCost(const World& world, const Array<CubicBezier>& curves, RoadType type, TransportMode mode)
 {
 	const Landscape landscape{world, {0, 0}, {WORLD_SIZE - .01, WORLD_SIZE - .01}, type,

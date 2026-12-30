@@ -217,14 +217,14 @@ const RoadNode* RoadNetwork::getNode(int id) const
 	return (idx >= 0) ? &m_nodes[idx] : nullptr;
 }
 
-Optional<int> RoadNetwork::findNodeNear(Vec3 pos, float radius) const
+Optional<int> RoadNetwork::findNodeNear(Vec3 pos, float radius, double heightTolerance) const
 {
 	Optional<int> best = none;
 	float bestDist = radius;
 
 	for (const auto& n : m_nodes)
 	{
-		if (n.id == -1) continue;
+		if (n.id == -1 || Abs(n.position.y - pos.y) > heightTolerance) { continue; }
 		const float dx = static_cast<float>(n.position.x - pos.x);
 		const float dz = static_cast<float>(n.position.z - pos.z);
 		const float dist = std::sqrt(dx * dx + dz * dz);
@@ -237,7 +237,7 @@ Optional<int> RoadNetwork::findNodeNear(Vec3 pos, float radius) const
 	return best;
 }
 
-Optional<std::pair<int, float>> RoadNetwork::findEdgeNearDetailed(Vec3 pos, float maxDist) const
+Optional<std::pair<int, float>> RoadNetwork::findEdgeNearDetailed(Vec3 pos, float maxDist, double heightTolerance) const
 {
 	Optional<std::pair<int, float>> best;
 	double bestDistance = static_cast<double>(maxDist) * maxDist;
@@ -277,7 +277,8 @@ Optional<std::pair<int, float>> RoadNetwork::findEdgeNearDetailed(Vec3 pos, floa
 			if (distanceAt(first) < distanceAt(second)) { high=second; } else { low=first; }
 		}
 		const float arc=(low+high)*0.5f;
-		if (const double distance=distanceAt(arc); distance < bestDistance)
+		if (const double distance = distanceAt(arc); distance < bestDistance
+			&& Abs(curve->positionAt(arc).y - pos.y) <= heightTolerance)
 		{
 			bestDistance=distance;
 			best=std::pair<int,float>{edge.id,arc};

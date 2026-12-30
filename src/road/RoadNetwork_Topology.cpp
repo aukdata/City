@@ -1003,8 +1003,9 @@ int RoadNetwork::consolidateOverlappingRoads()
 	return joined;
 }
 
-bool RoadNetwork::resolveIntersections(int sinceEdgeId, Array<int>* trackedEdges)
+bool RoadNetwork::resolveIntersections(int sinceEdgeId, Array<int>* trackedEdges, Array<std::pair<Vec3, Vec3>>* crossings)
 {
+	if (crossings) { crossings->clear(); }
 	// Keep construction ownership on the new road only, including after repeated splits.
 	const auto splitTracked=[&](int edgeId,float parameter,int existingNode=-1)
 	{
@@ -1215,12 +1216,22 @@ bool RoadNetwork::resolveIntersections(int sinceEdgeId, Array<int>* trackedEdges
 
 				const CubicBezier first{na1->position,e1->ctrlA,e1->ctrlB,nb1->position};
 				const CubicBezier second{na2->position,e2->ctrlA,e2->ctrlB,nb2->position};
+				const bool measureGap = crossings && (!trackedEdges || trackedEdges->contains(dirtyId) || trackedEdges->contains(otherId));
+				const auto checkLevels = [&](Vec3 p, Vec3 q)
+				{
+					const double gap = Abs(p.y - q.y);
+					if (gap < 1.0 || !(e1->usesDesignHeight() || e2->usesDesignHeight())) { return true; }
+					if (measureGap) { crossings->emplace_back(p, q); }
+					return false;
+				};
 				float firstT = 0, secondT = 0;
 				int firstEndpoint=-1,secondEndpoint=-1;
 				bool hit = false;
 				for (const int firstNode : {e1->nodeA,e1->nodeB}) for (const int secondNode : {e2->nodeA,e2->nodeB})
 				{
 					const Vec3 p=getNode(firstNode)->position,q=getNode(secondNode)->position;
+					// 接線の平行な重層区間では線分交差がないので、重なる端点も照合する。
+					if (measureGap && Vec2{p.x-q.x,p.z-q.z}.lengthSq() < .0001) { checkLevels(p, q); }
 					if ((p-q).length()<.0001)
 					{
 						firstEndpoint=firstNode; secondEndpoint=secondNode; hit=true;
@@ -1269,7 +1280,7 @@ bool RoadNetwork::resolveIntersections(int sinceEdgeId, Array<int>* trackedEdges
 						const bool secondInterior=secondT>.00001f && secondT<.99999f;
 						hit=(firstInterior || firstEndpoint>=0) && (secondInterior || secondEndpoint>=0)
 							&& Vec2{p.x-q.x,p.z-q.z}.length()<.02
-							&& (!(e1->usesDesignHeight() || e2->usesDesignHeight()) || Abs(p.y-q.y)<1.0);
+							&& checkLevels(p, q);
 					}
 				}
 				if (!hit) continue;

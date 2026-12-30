@@ -2,6 +2,7 @@
 #include "../road/PierLayout.hpp"
 #include "../road/RoadConstructionStart.hpp"
 #include "../gen/RoadTerrainFit.hpp"
+#include "../gen/RoadSpans.hpp"
 
 bool GameScene::startRoadConstruction(const Array<int>& edgeIds)
 {
@@ -38,6 +39,7 @@ void GameScene::prepareConstructionSite(const Array<int>& edgeIds)
 {
 	if (edgeIds.isEmpty()) return;
 	Stopwatch timer{StartImmediately::Yes};
+	const auto earthwork = RoadSpans::constructionEarthwork(m_network, m_world, edgeIds);
 	PierLayout::place(m_network, m_world, edgeIds);
 	const auto affected = RoadConstruction::affectedCells(m_network, edgeIds, m_world,
 		[this](const Chunk& chunk, int col, int row) -> Optional<RoadConstruction::Bounds>
@@ -47,7 +49,7 @@ void GameScene::prepareConstructionSite(const Array<int>& edgeIds)
 			return RoadConstruction::Bounds{box->center,box->size,chunk.buildingGrid[{col,row}].angle};
 		});
 	const int removed = m_clearanceLedger.clear(m_world,affected);
-	RoadTerrainFit::apply(m_network,m_world,HashSet<int>{edgeIds.begin(),edgeIds.end()});
+	if (!earthwork.empty()) { RoadTerrainFit::apply(m_network, m_world, earthwork); }
 	m_worldRenderer.invalidateTerrainForEdges(m_network,edgeIds);
 	for (const int id : edgeIds) m_roadRenderer.invalidateEdgeCache(id);
 	DebugLog::print(U"[Construction] 既設物撤去工: edges={} buildings={} reservedCells={} ms={:.3f}"_fmt(

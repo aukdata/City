@@ -18,6 +18,7 @@ namespace RoadPlanConstruction
 		InvalidDraft,
 		MissingRoute,
 		ConnectionFailed,
+		InsufficientClearance, ///< 既存道路または同一計画との立体交差で高さが不足。
 		InsufficientFunds,
 	};
 

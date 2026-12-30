@@ -69,11 +69,13 @@ public:
 
 	/// @brief 指定位置に近いノードを探す
 	/// @param radius 探索半径 [m]
-	Optional<int> findNodeNear(Vec3 pos, float radius = 10.0f) const;
+	/// @param heightTolerance 検索する高さの差 [m]。省略時は従来の平面検索。
+	Optional<int> findNodeNear(Vec3 pos, float radius = 10.0f, double heightTolerance = Math::Inf) const;
 
 	/// @brief 指定位置に最も近いエッジと弧長位置を探す（XZ 平面距離）
 	/// @return {edgeId, arcLength} のペア。なければ none
-	Optional<std::pair<int, float>> findEdgeNearDetailed(Vec3 pos, float maxDist = 15.0f) const;
+	/// @param heightTolerance 射影点との高低差 [m]。範囲外の道路は候補から除く。
+	Optional<std::pair<int, float>> findEdgeNearDetailed(Vec3 pos, float maxDist = 15.0f, double heightTolerance = Math::Inf) const;
 
 	/// @brief 指定位置に最も近いエッジを探す（findEdgeNearDetailed のラッパー）
 	Optional<int> findEdgeNear(Vec3 pos, float maxDist = 15.0f) const
@@ -175,7 +177,8 @@ public:
 	/// @param sinceEdgeId  この ID 以上のエッジのみを判定対象にする（0 なら全エッジ）。
 	///   前回ポスト処理以降に追加されたエッジだけをチェックする用途で使う。
 	/// @param trackedEdges 分割後も新設計画などの所属と経路順を保持するエッジ列。
-	bool resolveIntersections(int sinceEdgeId = 0, Array<int>* trackedEdges = nullptr);
+	/// @param crossings 指定時は追跡対象が立体交差する位置の路面座標の組を返す。
+	bool resolveIntersections(int sinceEdgeId = 0, Array<int>* trackedEdges = nullptr, Array<std::pair<Vec3, Vec3>>* crossings = nullptr);
 	/// @brief Join physically overlapping generated corridors while preserving their branches.
 	int consolidateOverlappingRoads();
 
