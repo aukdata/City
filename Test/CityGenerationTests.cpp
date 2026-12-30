@@ -5,6 +5,7 @@
 #include "src/road/RoadTypes.hpp"
 #include "src/road/RoadMarkingGenerator.hpp"
 #include "src/road/JunctionGeometry.hpp"
+#include "src/railway/TrainNetwork.hpp"
 #include "src/gen/ParcelGeometry.hpp"
 #include "src/gen/UrbanParcel.hpp"
 #include "src/render/VehicleRenderer.hpp"
@@ -548,8 +549,8 @@ void registerCityGenerationTests(TestRunner& runner)
 			const Size size{ 1280, 900 };
 			world.update(focus);
 			WorldRenderer terrain;
-			// 路面の塗装を計測する。俯瞰カメラと路面の間に自然林の樹冠が入らないようにする。
-			terrain.setWoodlandEnabled(false);
+			// 本体の描画と同じく、地表を掘らない高架の範囲も自然林の配置に反映する。
+			terrain.setTransportSites(TrainNetwork{}, network, world);
 			RoadRenderer roads;
 			context.expect(roads.loadAssets(), U"Road assets load for sloped junction");
 			for (int view = 0; view < 2; ++view)
