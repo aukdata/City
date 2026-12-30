@@ -9,7 +9,12 @@ namespace RoadGeometry
 	{
 		if (nodeId != edge.nodeA && nodeId != edge.nodeB) { return none; }
 		const bool isNodeA = nodeId == edge.nodeA;
-		const float arc = isNodeA ? edge.cutoffA : bezier.totalLength - edge.cutoffB;
+		// 短い道路では切り口が道路長の4割に制限され、角の歩道が他の車道に削られる。
+		// その場合は道路半幅ぶんを目安に、柱を交差点中心から手前へ引く。
+		const float cutoff = isNodeA ? edge.cutoffA : edge.cutoffB;
+		const float setback = cutoff >= bezier.totalLength * .4f - .01f
+			? Max(cutoff, Min(bezier.totalLength * .85f, structuralWidth(edge) * .5f)) : cutoff;
+		const float arc = isNodeA ? setback : bezier.totalLength - setback;
 		const Vec3 roadPosition = bezier.positionAt(arc);
 		const Vec3 tangent = bezier.tangentAt(arc);
 		const Vec3 facing = isNodeA ? tangent : -tangent;

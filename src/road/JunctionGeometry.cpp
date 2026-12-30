@@ -187,7 +187,15 @@ namespace JunctionGeometry
 					filletRadius = radius;
 				}
 			}
-			if (!rounded)
+			if (!rounded && !blendBend && approaches.size() >= 3 && gap < Math::Pi - .01)
+			{
+				// 斜めの街路が短い道路に接続すると、切り口が交差相手の車道内にあることがある。
+				// この角では逆向きの曲線を作らず、路盤同士を重ねて地面の切り抜きにも反映する。
+				layout.repaired = true;
+				appendLine(p0, p3);
+				corner.bands.clear();
+			}
+			else if (!rounded)
 			{
 				// Opposing approaches have a straight kerb, including the back of a T junction.
 				if (Abs(gap - Math::Pi) < 0.02) { appendLine(p0, p3); }
@@ -240,10 +248,9 @@ namespace JunctionGeometry
 		const Polygon polygon{ localOutline };
 		Array<Polygon> regions;
 		if (polygon) { regions << polygon; }
-		else
+		else { layout.repaired = true; regions = Polygon::Correct(localOutline); }
+		if (layout.repaired)
 		{
-			layout.repaired = true;
-			regions = Polygon::Correct(localOutline);
 			// Folded or overlapping approaches can produce several valid regions. Keep
 			// every region, and include each cut mouth so repair cannot drop a road end.
 			for (const auto& approach : approaches)
@@ -274,7 +281,7 @@ namespace JunctionGeometry
 			// 交差点の形は複数のスレッドで同時に求める。
 			static std::mutex reportedMutex;
 			static HashSet<int> reported;
-			if (const std::lock_guard lock{reportedMutex}; reported.insert(nodeId).second)
+			if (const std::lock_guard lock{reportedMutex}; !polygon && reported.insert(nodeId).second)
 			{
 				DBG_LOG(U"[JunctionGeometry] repaired node={} approaches={} regions={} sourceFailure={}"_fmt(nodeId, approaches.size(), regions.size(), static_cast<int>(Polygon::Validate(localOutline))));
 			}
@@ -355,7 +362,7 @@ namespace JunctionGeometry
 				mesh.indices << TriangleIndex32{ base+triangle.i0,base+triangle.i1,base+triangle.i2 };
 			}
 		}
-		if (layout.repaired)
+		if (layout.repaired || !polygon)
 		{
 			const uint32 base=static_cast<uint32>(mesh.vertices.size());
 			mesh.vertices.append(layout.asphalt.vertices);

@@ -10,6 +10,68 @@ using namespace RoadRenderDetail;
 
 namespace
 {
+	/// @brief 短い取付道路や鋭角の分岐で、片方の切り口が隣の道路の幅に収まってしまうか。
+	bool crampedJunction(const RoadNetwork& network, const RoadNode& node)
+	{
+		if (node.attachments.size() < 3) { return false; }
+		for (const auto& a : node.attachments)
+		{
+			const auto* edge = network.getEdge(a.edgeId);
+			if (!edge || !edge->hasRoadLanes() || edge->useElevation || edge->tunnel) { continue; }
+			const bool start = edge->nodeA == node.id;
+			const float cutoff = start ? edge->cutoffA : edge->cutoffB;
+			if (cutoff > 24) { continue; }
+			Vec3 axis = (start ? edge->ctrlA : edge->ctrlB) - node.position;
+			axis.y = 0;
+			if (axis.lengthSq() < 1e-8) { continue; }
+			axis.normalize();
+			for (const auto& b : node.attachments)
+			{
+				if (a.edgeId == b.edgeId) { continue; }
+				const auto* other = network.getEdge(b.edgeId);
+				if (!other || !other->hasRoadLanes() || other->useElevation || other->tunnel) { continue; }
+				Vec3 direction = (other->nodeA == node.id ? other->ctrlA : other->ctrlB) - node.position;
+				direction.y = 0;
+				if (direction.lengthSq() < 1e-8) { continue; }
+				const double cosine = axis.dot(direction.normalized());
+				if (cosine < -.35) { continue; }
+				const double clearance = cutoff * Sqrt(Max(0., 1. - cosine * cosine))
+					- RoadGeometry::structuralWidth(*edge) * .5 * cosine;
+				if (clearance < RoadGeometry::structuralWidth(*other) * .5 + .25) { return true; }
+			}
+		}
+		return false;
+	}
+
+	/// @brief 交差点の中心まで舗装する。延長した車道で相手側の歩道と縁石も切る。
+	bool extendPavement(const RoadNetwork& network, const RoadEdge& edge, int nodeId, const World& world, MeshData& mask)
+	{
+		const auto* node = network.getNode(nodeId);
+		if (!node) { return false; }
+		if (NodeMarkings::automaticApplies(network, *node)) { return true; }
+		if (!crampedJunction(network, *node)) { return false; }
+		for (const auto& attachment : node->attachments)
+		{
+			const auto* other = network.getEdge(attachment.edgeId);
+			if (!other || other->id == edge.id || !other->isRoadbedBuilt() || other->useElevation != edge.useElevation
+				|| (other->edgeState != EdgeState::Open && other->edgeState != EdgeState::Existing)) { continue; }
+			const auto curve = network.getBezier(other->id);
+			if (!curve) { continue; }
+			RoadEdge crossing = *other;
+			// 交差点側の一部だけを対象にし、遠くで立体交差する区間を巻き込まない。
+			const bool start = crossing.nodeA == nodeId;
+			const auto* end = network.getNode(start ? crossing.nodeB : crossing.nodeA);
+			float& nearCut = start ? crossing.cutoffA : crossing.cutoffB;
+			float& farCut = start ? crossing.cutoffB : crossing.cutoffA;
+			nearCut = 0;
+			// 道路の途中の継ぎ目では車道はまだ続く。切り口の手前で縁石が復活しないようにする。
+			if (end && end->type == NodeType::Joint) { farCut = 0; }
+			farCut = Max(farCut, curve->totalLength - 32.f);
+			appendMeshData(mask, RoadGeometry::roadbedSurface(crossing, *curve, world));
+		}
+		return true;
+	}
+
 	float roadPartSideSkirtDrop(RoadPartType type, float heightOffset)
 	{
 		switch (type)
@@ -259,17 +321,10 @@ Array<PartMeshEntry> RoadRenderer::buildPartMeshes(const RoadNetwork& network, c
 	Array<MaterialGroup> groups;
 
 
-	const MeshData overlappingPavement = adjacentPavement(network,edge,world);
-	// 高速道路の分合流部（本線とランプが鋭角に分かれる長い節点）では、舗装（路盤・路肩）を節点の中まで延ばす。
-	// 節点の多角形は切り口どうしを結ぶだけなので、曲がった本線・ランプの間で舗装が欠けて草地が透ける。
-	const auto pavesThrough = [&](int nodeId)
-	{
-		const RoadNode* node = network.getNode(nodeId);
-		return node && NodeMarkings::automaticApplies(network, *node);
-	};
+	MeshData overlappingPavement = adjacentPavement(network,edge,world);
 	StripRange pavedRange = range;
-	if (pavesThrough(edge.nodeA)) { pavedRange.sStart = 0.0f; }
-	if (pavesThrough(edge.nodeB)) { pavedRange.sEnd = bezier.totalLength; }
+	if (extendPavement(network, edge, edge.nodeA, world, overlappingPavement)) { pavedRange.sStart = 0.0f; }
+	if (extendPavement(network, edge, edge.nodeB, world, overlappingPavement)) { pavedRange.sEnd = bezier.totalLength; }
 
 	for (const auto& part : edge.parts)
 	{
@@ -429,7 +484,7 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 	// bands against the entire connected pavement, not only the cap polygon.
 	MeshData connectedPavement = layout.asphalt;
 	const RoadNode* capNode = network.getNode(nodeId);
-	const bool pavedThrough = capNode && NodeMarkings::automaticApplies(network, *capNode);
+	const bool pavedThrough = capNode && (NodeMarkings::automaticApplies(network, *capNode) || crampedJunction(network, *capNode));
 	for (const auto& attachment : network.getNode(nodeId)->attachments)
 	{
 		const auto* edge = network.getEdge(attachment.edgeId);
@@ -441,6 +496,12 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 			RoadEdge extended = *edge;
 			if (pavedThrough) { if (extended.nodeA == nodeId) { extended.cutoffA = 0; } if (extended.nodeB == nodeId) { extended.cutoffB = 0; } }
 			appendMeshData(connectedPavement,RoadGeometry::roadbedSurface(extended,*bezier,world));
+			// 道路の継ぎ目の歩道も、すぐ先の交差点へ斜めに入ってくる車道で切る。
+			if (capNode && capNode->type == NodeType::Joint && edge->length < 32)
+			{
+				const int end = edge->nodeA == nodeId ? edge->nodeB : edge->nodeA;
+				extendPavement(network, *edge, end, world, connectedPavement);
+			}
 		}
 	}
 	for (const auto& corner : layout.corners)
