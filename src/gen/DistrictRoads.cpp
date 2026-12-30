@@ -1632,43 +1632,60 @@ namespace DistrictRoads
 			const double half = settings.landmarks_footprint_School * .5;
 			const double minimum = 2 * (half + settings.urbanFabric_newTownGreenHalfWidth + inset);
 			// 校地を囲む道路の中心線は予定地に含めない。緑道に接する側にも校舎の奥行きを確保する。
-			const auto span = [&](const Array<float>& streets, double start, double end)
+			// 生活道路だけを挟む最小の連続街区を列挙する。幹線、緑道、駅前通りを校地の中に取り込まない。
+			const auto spans = [&](const Array<float>& streets, Optional<double> station)
 			{
-				std::pair<double, double> best{start, end};
-				double error = Math::Inf;
+				Array<std::pair<double, double>> ranges;
 				for (size_t i = 0; i + 1 < streets.size(); ++i)
 				{
 					for (size_t j = i + 1; j < streets.size(); ++j)
 					{
-						if (streets[j] - streets[i] < minimum) { continue; }
-						const double score = Square(streets[i] - start) + Square(streets[j] - end);
-						if (score >= error) { continue; }
-						error = score;
-						best = {streets[i] + inset, streets[j] - inset};
+						if (streets[j] - streets[i] >= minimum)
+						{
+							ranges.emplace_back(streets[i] + inset, streets[j] - inset);
+							break;
+						}
+						const bool stationStreet = station && streets[j - 1] < *station && *station <= streets[j];
+						if (j % 4 == (streets.size() / 2) % 4 || NewTownLayout::greenCorridor(j, streets.size()) || stationStreet) { break; }
 					}
 				}
-				return best;
+				return ranges;
 			};
-			const auto [left, right] = span(x, site.x, site.x + site.w);
-			const auto [top, bottom] = span(z, site.y, site.y + site.h);
-			// 敷地のどこでも校舎が収まらない斜面なら街路を残し、施設配置時に別の平坦な沿道を探す。
-			if (right - left < 2 * half || bottom - top < 2 * half) { return none; }
-			for (const double cx : {left + half, (left + right) * .5, right - half})
+			const auto& plan = town.plan;
+			const auto columns = spans(x, plan.station ? Optional<double>{plan.station->x} : none);
+			const auto rows = spans(z, plan.station ? Optional<double>{plan.station->y} : none);
+			Optional<RectF> best;
+			double bestScore = Math::Inf;
+			for (const auto& [left, right] : columns) for (const auto& [top, bottom] : rows)
 			{
-				for (const double cz : {top + half, (top + bottom) * .5, bottom - half})
+				const RectF block{left, top, right - left, bottom - top};
+				const Vec2 center = block.center();
+				const double distance = site.center().distanceFrom(center);
+				if (distance >= bestScore || !UrbanMorphology::inCore(plan, center, -half)
+					|| (plan.station && block.stretched(half).contains(*plan.station))) { continue; }
+				// 一辺に校門を置ける形で敷地の高低差を調べる。端での数mのずれで上限に掛かる街区より平坦な街区を優先する。
+				const double radius = half + .5;
+				const double offset = half + settings.urbanFabric_newTownGreenHalfWidth;
+				for (const double cx : {left + offset, center.x, right - offset})
 				{
-					double low = Math::Inf, high = -Math::Inf;
-					for (const double dx : {-half, 0., half}) for (const double dz : {-half, 0., half})
+					for (const double cz : {top + offset, center.y, bottom - offset})
 					{
-						const Vec2 p = town.center + town.gridAxisX * (cx + dx) + town.gridAxisZ * (cz + dz);
-						const double h = world.sampleHeight(static_cast<float>(p.x), static_cast<float>(p.y));
-						low = Min(low, h);
-						high = Max(high, h);
+						if (Max(Abs(cx) / plan.halfExtent.x, Abs(cz) / plan.halfExtent.y) < .32) { continue; }
+						double low = Math::Inf, high = -Math::Inf;
+						for (const double dx : {-radius, 0., radius}) for (const double dz : {-radius, 0., radius})
+						{
+							const Vec2 p = town.center + town.gridAxisX * (cx + dx) + town.gridAxisZ * (cz + dz);
+							const double h = world.sampleHeight(static_cast<float>(p.x), static_cast<float>(p.y));
+							low = Min(low, h);
+							high = Max(high, h);
+						}
+						if (high - low > settings.landmarks_maximumRelief) { continue; }
+						const double score = distance + minimum * Square((high - low) / settings.landmarks_maximumRelief);
+						if (score < bestScore) { best = block; bestScore = score; }
 					}
-					if (high - low <= settings.landmarks_maximumRelief) { return RectF{left, top, right - left, bottom - top}; }
 				}
 			}
-			return none;
+			return best;
 		}
 
 		/// @brief 計画住宅地は外形を設計で決めるため、全体が造成できる大きさまで縮める。

@@ -21,12 +21,11 @@ void NewTownLayout::finish(MapGenerator::Settlement& settlement, RoadNetwork& ne
 	};
 	// 交差点は造成地の起伏に合わせて最大十数mずれるため、街路の列は間隔の半分未満の誤差で照合する。
 	constexpr double kCoordinateTolerance = 16.0;
-	const auto greenCorridor = [](const Array<float>& coordinates, double value)
+	const auto byGreenway = [](const Array<float>& coordinates, double value)
 	{
-		const size_t first=coordinates.size()<8 ? 1 : (coordinates.size()<16 ? 3 : 2);
-		for (size_t i = first; i + 1 < coordinates.size(); i += 4)
+		for (size_t i = 1; i + 1 < coordinates.size(); ++i)
 		{
-			if (i != coordinates.size() / 2 && Abs(value - coordinates[i]) < kCoordinateTolerance)
+			if (Abs(value - coordinates[i]) < kCoordinateTolerance && greenCorridor(i, coordinates.size()))
 			{
 				return true;
 			}
@@ -40,8 +39,8 @@ void NewTownLayout::finish(MapGenerator::Settlement& settlement, RoadNetwork& ne
 		if (!a || !b) { return false; }
 		const Vec2 from = local(a->position), to = local(b->position);
 		if (!UrbanMorphology::inCore(plan, from, 0.1) || !UrbanMorphology::inCore(plan, to, 0.1)) { return false; }
-		return edge.roadType == RoadType::LocalRoad && ((Abs(from.x - to.x) < kCoordinateTolerance && greenCorridor(x, (from.x + to.x) * .5)) ||
-			(Abs(from.y - to.y) < kCoordinateTolerance && greenCorridor(z, (from.y + to.y) * .5)));
+		return edge.roadType == RoadType::LocalRoad && ((Abs(from.x - to.x) < kCoordinateTolerance && byGreenway(x, (from.x + to.x) * .5)) ||
+			(Abs(from.y - to.y) < kCoordinateTolerance && byGreenway(z, (from.y + to.y) * .5)));
 	};
 	// 外形を欠いた住区では、緑道にすると車道網が分断される街路がある。その街路は車道のまま残す。
 	HashSet<int> keptAsCarRoad;
