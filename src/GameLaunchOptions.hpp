@@ -13,6 +13,7 @@ namespace GameLaunch
 		bool captureCityRenders = false;
 		bool captureRoadRenders = false;
 		bool uncapped = false;
+		bool minimizePlaytest = false; ///< 自動撮影中にデスクトップを占有しない。
 		Optional<uint64> seedOverride;
 		Optional<Size> windowSize; ///< --window-size width height, clamped by the caller.
 	};
@@ -50,6 +51,7 @@ namespace GameLaunch
 			if (args[i] == U"--benchmark-streaming") { data.benchmarkStreaming = true; continue; }
 			if (args[i] == U"--benchmark-navigation") { data.benchmarkNavigation = true; continue; }
 			if (args[i] == U"--playtest-commands" && i+1<args.size()) { data.playtestCommands=args[++i];data.playtest=true;continue; }
+			if (args[i] == U"--playtest-minimized") { options.minimizePlaytest = true; continue; }
 			if (args[i] == U"--playtest") { data.playtest = true; continue; }
 			if (args[i] == U"--sync-roads") { data.syncRoads = true; continue; }
 			if (args[i] == U"--sync-terrain") { data.syncTerrain = true; continue; }

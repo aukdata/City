@@ -101,6 +101,7 @@ void GameApp::run()
 	}
 
 	Graphics::SetVSyncEnabled(!uncapped);
+	if (options.minimizePlaytest && manager.get()->playtest) { Window::Minimize(); }
 
 	// 初期シーン確定後は SceneManager の更新ループだけを回し、各シーンへ処理を委譲する。
 	manager.init(directStart ? SceneState::Game : SceneState::Title, 0s);
