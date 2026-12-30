@@ -741,7 +741,7 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 		// IDM の仮想先行車から s0 離れた点が停止位置。車種によって s0 は異なる。
 		if (v.stoppedAtSign)
 		{
-			if (v.speed<kStopArrivalThreshold && hasConflictingTraffic(v,exitNId,v.currentEdge,simGraph))
+			if (v.speed<kStopArrivalThreshold && hasConflictingTraffic(v,exitNId,simGraph,network))
 			{
 				v.speed=0;
 				return;
@@ -761,7 +761,7 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 
 	case TrafficControl::Yield:
 		if (distToStop > 0.0f && distToStop < kYieldDist
-			&& hasConflictingTraffic(v, exitNId, v.currentEdge, simGraph))
+			&& hasConflictingTraffic(v, exitNId, simGraph, network))
 		{
 			if (const auto a = stopLineAccel(v.speed, distToStop, kYieldDist, params))
 				accel = Min(accel, *a);
@@ -1259,8 +1259,9 @@ TrafficControl VehicleManager::getEdgeControl(int nodeId, int edgeId, const SimG
 	return TrafficControl::None;
 }
 
+/// @brief 一時停止や譲れの後に、交差・合流する本線車との間に発進の余裕があるかを調べる。
 bool VehicleManager::hasConflictingTraffic(const Vehicle& v, int nodeId,
-                                           int edgeId, const SimGraph& simGraph) const
+                                           const SimGraph& simGraph, const RoadNetwork& network) const
 {
 	const auto* node = simGraph.getNode(nodeId);
 	if (!node) return false;
@@ -1274,9 +1275,12 @@ bool VehicleManager::hasConflictingTraffic(const Vehicle& v, int nodeId,
 	const auto* incoming = plannedTurn(v);
 	for (const int nearbyEdge : node->edgeIds)
 	{
-		if (nearbyEdge == edgeId) { continue; }
+		if (nearbyEdge == v.currentEdge) { continue; }
 		const auto* approach = simGraph.getEdge(nearbyEdge);
 		if (!approach) { continue; }
+		const auto control = getEdgeControl(nodeId, nearbyEdge, simGraph);
+		const auto* priority = approach->roadType == RoadType::Arterial && control == TrafficControl::None
+			? network.getEdge(nearbyEdge) : nullptr;
 		for (const size_t index : m_laneTraffic.edgeVehicles(nearbyEdge))
 		{
 			const auto& other = m_vehicles[index];
@@ -1284,12 +1288,20 @@ bool VehicleManager::hasConflictingTraffic(const Vehicle& v, int nodeId,
 			// 交差点内の車は進入時の予約で確認する。ここではこれから入ってくる優先車だけを見る。
 			if (other.location == VehicleLocation::OnConnection || getExitNodeId(other, *approach) != nodeId) { continue; }
 			const float distance = isForwardLane(*approach, other.currentLane) ? approach->length - other.arcPos : other.arcPos;
-			if (distance > kYieldDist) { continue; }
+			// 停止線から発進して交差点を抜ける間に、幹線の車の先端が交差点入口へ届くなら待つ。
+			constexpr float kStartSeconds = 3.6f;
+			float lookAhead = kYieldDist;
+			if (priority)
+			{
+				const float cutoff = priority->nodeA == nodeId ? priority->cutoffA : priority->cutoffB;
+				const float nose = static_cast<float>(TrafficSpawn::vehicleLength(other.type)) * .5f;
+				lookAhead = Max(lookAhead, cutoff + nose + other.speed * kStartSeconds);
+			}
+			if (distance > lookAhead) { continue; }
 			if (other.speed < kStopArrivalThreshold)
 			{
 				// 赤信号や渋滞で停車した車まで待ち続けない。同時に一時停止した場合は順番をそろえる。
 				if (other.state == VehicleState::WaitingStopSign || other.id > v.id) { continue; }
-				const auto control = getEdgeControl(nodeId, nearbyEdge, simGraph);
 				if (control != TrafficControl::Yield && !(control == TrafficControl::Stop && other.stoppedAtSign)) { continue; }
 			}
 			const auto* turn = plannedTurn(other);

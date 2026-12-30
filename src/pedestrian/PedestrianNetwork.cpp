@@ -150,6 +150,7 @@ void PedestrianNetwork::rebuild(
 	m_nodes.clear();
 	m_links.clear();
 	m_shapes.clear();
+	m_crossingArcs.clear();
 	m_sites.clear();
 	m_stations.clear();
 	m_spaces.clear();
@@ -334,6 +335,8 @@ void PedestrianNetwork::rebuild(
 					crosswalkArcs[endIndex] = crosswalk->arcOffset;
 				}
 			}
+			// 標示のない脇道では、交差点の角を結ぶ歩行経路と同じ位置を使う。
+			m_crossingArcs[edge.id] = { crosswalkArcs[0].value_or(start), crosswalkArcs[1].value_or(end) };
 		}
 		for (int side = 0; side < 2; ++side)
 		{
@@ -481,7 +484,8 @@ void PedestrianNetwork::rebuild(
 			if (crossing)
 			{
 				const auto* road = roads.getEdge(a.edge);
-				link.unmarkedArterial = road->roadType == RoadType::Arterial && road->lanes.size() >= 4;
+				link.unmarkedArterial = road->roadType == RoadType::Arterial && (road->lanes.size() >= 4
+					|| (road->lanes.size() >= 2 && road->lanes.front().lineRight != LineType::None));
 			}
 			addLink(link);
 		}
@@ -1102,7 +1106,7 @@ Optional<PedestrianNetwork::Route> PedestrianNetwork::route(int from, int to, in
 		{
 			const auto& link = m_links[id];
 			const int next = link.a == node ? link.b : link.a;
-			// 多車線を直接横切るより近くの横断歩道を優先する。実際に歩く距離は変えない。
+			// 中央線のある幹線を直接横切るより近くの横断歩道を優先する。実際に歩く距離は変えない。
 			constexpr double kCrossingDetour = 180.;
 			const double cost = m_costs[node] + link.length + (link.crossingNode >= 0 ? 4 : 0)
 				+ (link.unmarkedArterial ? kCrossingDetour : 0.);

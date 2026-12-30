@@ -230,7 +230,7 @@ private:
 
 	// --- 交通規制 ---
 	TrafficControl getEdgeControl(int nodeId, int edgeId, const SimGraph& simGraph) const;
-	bool hasConflictingTraffic(const Vehicle& v, int nodeId, int edgeId, const SimGraph& simGraph) const;
+	bool hasConflictingTraffic(const Vehicle& v, int nodeId, const SimGraph& simGraph, const RoadNetwork& network) const;
 
 	// --- 車線変更 ---
 	/// @param routedLane 経路の次の道へ進める車線（なければ -1）

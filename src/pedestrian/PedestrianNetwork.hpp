@@ -57,7 +57,7 @@ public:
 		int a = -1, b = -1, roadShape = -1, crossingNode = -1, crossingEdge = -1;
 		float arcA = 0, arcB = 0, length = 0;
 		int side = 0;
-		bool unmarkedArterial = false; ///< 横断歩道のない多車線道路。徒歩経路の選択時にのみ考慮する。
+		bool unmarkedArterial = false; ///< 横断歩道のない幹線の横断箇所。徒歩経路の選択時にのみ考慮する。
 	};
 	struct Route
 	{
@@ -72,6 +72,8 @@ public:
 	[[nodiscard]] Optional<size_t> siteIndex(int64 key) const;
 	[[nodiscard]] Optional<size_t> stationIndex(int id) const;
 	[[nodiscard]] const Array<Node>& nodes() const { return m_nodes; }
+	/// @brief 道路の A 端・B 端で歩行者が車道を横断する弧長位置 [m]。
+	[[nodiscard]] const HashTable<int,std::array<float,2>>& crossingArcs() const { return m_crossingArcs; }
 	[[nodiscard]] const Array<Link>& links() const { return m_links; }
 	[[nodiscard]] const Array<PedestrianSite>& sites() const { return m_sites; }
 	[[nodiscard]] const Array<PedestrianStation>& stations() const { return m_stations; }
@@ -91,6 +93,7 @@ private:
 	Array<Node> m_nodes;
 	Array<Link> m_links;
 	Array<Shape> m_shapes;
+	HashTable<int,std::array<float,2>> m_crossingArcs;
 	Array<PedestrianSite> m_sites;
 	Array<PedestrianStation> m_stations;
 	HashTable<int64,ParkingSpace> m_spaces, m_garages;

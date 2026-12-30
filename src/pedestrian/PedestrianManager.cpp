@@ -2,6 +2,7 @@
 #include "../gen/GenerationSettings.hpp"
 #include "../railway/RailTimetable.hpp"
 #include "../time/GameClock.hpp"
+#include "../traffic/TrafficSpawn.hpp"
 #include "../debug/DebugLog.hpp"
 
 uint64 PedestrianManager::pairKey(int first, int second)
@@ -644,17 +645,18 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 			if (!resolved) { m_busyJunctions.insert(vehicle.connectionNodeId); }
 			continue;
 		}
+		const auto found = m_walk.crossingArcs().find(vehicle.currentEdge);
+		if (found == m_walk.crossingArcs().end()) { continue; }
 		const auto* edge = roads.getEdge(vehicle.currentEdge);
-		if (!edge || vehicle.speed < .3f)
-		{
-			continue;
-		}
-		const float clearance = 18 + vehicle.speed * 2;
-		if (vehicle.arcPos < edge->cutoffA + clearance)
+		if (!edge) { continue; }
+		// 渋滞や右左折待ちで横断位置に車体が残っている間も、次の歩行者は歩道で待つ。
+		const float clearance = vehicle.speed < .3f
+			? static_cast<float>(TrafficSpawn::vehicleLength(vehicle.type)) * .5f + .4f : 18 + vehicle.speed * 2;
+		if (Abs(vehicle.arcPos - found->second[0]) < clearance)
 		{
 			m_busyCrossings.insert(pairKey(edge->nodeA, edge->id));
 		}
-		if (edge->length - vehicle.arcPos < edge->cutoffB + clearance)
+		if (Abs(vehicle.arcPos - found->second[1]) < clearance)
 		{
 			m_busyCrossings.insert(pairKey(edge->nodeB, edge->id));
 		}
