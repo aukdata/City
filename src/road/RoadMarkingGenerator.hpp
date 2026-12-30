@@ -2,6 +2,7 @@
 #include "RoadNetwork.hpp"
 #include "RoadGeometry.hpp"
 #include "NodeMarkings.hpp"
+#include "RoadPriority.hpp"
 #include "RoadArrow.hpp"
 #include "../gen/GenerationSettings.hpp"
 
@@ -67,9 +68,13 @@ public:
 
 		const RoadEdge* first=node->attachments.size()==2 ? network.getEdge(node->attachments[0].edgeId) : nullptr;
 		const RoadEdge* second=node->attachments.size()==2 ? network.getEdge(node->attachments[1].edgeId) : nullptr;
+		// 優先道路は中央線・車線境界線を交差点内にも通す。線を消した側からは延長しない。
+		const auto main = isClose && options.generateArterialLaneLines ? RoadPriority::through(network,*node) : none;
+		const bool through = main && hasLaneLinesAtNode(network,*main->first,nodeId,options)
+			&& hasLaneLinesAtNode(network,*main->second,nodeId,options);
 		// 分合流部・区画線を手で設定したノードは、切り口どうしを結ぶ線（NodeMarkings）を引く。
 		if ((first && second && hasLaneLinesAtNode(network,*first,nodeId,options) && hasLaneLinesAtNode(network,*second,nodeId,options))
-			|| NodeMarkings::applies(network,*node))
+			|| through || NodeMarkings::applies(network,*node))
 		{
 			RoadMarkingPlacement seam;
 			seam.kind = RoadMarkingKind::LaneLine;
@@ -104,6 +109,8 @@ public:
 			[&](const EdgeAttachment& value) { return value.edgeId == edge.id; });
 		const bool controlled = attachment != node->attachments.end()
 			&& (attachment->control == TrafficControl::Stop || attachment->control == TrafficControl::Signal);
+		// 生活道路の取付部には、幹線の横断歩道・停止線を一律に生成しない。
+		if (edge.roadType == RoadType::Arterial && RoadPriority::through(network,*node)) { return result; }
 		if (edge.roadType == RoadType::Arterial && !isSuppressed(network, RoadMarkingKind::Crosswalk, RoadMarkingScope::Edge, edge.id))
 		{
 			result.crosswalk = safeCrosswalk(network, edge, *bezier, nodeId, compact, controlled);

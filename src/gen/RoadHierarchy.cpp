@@ -1,5 +1,6 @@
 ﻿#include "RoadHierarchy.hpp"
 #include "StreetProfile.hpp"
+#include "../road/RoadPriority.hpp"
 #include "../debug/DebugLog.hpp"
 #include "../sim/ParallelJobs.hpp"
 #include <queue>
@@ -95,11 +96,24 @@ namespace RoadHierarchy
 	/// @brief 無信号の丁字路・十字路で直進する優先道路を選び、そこへ出る生活道路だけを止める。
 	void setSideStreetStops(RoadNetwork& roads)
 	{
-		int stops=0;
+		int stops=0, priorityJunctions=0;
 		for (const auto& node : roads.nodes())
 		{
 			const size_t count=node.attachments.size();
 			if (node.id<0 || node.signalPlacement || count<3 || count>4) { continue; }
+			if (const auto main = RoadPriority::through(roads,node))
+			{
+				++priorityJunctions;
+				for (const auto& arm : node.attachments)
+				{
+					// 短い流入路も一時停止にする。停止線と文字の余地は標示の生成側で調べる。
+					if (main->contains(arm.edgeId) || arm.control != TrafficControl::None) { continue; }
+					if (!node.laneConnections.any([&](const LaneConnection& move) { return move.fromEdgeId == arm.edgeId; })) { continue; }
+					roads.getNode(node.id)->getAttachment(arm.edgeId)->control = TrafficControl::Stop;
+					++stops;
+				}
+				continue;
+			}
 			struct Arm { const RoadEdge* road; Vec2 direction; int grade; };
 			std::array<Arm,4> arms{};
 			size_t used=0;
@@ -140,7 +154,7 @@ namespace RoadHierarchy
 				++stops;
 			}
 		}
-		DBG_LOG(U"[SideStreetStops] approaches={} nodes={}"_fmt(stops,roads.nodes().size()));
+		DBG_LOG(U"[SideStreetStops] approaches={} nodes={} priorityJunctions={}"_fmt(stops,roads.nodes().size(),priorityJunctions));
 	}
 
 	RuralReport applyRuralStandards(const Array<Settlement>& settlements, const World& world, RoadNetwork& roads)

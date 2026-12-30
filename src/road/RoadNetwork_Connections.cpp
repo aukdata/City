@@ -1,4 +1,5 @@
 ﻿#include "RoadNetwork.hpp"
+#include "RoadPriority.hpp"
 #include <array>
 #include <map>
 #include <limits>
@@ -533,7 +534,9 @@ void RoadNetwork::rebuildLaneConnections(int nodeId)
 			|| (edge->roadType==RoadType::LocalRoad && edge->lanes.size()>2);
 	}
 	// 細い生活道路・畦道だけなら、接続数の多い四差路でも無信号とする。
-	if (hasMajorApproach && static_cast<int>(node->laneConnections.size()) > kAutoSignalThreshold)
+	// 片側二車線では直進と右左折の接続数が多くても、細い脇道のたびに信号を設けない。
+	if (hasMajorApproach && static_cast<int>(node->laneConnections.size()) > kAutoSignalThreshold
+		&& !RoadPriority::through(*this,*node))
 	{
 		if (!node->signalPlacement)
 		{
