@@ -381,6 +381,16 @@ namespace GuidanceCases
 		curved.taper();
 		const auto tapered = curved.plan();
 		context.expect(tapered.dashes.size() > 12 && !tapered.waits.isEmpty(), U"曲線の進入路と異幅の車線にも案内をつなぐ");
+		for (const auto& link : curved.node().laneConnections)
+		{
+			if (curved.roads.getEdge(link.fromEdgeId)->lanes[link.fromLaneIndex].type != LaneType::TurnRight) { continue; }
+			const auto wait = RightTurn::waiting(curved.node(), link);
+			context.expect(wait && tapered.waits.any([&](const Line& bar)
+			{
+				const Vec2 front = link.path.positionAt(wait->frontArc).xz();
+				return bar.closest(front).distanceFrom(front) < .25;
+			}), U"曲線進入でも分岐先によらず一つの待機線に前端が届く");
+		}
 		checkProjection(context, curved, tapered);
 		const Scene thin{ 78, { 5,4,5,4 }, { 1.8f,0,1.8f,0 } };
 		const Scene tight{ 55, { 6,4,6,4 } };
@@ -393,6 +403,22 @@ namespace GuidanceCases
 		bypass.bypass();
 		context.expectEqual(bypass.plan().islands.size(), 4, U"実際のバイパス断面でも中央分離帯を延長する");
 		checkProjection(context, bypass, bypass.plan());
+		// 対称な分離帯付き四差路では、反対側からの同じ右折は中心に関する点対称。
+		for (const auto& link : bypass.node().laneConnections)
+		{
+			const auto& path = link.path;
+			const Vec2 a = path.tangentAt(0).xz(), b = path.tangentAt(path.totalLength).xz();
+			if (a.cross(b) >= -.707) { continue; }
+			const Vec2 axis = (b - a).normalized();
+			bool clear = path.minimumHorizontalRadius() >= 7;
+			for (float arc = 0; clear && arc <= path.totalLength; arc += .1f)
+			{
+				const Vec2 d = path.tangentAt(arc).xz();
+				const double body = 6 * Abs(axis.dot(d)) + 1.25 * Abs(axis.cross(d));
+				clear = (path.positionAt(arc) - bypass.node().position).xz().dot(axis) > body;
+			}
+			context.expect(clear, U"分離帯付きの片側一車線でも大型車同士の右折を分ける");
+		}
 	}
 
 	inline void corners(TestContext& context)
@@ -471,6 +497,10 @@ namespace GuidanceCases
 		hidden.kind = RoadMarkingKind::ZebraZone;
 		scene.roads.addManualMarking(hidden);
 		context.expect(!scene.plan().center && scene.plan().islands.isEmpty() && !scene.plan().waits.isEmpty(), U"斜線の抑制時も待機線を維持");
+		scene.roads.clearManualMarkings();
+		hidden.kind = RoadMarkingKind::DirectionArrow;
+		scene.roads.addManualMarking(hidden);
+		context.expect(!scene.plan().center && !scene.plan().islands.isEmpty(), U"方向矢印抑制時は中央の組のみを省く");
 		scene.roads.clearManualMarkings();
 		hidden.kind = RoadMarkingKind::StopLine;
 		scene.roads.addManualMarking(hidden);

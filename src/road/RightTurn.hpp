@@ -67,6 +67,13 @@ namespace RightTurn
 		});
 	}
 
+	/// @brief 車線数変化などで対向側の走行域が入口に迫る場合は内部待機を設けない。
+	[[nodiscard]] inline bool enoughRoom(double reach, float arc)
+	{
+		constexpr double kStorage = 4.6, kMinFraction = .45;
+		return arc >= Max(kStorage, reach * kMinFraction);
+	}
+
 	/// @brief 右折と対向直進が同時に通行できる場面で、両車線が接近する手前の弧長を求める。
 	[[nodiscard]] inline Optional<float> limitFor(const RoadNode& node, const LaneConnection& turn)
 	{
@@ -77,7 +84,7 @@ namespace RightTurn
 		if (in.cross(out) >= -kStraightCos || reach < kMinReach) { return none; }
 
 		// 対向車線の半幅、横線の半長と塗装余裕を確保。旋回した車体の後部は流入車線側に残る。
-		constexpr float kBeforeCenter = 5.4f, kClearance = 3.15f, kStorage = 4.6f, kTurnPart = .65f, kMinFraction = .45f;
+		constexpr float kBeforeCenter = 5.4f, kClearance = 3.15f, kTurnPart = .65f;
 		constexpr int kSections = 24, kIterations = 12;
 		float limit = Min(static_cast<float>(reach) - kBeforeCenter, curve.totalLength * kTurnPart);
 		bool conflict = false;
@@ -116,9 +123,30 @@ namespace RightTurn
 			}
 			limit = first;
 		}
-		// 車線変更で対向側の走行域が入口まで迫っている場合は内部待機を設けない。
-		if (!conflict || limit < kStorage || limit < reach * kMinFraction) { return none; }
+		if (!conflict || !enoughRoom(reach, limit)) { return none; }
 		return limit;
+	}
+
+	/// @brief 同じ流入車線で複数の出口に分かれても、一つの横線に各経路の前端が届く弧長を求める。
+	[[nodiscard]] inline float beforeSplit(const CubicBezier& a, const CubicBezier& b, float limit)
+	{
+		// 横線の最小半長 1 m に端の余白を取り、接線方向には線幅程度のずれだけを許す。
+		constexpr double kSpread = .90, kLongitudinal = .20;
+		const auto together = [&](float arc)
+		{
+			const Vec2 delta = (a.positionAt(arc) - b.positionAt(arc)).xz();
+			return delta.lengthSq() <= Square(kSpread)
+				&& Abs(delta.dot(a.tangentAt(arc).xz())) <= kLongitudinal
+				&& Abs(delta.dot(b.tangentAt(arc).xz())) <= kLongitudinal;
+		};
+		if (together(limit)) { return limit; }
+		float first = 0;
+		for (int i = 0; i < 12; ++i)
+		{
+			const float mid = (first + limit) * .5f;
+			if (together(mid)) { first = mid; } else { limit = mid; }
+		}
+		return first;
 	}
 
 	/// @brief 同じ車線から同じ右折先へ分かれる接続のうち、最も手前の位置を共用する。
@@ -129,15 +157,29 @@ namespace RightTurn
 		if (node.type != NodeType::Intersection || !arm || arm->control != TrafficControl::Signal) { return none; }
 		auto limit = limitFor(node, turn);
 		if (!limit) { return none; }
+		const auto sharesEntry = [&](const LaneConnection& other)
+		{
+			return turn.fromEdgeId == other.fromEdgeId && turn.fromLaneIndex == other.fromLaneIndex
+				&& turn.toEdgeId == other.toEdgeId && (other.id == turn.id || simultaneous(node, turn.id, other.id));
+		};
 		for (const auto& other : node.laneConnections)
 		{
-			if (other.id == turn.id || turn.fromEdgeId != other.fromEdgeId || turn.fromLaneIndex != other.fromLaneIndex
-				|| turn.toEdgeId != other.toEdgeId) { continue; }
-			if (!simultaneous(node, turn.id, other.id)) { continue; }
+			if (other.id == turn.id || !sharesEntry(other)) { continue; }
 			const auto arc = limitFor(node, other);
 			if (!arc) { return none; }
 			*limit = Min(*limit, *arc);
 		}
+		for (const auto& a : node.laneConnections)
+		{
+			if (!sharesEntry(a)) { continue; }
+			for (const auto& b : node.laneConnections)
+			{
+				if (a.id < b.id && sharesEntry(b)) { *limit = beforeSplit(a.path, b.path, *limit); }
+			}
+		}
+		const auto& curve = turn.path;
+		const double reach = (node.position - curve.p0).xz().dot(curve.tangentAt(0).xz().normalized());
+		if (!enoughRoom(reach, *limit)) { return none; }
 		return Wait{ turn.id, *limit };
 	}
 }

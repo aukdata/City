@@ -64,8 +64,13 @@ namespace
 			b.worldPos - (b.tangent * b.dirSign).normalized() * handle, b.worldPos };
 		if (node.type != NodeType::Intersection || node.attachments.size() < 3 || from.id == to.id
 			|| from.roadType != RoadType::Arterial || to.roadType != RoadType::Arterial
-			|| from.lanes.size() < 3 || to.lanes.size() < 2 || fromCurve.totalLength <= 0 || toCurve.totalLength <= 0
+			|| from.lanes.size() < 2 || to.lanes.size() < 2 || fromCurve.totalLength <= 0 || toCurve.totalLength <= 0
 			|| RoadPriority::through(roads, node)) { return curve; }
+		// 片側一車線でも、分離帯が広いと通常の曲線は対向右折と中心で重なり得る。
+		if (from.lanes.size() < 3 && !from.parts.any([](const RoadPart& part)
+		{
+			return part.type == RoadPartType::Median && part.build == BuildState::Built;
+		})) { return curve; }
 		const float t = from.nodeA == node.id ? from.cutoffA / fromCurve.totalLength : 1.f - from.cutoffB / fromCurve.totalLength;
 		const double width = Math::Lerp(lane.offsetA_R - lane.offsetA_L, lane.offsetB_R - lane.offsetB_L, t);
 		if (a.dirSign * b.dirSign * a.tangent.xz().cross(b.tangent.xz()) >= -RightTurn::kStraightCos) { return curve; }
