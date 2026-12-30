@@ -538,6 +538,7 @@ void PedestrianNetwork::rebuild(
 		}
 		const int doorway = addNode(entrance), wait = addNode(platform);
 		int busNode=-1;
+		Array<std::pair<double,int>> plazaLinks;
 		Array<PedestrianStation::Place> benches;
 		if (station.forecourt)
 		{
@@ -606,6 +607,7 @@ void PedestrianNetwork::rebuild(
 						}
 						const int atBus=Abs(crossZ-stopZ)<.01 ? turn : waypoint(aisle,crossZ);
 						const int atStreet=waypoint(.35,crossZ);
+						plazaLinks << std::pair<double,int>{crossZ,atStreet};
 						if (busSide!=atBus) { addLink({busSide,atBus}); }
 						addLink({streetSide,atStreet});
 						addLink({atBus,crossing}); addLink({crossing,atStreet});
@@ -669,7 +671,19 @@ void PedestrianNetwork::rebuild(
 			}
 		}
 		else { addLink({*street, doorway}); }
-		addLink({doorway, wait});
+		// 広場の入口は壁の手前にある。高架駅の乗客は改札の中央を通過してからホームへ向かう。
+		int paidArea=doorway;
+		const auto arcades=station.concourse ? RailwaySite::arcades(world,*frame,*station.concourse) : Array<RailwaySite::Arcade>{};
+		if (!arcades.isEmpty())
+		{
+			const auto& first=arcades.front();
+			const double wall=station.concourse->left,z=first.center(0);
+			const double floor=first.high+.16;
+			const int threshold=addNode(frame->point(wall-.04,floor,z));
+			paidArea=addNode(frame->point(wall+3.08,floor,z));
+			addLink({doorway,threshold}); addLink({threshold,paidArea});
+		}
+		addLink({paidArea, wait});
 		m_stationIndices[station.id] = m_stations.size();
 		m_stations << PedestrianStation{station.id, wait, platform, {}, busNode, frame->along, std::move(benches),{}};
 		// 広場に実際に面した高架下の引き戸から、客席・陳列棚まで歩けるようにする。
@@ -698,7 +712,18 @@ void PedestrianNetwork::rebuild(
 			{
 				auto& shops=m_stations.back().shops;
 				linkWalk(begin);
-				for (const auto& arcade : RailwaySite::arcades(world,*frame,hall))
+				// 広場の横断路から近くの店舗へ直接入れる。改札前まで戻る袋小路にしない。
+				size_t crossing=0;
+				const auto joinPlaza=[&](double limit)
+				{
+					while (crossing<plazaLinks.size() && begin+plazaLinks[crossing].first<=limit)
+					{
+						const auto [along,sidewalk]=plazaLinks[crossing++];
+						linkWalk(begin+along);
+						addLink({sidewalk,last});
+					}
+				};
+				for (const auto& arcade : arcades)
 				for (int index=0;index<arcade.bays;++index)
 				{
 					const double z=arcade.center(index);
@@ -709,6 +734,7 @@ void PedestrianNetwork::rebuild(
 					const Vec3 stepIn=frame->point(hall.left+.08,y,z);
 					const Vec3 approach=at(hall.left-1.92,z);
 					if (Abs(stepIn.y-approach.y)>.38) { continue; }
+					joinPlaza(z);
 					linkWalk(z);
 					const int door=addNode(stepIn);
 					addLink({last,door});
@@ -728,6 +754,7 @@ void PedestrianNetwork::rebuild(
 					}
 					else { inside(.78,0.,frame->right,.64f); }
 				}
+				joinPlaza(finish);
 			}
 		}
 		// ホームの線形に沿う歩行経路。外側のベンチ・柱と、内側の点字ブロックの間を使う。
@@ -736,7 +763,7 @@ void PedestrianNetwork::rebuild(
 		{
 			if (path.size()<2) { continue; }
 			const bool reverse=path.back().distanceFromSq(station.position)<path.front().distanceFromSq(station.position);
-			int previous=doorway;
+			int previous=paidArea;
 			double distance=0;
 			for (size_t k=1;k<path.size();++k)
 			{
