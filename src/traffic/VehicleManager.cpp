@@ -1,5 +1,7 @@
 ﻿#include "../gen/GenerationSettings.hpp"
 #include "VehicleManager.hpp"
+#include "CrossingTraffic.hpp"
+#include "../road/JunctionCrossings.hpp"
 #include "../debug/DebugLog.hpp"
 #include "TrafficSpawn.hpp"
 #include "VehiclePose.hpp"
@@ -131,6 +133,21 @@ void VehicleManager::onNetworkChanged(const SimGraph& simGraph, const RoadNetwor
 
 // ===== スポーン =====
 
+bool VehicleManager::blocksDeparture(const SimGraph::Edge& edge, int lane, float arc, VehicleType type) const
+{
+	for (const int node : { edge.nodeA, edge.nodeB })
+	{
+		const auto* light = getTrafficLight(node);
+		if (!light || !light->vehiclesStopped()) { continue; }
+		for (const auto& arm : light->crossings().arms)
+		{
+			if (arm.edgeId == edge.id && arm.occupied(arc, static_cast<float>(TrafficSpawn::vehicleLength(type)),
+				isForwardLane(edge, lane))) { return true; }
+		}
+	}
+	return false;
+}
+
 void VehicleManager::spawnRandom(const SimGraph& simGraph, VehicleType type)
 {
 	const auto candidates = simGraph.edgeIds();
@@ -170,6 +187,7 @@ void VehicleManager::spawnOnEdge(int edgeId, const SimGraph& simGraph, VehicleTy
 	v.departedAt  = m_lastGameNow;
 	v.arcPos      = static_cast<float>(Random(0.0, static_cast<double>(edge->length) * kSpawnPosRatioGoal));
 
+	if (blocksDeparture(*edge, laneIdx, v.arcPos, type)) { return; }
 	m_vehicleIndices[v.id] = m_vehicles.size();
 	m_vehicles << std::move(v);
 }
@@ -178,6 +196,7 @@ bool VehicleManager::reserveBusMerge(int id,const BuildingAccessPoint& exit,cons
 {
 	const auto* edge=graph.getEdge(exit.edgeId);
 	if (!edge || !TrafficSpawn::laneOpen(*edge,exit.lane) || vehicleCount()>=GenerationSettings::get().traffic_maximumVehicles) { return false; }
+	if (blocksDeparture(*edge, exit.lane, exit.arc, VehicleType::Bus)) { return false; }
 	const auto pair=m_laneTraffic.neighbors(exit.edgeId,exit.lane,exit.arc,isForwardLane(*edge,exit.lane),id);
 	const double half=TrafficSpawn::vehicleLength(VehicleType::Bus)*.5;
 	if (pair.front && Abs(pair.front->arc-exit.arc)<half+pair.front->length*.5+4.) { return false; }
@@ -348,7 +367,7 @@ void VehicleManager::update(double dt, GameTime gameNow,
 		buildTrafficLights(simGraph, &network);
 		m_lightsDirty = false;
 	}
-	updateTrafficLights(gameNow);
+	updateTrafficLights(gameNow, simGraph);
 
 	const auto t1 = Clock::now();
 	m_stats.signal = toMs(t1 - t0);
@@ -567,7 +586,8 @@ void VehicleManager::advanceOnConnection(Vehicle& v, double dt,
 bool VehicleManager::crossesPedestrians(const Vehicle& v,int nodeId,const SimGraph& graph) const
 {
 	if (!m_pedestrianCrossings.contains(nodeId)) { return false; }
-	if (m_crossingSections.empty() || m_crossingSections.contains(crossingKey(nodeId,v.currentEdge))) { return true; }
+	if (m_crossingSections.empty() || m_crossingSections.contains(crossingKey(nodeId, -1))
+		|| m_crossingSections.contains(crossingKey(nodeId,v.currentEdge))) { return true; }
 	const auto* node=graph.getNode(nodeId);
 	if (!node) { return true; }
 	const int turn=findPlannedConnectionId(v,*node);
@@ -696,6 +716,7 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 		}
 	}
 
+	Optional<float> signalLimit;
 	switch (ctrl)
 	{
 	case TrafficControl::None:
@@ -731,7 +752,13 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 				}
 			}
 
-			if (anyMatch && !anyGreen)
+			if (tl->crossings().separated() && stopLine && (!anyGreen || tl->vehiclesStopped()))
+			{
+				signalLimit = JunctionCrossings::stopLimit(distToMouth, *stopLine,
+					static_cast<float>(TrafficSpawn::vehicleLength(v.type)), GenerationSettings::get().roadMarkings_vehicleStopMargin);
+				if (!signalLimit) { break; }
+			}
+			if ((anyMatch && !anyGreen) || signalLimit)
 			{
 				if (const auto a = stopLineAccel(v.speed, distToStop, kSignalStopDist, params))
 					accel = Min(accel, *a);
@@ -788,6 +815,7 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 
 	avoidDrivenVehicle(v,dt,network);
 	float advance = Min(v.speed * static_cast<float>(dt), Max(0.0f, gap - .15f));
+	if (signalLimit) { advance = Min(advance, *signalLimit); }
 	if (dt > 0) { v.speed = Min(v.speed, advance / static_cast<float>(dt)); }
 	if (v.goalArc >= 0 && v.currentEdge == v.goalEdgeId && v.currentLane == v.goalLane)
 	{
@@ -1210,7 +1238,8 @@ void VehicleManager::buildTrafficLights(const SimGraph& simGraph, const RoadNetw
 		{
 			phases = buildAllGreenPhase(node.laneConnections);
 		}
-		m_trafficLights.emplace(node.id, TrafficLight{ node.id, std::move(phases) });
+		m_trafficLights.emplace(node.id, TrafficLight{ node.id, std::move(phases),
+			rn ? JunctionCrossings::build(*network, *rn) : JunctionCrossings::Plan{} });
 	}
 }
 
@@ -1243,13 +1272,22 @@ void VehicleManager::rebuildTrafficLightForNode(int nodeId, const SimGraph& simG
 		phases = convertPhaseDefs(network.buildDefaultSignalPhases(nodeId));
 	}
 
-	m_trafficLights.emplace(nodeId, TrafficLight{ nodeId, std::move(phases) });
+	m_trafficLights.emplace(nodeId, TrafficLight{ nodeId, std::move(phases),
+		roadNode ? JunctionCrossings::build(network, *roadNode) : JunctionCrossings::Plan{} });
 }
 
-void VehicleManager::updateTrafficLights(GameTime gameNow)
+void VehicleManager::updateTrafficLights(GameTime gameNow, const SimGraph& graph)
 {
 	for (auto& [nid, tl] : m_trafficLights)
-		tl.update(gameNow);
+	{
+		if (!tl.crossings().separated())
+		{
+			tl.update(gameNow);
+			continue;
+		}
+		const bool occupied = JunctionCrossings::occupied(nid, tl.crossings(), m_laneTraffic, graph, m_drivenVehicle);
+		tl.update(gameNow, occupied, m_pedestrianCrossings.contains(nid));
+	}
 }
 
 const TrafficLight* VehicleManager::getTrafficLight(int nodeId) const

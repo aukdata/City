@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "JunctionGeometry.hpp"
 #include "RoadMarkingGenerator.hpp"
+#include "JunctionCrossings.hpp"
 
 /// @brief 市街交差点の路面標示。保存される編集用端点とは別に、描画キャッシュ構築時だけ平面形を求める。
 namespace JunctionGuidance
@@ -554,6 +555,16 @@ namespace JunctionGuidance
 		if (!NodeMarkings::streetApplies(network, node) || RoadPriority::through(network, node)
 			|| RoadMarkingGenerator::isOverridden(network, RoadMarkingKind::LaneLine, RoadMarkingScope::Node, node.id)) { return plan; }
 		Array<Footprint> blocked;
+		// 斜め横断の縞と縞の間にも、指導線や右折待機線を描かない。
+		if (node.signalPlacement && node.signalPlacement->pedestrianControl >= PedestrianControl::DiagonalA)
+		{
+			const auto crossings = JunctionCrossings::build(network, node);
+			for (const auto& line : crossings.diagonals)
+			{
+				const Vec2 a = crossings.corners[line.from].point().xz(), b = crossings.corners[line.to].point().xz();
+				blocked << Footprint{(a + b) * .5, (b - a).normalized(), (b - a).length() * .5 + .32, line.width * .5 + .32};
+			}
+		}
 		Array<Arm> arms;
 		for (const auto& attachment : node.attachments)
 		{

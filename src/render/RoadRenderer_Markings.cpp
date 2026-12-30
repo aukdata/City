@@ -1,5 +1,6 @@
 ﻿#include "RoadRenderer.hpp"
 #include "RoadRenderDetail.hpp"
+#include "CrossingPaint.hpp"
 #include "MeshGeometry.hpp"
 #include "../road/RoadArrow.hpp"
 #include "../road/JunctionGuidance.hpp"
@@ -1005,6 +1006,12 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildNodeRoadMarkingsFromPlacem
 	if (!plan.crosswalks.isEmpty())
 	{
 		appendPaintBatches(batches, crosswalkMeshes(network, plan.crosswalks, world));
+	}
+	if (const auto* node = network.getNode(nodeId); node && node->signalPlacement
+		&& node->signalPlacement->pedestrianControl >= PedestrianControl::DiagonalA)
+	{
+		auto paint = JunctionCrossings::diagonalPaint(network, *node, world, appendBar);
+		if (!paint.indices.isEmpty()) { appendPaintBatches(batches, { LaneLineMeshData{ ColorF{ 1 }, std::move(paint) } }); }
 	}
 	if (!plan.directionArrows.isEmpty())
 	{

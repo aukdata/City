@@ -164,6 +164,8 @@ private:
 	HashSet<int> m_pedestrianCrossings;
 	HashSet<uint64> m_crossingSections;
 	bool crossesPedestrians(const Vehicle& vehicle,int node,const SimGraph& graph) const;
+	/// @brief 全車停止中、停止線内に車体が出現する発車・合流を保留する。
+	bool blocksDeparture(const SimGraph::Edge& edge, int lane, float arc, VehicleType type) const;
 	int m_waitingPassengerCount=0;
 	Optional<Vehicle> m_drivenVehicle;
 	const World* m_drivingWorld=nullptr;
@@ -212,7 +214,7 @@ private:
 	bool m_lightsDirty = true;
 	void buildTrafficLights(const SimGraph& simGraph, const RoadNetwork* network = nullptr);
 	void rebuildTrafficLightForNode(int nodeId, const SimGraph& simGraph, const RoadNetwork& network);
-	void updateTrafficLights(GameTime gameNow);
+	void updateTrafficLights(GameTime gameNow, const SimGraph& graph);
 
 	// 送信待ちリクエスト
 	Array<SimRequest> m_pendingRequests;

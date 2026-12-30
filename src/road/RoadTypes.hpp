@@ -628,6 +628,12 @@ struct SignalPhaseDef
 	Array<int> greenConnectionIds; ///< このフェーズで青になる LaneConnection の ID リスト
 };
 
+/// @brief 全車停止中に許可する横断。通常制御では既存の車両現示に従う。
+enum class PedestrianControl : uint8
+{
+	Concurrent, Exclusive, DiagonalA, DiagonalB, BothDiagonals
+};
+
 /// @brief ノードに設置された信号機の配置情報
 struct SignalPlacement
 {
@@ -635,6 +641,7 @@ struct SignalPlacement
 	float yawOffset = 0.0f;      ///< Y 軸回転オフセット [rad]
 	/// @brief ユーザー定義の信号フェーズ（空なら自動生成）
 	Array<SignalPhaseDef> phases;
+	PedestrianControl pedestrianControl = PedestrianControl::Concurrent; ///< 車両の全赤フェーズから独立した歩行者制御。
 };
 
 // ===== ノード内の区画線（交差点・分合流部） =====

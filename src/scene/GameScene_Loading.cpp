@@ -6,6 +6,7 @@
 #include "../gen/DistrictRoads.hpp"
 #include "../render/VegetationProfile.hpp"
 #include "../gen/RoadHierarchy.hpp"
+#include "../gen/StationCrossings.hpp"
 #include "../gen/RoadTerrainFit.hpp"
 #include "../asset/AssetRegistrar.hpp"
 #include "../ui/LoadingRecovery.hpp"
@@ -155,6 +156,7 @@ void GameScene::initNewGame()
 			m_network.rebuildLaneConnections(node.id);
 		}
 		RoadHierarchy::setSideStreetStops(m_network);
+		StationCrossings::install(m_network, m_trainNetwork.nodes());
 		m_network.recomputeAllAutoSigns();
 		stage(U"final lane connections");
 		// 送電線は建物の配置後に、道路・建物・水面を避けて鉄塔を立てる。

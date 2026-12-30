@@ -720,6 +720,13 @@ void registerComprehensiveTests(TestRunner& runner)
 		context.expect(trailer<originalBytes.size(),U"Current global snapshots have the required tagged identity trailer");
 		if (trailer==originalBytes.size()) { return; }
 		Array<uint8> legacyBytes=originalBytes; legacyBytes.resize(trailer); const uint16 legacyVersion=19;
+		// v19 はこの交差点にある唯一の信号の yawOffset の直後にフェーズ数が続く。
+		const auto signalId=authored.signalDefId.toUTF8();
+		const auto idPos=std::search(legacyBytes.begin(),legacyBytes.end(),signalId.begin(),signalId.end());
+		const size_t controlOffset=static_cast<size_t>(idPos-legacyBytes.begin())+signalId.size()+sizeof(authored.yawOffset);
+		context.expect(controlOffset<legacyBytes.size(),U"Locate the signal record before removing its v25 pedestrian control byte");
+		if (controlOffset>=legacyBytes.size()) { return; }
+		legacyBytes.erase(legacyBytes.begin()+controlOffset);
 		std::memcpy(legacyBytes.data()+sizeof(uint32),&legacyVersion,sizeof(legacyVersion));
 		const FilePath legacyPath=U"TestResults/signal_identity_legacy.bin";
 		{ BinaryWriter writer{legacyPath}; writer.write(legacyBytes.data(),static_cast<int64>(legacyBytes.size())); }

@@ -559,8 +559,11 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 			}
 		}
 	}
-	for (const auto& corner : layout.corners)
+	const auto crossings = capNode ? JunctionCrossings::build(network, *capNode) : JunctionCrossings::Plan{};
+	for (size_t i = 0; i < layout.corners.size(); ++i)
 	{
+		const auto& corner = layout.corners[i];
+		const auto* landing = i < crossings.corners.size() ? &crossings.corners[i] : nullptr;
 		for (const auto& band : corner.bands)
 		{
 			const auto [color, heightOffset, texture] = getPartVisual(band.part);
@@ -573,6 +576,11 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 			{
 				const auto& start = corner.sections[segment-1];
 				const auto& end = corner.sections[segment];
+				const auto scale = [&](double along)
+				{
+					if (!landing || landing->heights.size() != corner.sections.size() || !CrosswalkSurface::raised(band.part)) { return 1.; }
+					return Math::Lerp(landing->heights[segment-1], landing->heights[segment], along) / CrosswalkSurface::kWalkHeight;
+				};
 				// 直線部と同じく UV はメートル単位。カーブの中央を基準に目地の間隔を保つ。
 				const Vec3 origin=JunctionGeometry::bandPosition(start,band,0.);
 				const Vec3 finish=JunctionGeometry::bandPosition(end,band,0.);
@@ -594,7 +602,7 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 						const double along = Clamp(source.pos.z / Max(0.1f, definition.modelUnitLen), 0.0f, 1.0f);
 						Vec3 position = JunctionGeometry::bandPosition(start, band, across).lerp(JunctionGeometry::bandPosition(end, band, across), along);
 						if (!layout.elevated) { position.y = world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.z)) + kRoadSurfaceLift; }
-						position.y += source.pos.y + heightOffset;
+						position.y += (source.pos.y + heightOffset) * scale(along);
 						Vertex3D vertex = makeVertWorldUV(position);
 						if (tiles) { vertex.tex=uv(across,along); }
 						const Vec3 outward = start.outward.lerp(end.outward, along).normalized();
@@ -615,7 +623,7 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 						{
 							Vec3 position = JunctionGeometry::bandPosition(section, band, across);
 							if (!layout.elevated) { position.y = world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.z)) + kRoadSurfaceLift; }
-							position.y += heightOffset;
+							position.y += heightOffset * scale(section.fraction == start.fraction ? 0. : 1.);
 							mesh.vertices << makeVertWorldUV(position);
 							if (tiles) { mesh.vertices.back().tex=uv(across,section.fraction==start.fraction ? 0. : 1.); }
 						}

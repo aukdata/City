@@ -1,4 +1,5 @@
 ﻿#include "RoadRenderer.hpp"
+#include "CrossingLights.hpp"
 #include "../road/RoadGeometry.hpp"
 #include "../traffic/TrafficCommon.hpp"
 
@@ -125,9 +126,11 @@ void RoadRenderer::drawSignals(const RoadNetwork& network, const SimGraph& simGr
 		// attachments ループの中で繰り返し計算しないようここで一度だけ作る。
 		const auto tlIt = trafficLights.find(node.id);
 		const TrafficLight* tl = (tlIt != trafficLights.end()) ? &tlIt->second : nullptr;
+		if (tl) { JunctionCrossings::drawLights(*tl, gameNow, world, distanceSq); }
 
 		// フェーズが変化したときのみ再構築（毎フレームのアロケーションを回避）
-		const int phaseIdx = tl ? tl->currentPhaseIndex() : -1;
+		// 歩行者現示中の全赤と、その直後の車両現示0を区別する。
+		const int phaseIdx = tl ? (tl->vehiclesStopped() ? tl->phaseCount() : tl->currentPhaseIndex()) : -1;
 		auto& sCache = m_signalSummaryCache[node.id];
 		if (sCache.lastPhaseIdx != phaseIdx)
 		{

@@ -1,4 +1,5 @@
 ﻿#include "PedestrianManager.hpp"
+#include "SeparatedCrossings.hpp"
 #include "../gen/GenerationSettings.hpp"
 #include "../debug/DebugLog.hpp"
 
@@ -312,26 +313,11 @@ void PedestrianManager::advance(
 	{
 		const int step = person.route.steps[person.step];
 		const auto& link = m_walk.links()[Abs(step) - 1];
-		if (link.crossingNode >= 0 && person.distance < .01f)
-		{
-			bool blocked = m_busyCrossings.contains(pairKey(link.crossingNode, link.crossingEdge)) ||
-						   m_busyJunctions.contains(link.crossingNode);
-			const auto* light = vehicles.getTrafficLight(link.crossingNode);
-			const auto* node = roads.getNode(link.crossingNode);
-			if (light && node)
-			{
-				for (const auto& connection : node->laneConnections)
-				{
-					blocked |= connection.fromEdgeId == link.crossingEdge && light->isGreen(connection.id);
-				}
-			}
-			if (blocked)
-			{
-				break;
-			}
-		}
 		if (link.crossingNode >= 0)
 		{
+			if (!JunctionCrossings::mayWalk(person.distance, link.crossingEdge, vehicles.getTrafficLight(link.crossingNode),
+				roads.getNode(link.crossingNode), m_busyCrossings.contains(pairKey(link.crossingNode, link.crossingEdge)),
+				m_busyJunctions.contains(link.crossingNode))) { break; }
 			travel = Min(travel, person.speed * static_cast<float>(m_stepDt));
 		}
 		const float amount = Min(travel, link.length - person.distance);

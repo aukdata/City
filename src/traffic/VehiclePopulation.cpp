@@ -33,7 +33,7 @@ bool VehicleManager::tryAutomaticSpawn(int edgeId, const SimGraph& graph,
 		const int lane = origin ? origin->lane : lanes[Random(0, static_cast<int>(lanes.size()) - 1)];
 		const float arc = origin ? origin->arc : Random(start, finish);
 		if (!TrafficSpawn::laneOpen(*edge, lane) || arc < start || arc > finish) { continue; }
-		if (!m_laneTraffic.hasSpace(edgeId, lane, arc, type)) { continue; }
+		if (blocksDeparture(*edge, lane, arc, type) || !m_laneTraffic.hasSpace(edgeId, lane, arc, type)) { continue; }
 		// 本線の車列が店の前まで延びている間は、背景交通を列に直接追加しない。
 		const auto ahead=m_laneTraffic.neighbors(edgeId,lane,arc,TrafficCommon::isForwardLane(*edge,lane),-1);
 		if (ahead.front && ahead.front->speed<1.f && Abs(ahead.front->arc-arc)<32.f) { continue; }
@@ -79,6 +79,7 @@ bool VehicleManager::trySpawnInbound(const OutsideConnections::Connection& conne
 	vehicle.currentEdge = edge->id; vehicle.currentLane = lane; vehicle.arcPos = arc; vehicle.type = type;
 	vehicle.speed = edge->speedLimit / 3.6f * .7f;
 	vehicle.departedAt = m_lastGameNow;
+	if (blocksDeparture(*edge, lane, arc, type)) { return false; }
 	vehicle.outsideTrip = 1;
 	// 地図外から来た車は街のどこかの建物へ向かう。経路は走行グラフ全体の最短経路で求める。
 	if (m_world)
@@ -131,6 +132,7 @@ bool VehicleManager::trySpawnOutbound(const OutsideConnections::Connection& conn
 	vehicle.originBuilding = origin ? origin->buildingKey : -1;
 	vehicle.speed = origin ? 0.0f : Min(5.0f, edge->speedLimit / 3.6f);
 	vehicle.departedAt = m_lastGameNow;
+	if (blocksDeparture(*edge, lane, arc, type)) { return false; }
 	vehicle.outsideTrip = -1;
 	// 目的地は地図端の流出車線。端点の手前で走行を終え、地図外へ出たものとして消える。
 	vehicle.goalEdgeId = exit->id;

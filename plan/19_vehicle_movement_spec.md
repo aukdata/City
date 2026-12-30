@@ -159,13 +159,19 @@ struct SignalPhaseDef {
 };
 ```
 
-- フェーズは「青になる LaneConnection ID のリスト」を保持する
-- エッジ単位ではなく旋回パス単位なので、以下が表現可能:
-  - 時差式右折青矢印（右折 LaneConnection のみ青、直進・左折は赤）
-  - 歩車分離（車両 LaneConnection は全青または全赤）
-  - スクランブル交差点（全 LaneConnection 赤 + 歩行者青）
-- 黄色フェーズは持たず、描画時にフェーズ終了 3 秒前から派生表示する
-- 全赤期間（クリアランス）は初期実装では持たない（将来拡張）
+- 車両現示は青になる LaneConnection ID の列を持つ。右折だけを青にするなど、旋回ごとに指定できる。青時間に黄表示の3秒を加える。空の ID 列は車両全赤で、歩行者青を意味しない。
+- `SignalPlacement::pedestrianControl` を別に持つ。通常の `Concurrent` は従来の車両現示・横断先の安全確認を続ける。保存形式は [14 保存仕様](14_save_spec.md) を参照。
+
+### 歩行者専用現示とスクランブル
+
+[大阪府警の方式区分](https://www.police.pref.osaka.lg.jp/kotsu/kisei/21081.html) と [警察庁の指針 §3・4](https://www.npa.go.jp/laws/notification/koutuu/kisei/kisei20250131.pdf) に合わせ、全車停止中に外周だけを渡る `Exclusive` と、斜めも渡れるスクランブルを区別する。`DiagonalA`、`DiagonalB` は外周に対角線を一本、`BothDiagonals` は二本加える。道路を交差点から外向きに見た XZ 接線の偏角順に並べ、最小道路 ID の直後の角から対角へ渡る方を A、隣を B とする。
+
+- ゲーム上の対象は全方向信号の地上四差路。開通した幹線道路、両側の歩道、既存の自動横断歩道、停止線、連続した隅切りが全方向に必要。軌道混在・農道・手動で置換した横断歩道などは通常制御を維持する。
+- 新規生成時に駅前広場の接道点またはターミナル駅の出入口から140 m未満の適地を一駅一か所まで選ぶ。全歩道幅2 m以上かつ少なくとも一つが2.5 m以上を条件に、駅に近い角を通る対角線一本を設定する。駅施設と歩道幅を需要の目安にするゲーム独自の選定で、実測交通量は使わない。
+- `JunctionCrossings::build` が外周の横断位置を `RoadMarkingGenerator::approachAt` から、角を `JunctionGeometry` の歩道断面から得る。両方の歩道につながる各角の待機点を双方向の単一リンクで結ぶ。中央での折り返しや乗り換えはない。路面に投影した白帯と歩行者灯器も同じ端点を参照する。
+- 車両現示を一巡後、全車赤で最低2秒待つ。前端が停止線を越えた車、旋回中の車、後端が流出側の横断歩道を抜けていない車が残る間は歩行者赤。自由運転車は実際の車体位置で調べる。未進入の自動車は停止線手前で止める。
+- [福岡県警が示す一般的な歩行速度](https://www.police.pref.fukuoka.jp/kotsu/kotsukisei/singo-hyosikibox/singoukinobyousuunituite.html) の1 m/sを参考に、最長横断距離をこの速度で割り、3秒を足して切り上げた値を青時間とする。下限10秒。続いて青点滅5秒、歩行者赤で最低2秒待機する。秒数と余裕はゲーム独自の値。
+- [警察庁の交通の方法に関する教則](https://www.npa.go.jp/bureau/traffic/20241101kyousoku.pdf) に従い、新たに横断を始められるのは青点灯中だけ。ゲームでは既進入者は渡り切り、最後の横断者が歩道へ着くまで車両を全赤に保つ。
 
 ### 停止位置と判定タイミング
 
@@ -374,14 +380,14 @@ Array<LaneConnection> laneConnections;  ///< この交差点の車線接続リ�
 | B | Connection セグメントの自動生成。交差点データ構造追加 | 実装済み |
 | C | 車両の OnConnection 状態。交差点内走行 | 実装済み |
 | D | 車線変更の ChangingLane 状態。ブレンド描画 | 実装済み |
-| E | 信号機の Connection ベース制御 | 部分実装（既存の Edge ベース信号が動作） |
+| E | 信号機の Connection ベース制御 | 実装済み（§6） |
 | F | 経路探索との統合（Waypoint に Connection を含める） | 部分実装（transitToNextWaypoint 内で Connection を自動検索） |
 | G | **経路探索の車線整合性修正**: `TrafficGraph::rebuild()` の Transition 辺を `RoadNode.laneConnections` に実在するものだけに制限。`classifyTurn()` ヘルパー（45° ルール）を `TrafficCommon.hpp` に実装 | 未実装 |
 | H | **経路駆動車線変更（先読み + 強引モード）**: 1 waypoint 先の `targetLane` を計算、urgency モデルで段階的緩和、気まぐれ変更を経路駆動に統合 | 未実装 |
-| I | **信号の LaneConnection 単位化**: `SignalPhaseDef.greenEdgeIds` → `greenConnectionIds`。`TrafficLight::isGreen(connectionId)`。`subLampStates` 廃止してフェーズから描画自動導出 | 未実装 |
-| J | **信号編集 UI の LaneConnection 対応**: `signal_edit` パネルで旋回パス Bezier を可視化、LaneConnection ごとの青/赤トグル | 未実装 |
+| I | **信号の LaneConnection 単位化**: `SignalPhaseDef.greenEdgeIds` → `greenConnectionIds`。`TrafficLight::isGreen(connectionId)`。`subLampStates` 廃止してフェーズから描画自動導出 | 実装済み |
+| J | **信号編集 UI の LaneConnection 対応**: `signal_edit` パネルで旋回パス Bezier を可視化、LaneConnection ごとの青/赤トグル | 実装済み（歩行者制御の UI は対象外） |
 
-段階 G → H → I → J の順に進める。G と H は車線整合性の修正でセットで必要（G だけだと経路通りに走れず fallback が増える）。I と J は信号仕様の変更でセット。I は G/H が先に完了していないと信号判定の意味が薄い。
+G と H は車線整合性の修正でセットで必要（G だけだと経路通りに走れず fallback が増える）。車両現示と信号編集は同じ接続 ID を使う。
 
 ---
 

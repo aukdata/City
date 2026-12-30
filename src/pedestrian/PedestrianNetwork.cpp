@@ -1,4 +1,5 @@
 ﻿#include "PedestrianNetwork.hpp"
+#include "SeparatedCrossings.hpp"
 #include "../road/RoadMarkingGenerator.hpp"
 #include "../road/RoadPlanDraft.hpp"
 #include "../railway/RailwaySite.hpp"
@@ -280,11 +281,20 @@ void PedestrianNetwork::rebuild(
 	m_cache.clear();
 	m_cacheKeys.clear();
 	m_cacheCursor = 0;
-	struct Port
+	using JunctionCrossings::Port;
+	HashTable<int, JunctionCrossings::Plan> separated;
+	HashTable<int, MeshData> surfaces;
+	for (const auto& node : roads.nodes())
 	{
-		int walkNode, edge;
-		double angle;
-	};
+		if (node.id < 0 || !node.signalPlacement || node.signalPlacement->pedestrianControl == PedestrianControl::Concurrent) { continue; }
+		MeshData surface;
+		auto plan = JunctionCrossings::build(roads, node, &surface, &world);
+		if (plan.separated())
+		{
+			surfaces.emplace(node.id, std::move(surface));
+			separated.emplace(node.id, std::move(plan));
+		}
+	}
 	HashTable<int, Array<Port>> junctions;
 	HashSet<int64> crosswalkEnds;
 	for (const auto& edge : roads.edges())
@@ -347,8 +357,9 @@ void PedestrianNetwork::rebuild(
 			m_surfaces << CrosswalkSurface::sample(std::move(profile), edge, *curve, world, grid);
 			shape.surface = surfaceId;
 		}
-		const float start = Min(Max(1.5f, edge.cutoffA), edge.length * .2f),
-					end = Max(start + .1f, edge.length - Min(Max(1.5f, edge.cutoffB), edge.length * .2f));
+		const float start = separated.contains(edge.nodeA) ? Max(0.f, edge.cutoffA - .1f) : Min(Max(1.5f, edge.cutoffA), edge.length * .2f);
+		const float end = separated.contains(edge.nodeB) ? Min(curve->totalLength, curve->totalLength - edge.cutoffB + .1f)
+			: Max(start + .1f, edge.length - Min(Max(1.5f, edge.cutoffB), edge.length * .2f));
 		shape.start = start;
 		shape.end = end;
 		const int shapeId = static_cast<int>(m_shapes.size());
@@ -495,7 +506,7 @@ void PedestrianNetwork::rebuild(
 				std::array<std::pair<int, int>, 2>{{{edge.nodeA, first}, {edge.nodeB, previous}}})
 			{
 				const Vec3 direction = m_nodes[endpoint.second].position - roads.getNode(endpoint.first)->position;
-				junctions[endpoint.first] << Port{endpoint.second, edge.id, Math::Atan2(direction.z, direction.x)};
+				junctions[endpoint.first] << Port{endpoint.second, edge.id, Math::Atan2(direction.z, direction.x), side};
 			}
 		}
 		MeshData pavement;
@@ -518,6 +529,19 @@ void PedestrianNetwork::rebuild(
 	}
 	for (auto& [node, ports] : junctions)
 	{
+		const auto plan = separated.find(node);
+		if (plan != separated.end() && JunctionCrossings::connect(plan->second, ports,
+			[&](Vec3 p) { return addNode(p); },
+			[&](int a, int b) { addLink({ a, b }); },
+			[&](int a, int b)
+			{
+				const int id = static_cast<int>(m_links.size());
+				addLink({ a, b, -1, node, -1 });
+				m_crossingPaths.emplace(id, CrosswalkSurface::walkSection(m_nodes[a].position, m_nodes[b].position, surfaces.at(node)));
+			}))
+		{
+			continue;
+		}
 		ports.sort_by([](const Port& a, const Port& b) { return a.angle < b.angle; });
 		for (size_t i = 0; i < ports.size(); ++i)
 		{

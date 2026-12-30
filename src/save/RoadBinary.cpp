@@ -247,6 +247,7 @@ bool RoadBinary::write(const FilePath& path, int32 cx, int32 cy,
 		if (!validateCount(static_cast<uint32>(node.attachments.size()), kMaxAttachmentPerNode, U"node.attachments")) { return false; }
 		if (!node.signalPlacement) { continue; }
 		const auto& signal = *node.signalPlacement;
+		if (signal.pedestrianControl > PedestrianControl::BothDiagonals) { return false; }
 		if (!validString(signal.signalDefId) || !validateCount(static_cast<uint32>(signal.phases.size()), kMaxSignalPhaseCount, U"signal.phases")) { return false; }
 		for (const auto& phase : signal.phases)
 		{
@@ -299,6 +300,7 @@ bool RoadBinary::write(const FilePath& path, int32 cx, int32 cy,
 			const auto& sp = *n.signalPlacement;
 			writeString(w, sp.signalDefId);
 			w.write(sp.yawOffset);
+			w.write(static_cast<uint8>(sp.pedestrianControl));
 			// フェーズ定義
 			w.write(static_cast<uint32>(sp.phases.size()));
 			for (const auto& ph : sp.phases)
@@ -451,7 +453,13 @@ namespace
 				{
 					SignalPlacement sp;
 					if (!readString(r, sp.signalDefId)) return false;
-					if (!r.read(sp.yawOffset)) return false;
+					if (!r.read(sp.yawOffset)) { return false; }
+					if (version >= 25)
+					{
+						uint8 control;
+						if (!r.read(control) || control > static_cast<uint8>(PedestrianControl::BothDiagonals)) { return false; }
+						sp.pedestrianControl = static_cast<PedestrianControl>(control);
+					}
 					// フェーズ定義
 					uint32 phaseCnt;
 					if (!r.read(phaseCnt)) return false;

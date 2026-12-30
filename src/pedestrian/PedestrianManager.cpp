@@ -632,6 +632,12 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 		if (vehicle.location == VehicleLocation::OnConnection)
 		{
 			// 交差点内では車が通る二つの横断歩道を保護し、平行する横断は妨げない。
+			const auto* light = vehicles.getTrafficLight(vehicle.connectionNodeId);
+			if (light && light->crossings().separated())
+			{
+				m_busyJunctions.insert(vehicle.connectionNodeId);
+				continue;
+			}
 			const auto* joint=roads.getNode(vehicle.connectionNodeId);
 			bool resolved=false;
 			if (joint) for (const auto& turn : joint->laneConnections)
@@ -711,7 +717,7 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 		if (person.state == PedestrianState::Walking && person.step < person.route.steps.size())
 		{
 			const auto& link = m_walk.links()[Abs(person.route.steps[person.step]) - 1];
-			if (link.crossingNode >= 0 && person.distance > .01f)
+			if (link.crossingNode >= 0 && person.distance > 0.f)
 			{
 				crossingPedestrians.insert(link.crossingNode);
 				crossingSections.insert(VehicleManager::crossingKey(link.crossingNode,link.crossingEdge));

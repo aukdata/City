@@ -18,6 +18,7 @@ Optional<int> VehicleManager::boardPassenger(int passengerId, const BuildingAcce
 	{
 		return none;
 	}
+	if (!reserved && blocksDeparture(*origin, from.lane, from.arc, type)) { return none; }
 	const bool forward = TrafficCommon::isForwardLane(*origin, from.lane);
 	// 同じ車線の後方はそのまま到着扱いにしない。別駐車場候補を選び直す。
 	if (from.edgeId == to.edgeId && (from.lane != to.lane || (to.arc - from.arc) * (forward ? 1 : -1) < 4))
