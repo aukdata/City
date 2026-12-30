@@ -13,12 +13,19 @@
 /// @brief Canonical road-clearance quads shared by placement and developability diagnostics.
 namespace ParcelRoadGeometry
 {
+	/// @brief 地下線の天端と建物の基礎の間に必要な土被りがあるか。地形不明時は用地を保護する。
+	inline bool buriedRail(const World* world, Vec3 point)
+	{
+		constexpr double kFoundationDepth = 1.5;
+		return world && RoadEnvironment::coveredAt(*world,point,true,RoadEnvironment::kRailTunnelCrown+kFoundationDepth);
+	}
+
 	template <class Visitor>
-	inline void forEachRibbon(const RoadEdge& edge,const CubicBezier& bezier,Visitor&& visit)
+	inline void forEachRibbon(const RoadEdge& edge,const CubicBezier& bezier,Visitor&& visit,const World* railTerrain=nullptr)
 	{
 		constexpr float kSampleLength=4.0f;
 		const int count=Max(1,static_cast<int>(Ceil(bezier.totalLength/kSampleLength)));
-		Vec2 previousLeft{0,0},previousRight{0,0}; bool hasPrevious=false;
+		Vec2 previousLeft{0,0},previousRight{0,0}; bool hasPrevious=false, previousBuried=false;
 		for (int sample=0;sample<=count;++sample)
 		{
 			const float fraction=static_cast<float>(sample)/count;
@@ -30,7 +37,9 @@ namespace ParcelRoadGeometry
 			const float margin=GenerationSettings::get().parcels_roadMargin;
 			const Vec2 center{position.x,position.z};
 			const Vec2 leftPoint=center+right*(range.left-margin),rightPoint=center+right*(range.right+margin);
-			if (hasPrevious) { visit(ParcelGeometry::Quad{previousLeft,leftPoint,rightPoint,previousRight}); }
+			const bool buried = buriedRail(railTerrain,position);
+			if (hasPrevious && !(previousBuried && buried)) { visit(ParcelGeometry::Quad{previousLeft,leftPoint,rightPoint,previousRight}); }
+			previousBuried=buried;
 			previousLeft=leftPoint; previousRight=rightPoint; hasPrevious=true;
 		}
 	}
@@ -40,7 +49,7 @@ namespace ParcelRoadGeometry
 class ParcelRoadIndex
 {
 public:
-	explicit ParcelRoadIndex(const RoadNetwork& network,bool includeElevated=false,bool includeRailway=true)
+	explicit ParcelRoadIndex(const RoadNetwork& network,bool includeElevated=false,bool includeRailway=true,const World* world=nullptr)
 	{
 		// 帯の形は道路ごとに独立しているので並列に求め、登録だけを道路の並び順に行う。
 		constexpr size_t kBatch=512;
@@ -57,7 +66,7 @@ public:
 				ParcelRoadGeometry::forEachRibbon(edge,*bezier,[&](const ParcelGeometry::Quad& quad)
 				{
 					visitBuckets(quad,[&](int64 key) { batches[batch].emplace_back(key,quad); });
-				});
+				},world && !edge.hasRoadLanes() ? world : nullptr);
 			}
 		});
 		for (const auto& batch : batches) { for (const auto& [key,quad] : batch) { m_buckets[key] << quad; } }
@@ -74,6 +83,13 @@ public:
 				add(ParcelGeometry::footprint({column.position.x, column.position.z}, column.footingHalf, 0));
 			}
 		}
+	}
+
+	/// @brief 街の生成・再配置・検査では、共通道路網の線路と鉄道側の用地に同じ土被り判定を適用する。
+	ParcelRoadIndex(const RoadNetwork& roads,const TrainNetwork& trains,const World& world)
+		: ParcelRoadIndex(roads,true,true,&world)
+	{
+		addRailway(trains,&world);
 	}
 
 	/// @param world 指定時は、十分な土かぶりのある地下の線路を除く。地下鉄の上には建物が建つ。
@@ -94,8 +110,7 @@ public:
 				const float arc=curve->totalLength*i/count;
 				const Vec3 point=curve->positionAt(arc),right=tangentToRight(curve->tangentAt(arc));
 				const Vec2 left{point.x-right.x*5,point.z-right.z*5},other{point.x+right.x*5,point.z+right.z*5};
-				constexpr double kFoundationDepth=1.5;
-				const bool buried=world && RoadEnvironment::coveredAt(*world,point,true,RoadEnvironment::kRailTunnelCrown+kFoundationDepth);
+				const bool buried=ParcelRoadGeometry::buriedRail(world,point);
 				if (i>0 && !(buried && previousBuried))
 				{
 					const ParcelGeometry::Quad quad{previousLeft,left,other,previousRight};

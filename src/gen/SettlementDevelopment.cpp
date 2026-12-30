@@ -1213,8 +1213,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 	int rejectedGreen = 0;
 	int rejectedSlope = 0;
 	int rejectedDensity = 0, rejectedClearance = 0, rejectedNeighbor = 0, candidateSlots = 0;
-	ParcelRoadIndex roadIndex{ m_network,true };
-	roadIndex.addRailway(m_trainNetwork,&m_world);
+	ParcelRoadIndex roadIndex{m_network,m_trainNetwork,m_world};
 	auto isBuildableFootprint = [&](const Building& building, Vec2 center, float maximumRelief=GenerationSettings::get().development_maximumBuildingRelief)
 	{
 		const auto margin = GenerationSettings::get().development_footprintMargin;
@@ -2445,8 +2444,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 	DebugLog::print(U"[placeInitialBuildings] placed={} infill={} fields={} rejectedRoad={} rejectedSlope={} elapsedMs={:.1f}"_fmt(placed, infillPlaced, fieldCells, rejectedRoad, rejectedSlope, sw.msF()));
 	{
 		// 農道と畦道は建物の後に敷く。経路の探索は粗い標本で建物を避けるため、まれに敷地の角を通る。その建物は取り除く。
-		ParcelRoadIndex builtRoads{m_network,true};
-		builtRoads.addRailway(m_trainNetwork,&m_world);
+		ParcelRoadIndex builtRoads{m_network,m_trainNetwork,m_world};
 		int removed=0;
 		for (int z=0;z<WORLD_CHUNKS;++z) { for (int x=0;x<WORLD_CHUNKS;++x)
 		{
@@ -4062,8 +4060,7 @@ void SettlementDevelopment::generateLandPatches(bool preserveExisting)
 }
 SettlementDevelopment::Validation SettlementDevelopment::validateGeneratedCityConstraints() const
 {
-	ParcelRoadIndex roadIndex{ m_network,true };
-	roadIndex.addRailway(m_trainNetwork,&m_world);
+	ParcelRoadIndex roadIndex{m_network,m_trainNetwork,m_world};
 	HashTable<int64, const LandPatch*> generatedParcels;
 	HashTable<int, int> parcelFailures;
 	// 検査は読み取りだけなので、チャンクの行ごとに並列に行い、件数だけを合わせる。
