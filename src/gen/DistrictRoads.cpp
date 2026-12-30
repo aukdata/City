@@ -34,7 +34,10 @@ namespace DistrictRoads
 		{
 			const auto& plan=settlement.plan;
 			const Vec2 axisX=settlement.gridAxisX,axisZ=settlement.gridAxisZ,halfExtent=plan.halfExtent;
-			if (plan.footprint.empty() || (stationPass && (!plan.station || plan.scale!=0))) { return; }
+			if (plan.footprint.empty()) { return; }
+			// 都市内の各駅で、広場の取付道路と路地が揃ってから接道を判定する。
+			const auto stations = plan.scale == 0 ? UrbanStructure::stationPositions(plan) : Array<Vec2>{};
+			if (stationPass && stations.isEmpty()) { return; }
 			constexpr double kServedDistance=46,kEstateServedDistance=90,kSampleStep=20;
 			auto& footprint=settlement.plan.footprint;
 			Grid<float> roadDistance(footprint.cells.size(),1000.0f);
@@ -61,10 +64,11 @@ namespace DistrictRoads
 			for (const Point cell:step(roadDistance.size()))
 			{
 				if (roadDistance[cell]<kServedDistance || footprint.at(cell)!=UrbanMorphology::Footprint::Use::Built) { continue; }
-				const bool nearStation=plan.station && plan.scale==0 && footprint.center(cell).distanceFromSq(*plan.station)<Square(420.);
+				const Vec2 center = footprint.center(cell);
+				const bool nearStation = stations.any([&](Vec2 station) { return center.distanceFromSq(station) < Square(420.); });
 				if (stationPass!=nearStation) { continue; }
 				// 城址と公園は奥に道がなくても残す。工業地は敷地が深いぶん、道から遠い所まで残す。
-				const auto district=UrbanMorphology::sample(plan,footprint.center(cell)).district;
+				const auto district = UrbanMorphology::sample(plan, center).district;
 				if (district!=UrbanMorphology::District::Civic && (district!=UrbanMorphology::District::Industry || roadDistance[cell]>=kEstateServedDistance)) { footprint.cells[cell]=static_cast<uint8>(UrbanMorphology::Footprint::Use::Outside); }
 			}
 			footprint.rebuildDistances();
