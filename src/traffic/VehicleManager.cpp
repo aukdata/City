@@ -15,6 +15,45 @@ namespace
 {
 	int findPlannedConnectionId(const Vehicle& v, const SimGraph::Node& node);
 
+	/// @brief 先行車の後端から先で進路が交わるかを判定する。離れた対向直進や並列の左折は同時に通す。
+	bool pathsConflict(const LaneConnection& incoming, const LaneConnection& occupied, float tail)
+	{
+		if (incoming.toEdgeId == occupied.toEdgeId && incoming.toLaneIndex == occupied.toLaneIndex) { return true; }
+		constexpr int kMaxSteps = 24;
+		const auto steps = [=](float length) { return Clamp(static_cast<int>(Ceil(length / 1.5f)), 1, kMaxSteps); };
+		const int count = steps(incoming.path.totalLength);
+		const int remaining = steps(occupied.path.totalLength - tail);
+		std::array<Vec3, kMaxSteps + 1> path;
+		for (int i = 0; i <= count; ++i)
+		{
+			path[i] = incoming.path.positionAt(incoming.path.totalLength * i / count);
+		}
+		for (int j = 0; j <= remaining; ++j)
+		{
+			const auto point = occupied.path.positionAt(tail + (occupied.path.totalLength - tail) * j / remaining);
+			for (int i = 0; i <= count; ++i)
+			{
+				if (point.distanceFromSq(path[i]) < Square(2.15)) { return true; }
+			}
+		}
+		return false;
+	}
+
+	/// @brief 同じフレームで先に進入した別方向の車も含めて、合流先と交差する進路を確認する。
+	bool canEnter(const LaneVehicleIndex& traffic, const RoadNode& node, const LaneConnection& turn, const Vehicle& v)
+	{
+		if (!traffic.connectionEntryClear(node.id, turn.id, v.type)) { return false; }
+		for (const auto& other : node.laneConnections)
+		{
+			if (other.id == turn.id) { continue; }
+			const auto car = traffic.neighbors(node.id, other.id, 0, true, v.id, true).front;
+			if (!car) { continue; }
+			const float tail = Max(0.f, car->arc - car->length * .5f);
+			if (pathsConflict(turn, other, tail)) { return false; }
+		}
+		return true;
+	}
+
 	constexpr float kJointLateralAcceleration = 2.5f; ///< 継ぎ目の曲がりで許す横加速度 [m/s²]
 	constexpr float kOverspeedDeceleration    = 2.0f; ///< 制限速度が下がったときの減速度 [m/s²]
 
@@ -533,7 +572,17 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 	const bool fwdLane = isForwardLane(*edge, v.currentLane);
 	const IDMParams params = getDefaultIDMParams(v.type,
 		static_cast<float>(edge->speedLimit * m_globalSpeedMultiplier));
-	const auto neighbors = m_laneTraffic.neighbors(v.currentEdge, v.currentLane, v.arcPos, fwdLane, v.id);
+	auto neighbors = m_laneTraffic.neighbors(v.currentEdge, v.currentLane, v.arcPos, fwdLane, v.id);
+	// 横移動が終わるまでは両方の車線の先行車に追従する。
+	if (v.location == VehicleLocation::ChangingLane)
+	{
+		const auto target = m_laneTraffic.neighbors(v.currentEdge, v.laneTo, v.arcPos, fwdLane, v.id);
+		if (target.front && (!neighbors.front || Abs(target.front->arc - v.arcPos) - target.front->length * .5f
+			< Abs(neighbors.front->arc - v.arcPos) - neighbors.front->length * .5f))
+		{
+			neighbors.front = target.front;
+		}
+	}
 	float gap = neighbors.front ? Max(0.0f, Abs(neighbors.front->arc - v.arcPos)
 		- (neighbors.front->length + static_cast<float>(TrafficSpawn::vehicleLength(v.type))) * .5f) : 1e9f;
 	float accel = idmFollowingAcceleration(v.speed, params, gap, neighbors.front ? neighbors.front->speed : params.v0);
@@ -595,28 +644,33 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 		// 横断中は停止線に仮想の先行車を置き、車両の通常の制動処理で待つ。
 		accel = Min(accel, idmFollowingAcceleration(v.speed, params, stopLine ? distToStop : distToStop + params.s0, 0));
 	}
-	// Keep the intersection clear when the receiving lane is full. Queues therefore
-	// propagate onto upstream roads instead of overlapping cars inside the crossing.
-	if (distToStop < 45 && v.goalEdgeId != v.currentEdge)
+	// 進入先が詰まっているときは交差点手前で待つ。動いている車は到着までに進む距離も見込む。
+	if (!neighbors.front && distToMouth < 45 && v.goalEdgeId != v.currentEdge)
 	{
 		const auto* node = network.getNode(exitNId);
 		const auto* simNode = simGraph.getNode(exitNId);
 		const int planned = simNode ? findPlannedConnectionId(v, *simNode) : -1;
-		if (node)
+		if (node && planned >= 0)
 		{
 			for (const auto& connection : node->laneConnections)
 			{
 				if (connection.id != planned) { continue; }
 				const auto* next = simGraph.getEdge(connection.toEdgeId);
 				const auto* road = network.getEdge(connection.toEdgeId);
-				if (!next || !road) { continue; }
+				if (!next || !road) { break; }
 				const bool forward = isForwardLane(*next, connection.toLaneIndex);
 				const float entry = forward ? road->cutoffA : next->length - road->cutoffB;
 				const auto queue = m_laneTraffic.neighbors(next->id, connection.toLaneIndex, entry, forward, v.id);
-				if (queue.front && Abs(queue.front->arc - entry) < TrafficSpawn::vehicleLength(v.type) + queue.front->length * .5 + 2)
+				const float length = static_cast<float>(TrafficSpawn::vehicleLength(v.type));
+				const float arrival = Clamp((distToMouth + connection.path.totalLength) / Max(v.speed, 5.f), 0.f, 2.f);
+				const bool full = queue.front && Abs(queue.front->arc - entry) + queue.front->speed * arrival
+					< length + queue.front->length * .5f + params.s0;
+				if (full || (distToMouth < 12 && !canEnter(m_laneTraffic, *node, connection, v)))
 				{
 					if (const auto braking = stopLineAccel(v.speed, distToStop, 50, params)) { accel = Min(accel, *braking); }
+					gap = Min(gap, Max(0.f, distToMouth - length * .5f));
 				}
+				break;
 			}
 		}
 	}
@@ -748,7 +802,10 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 		: (v.arcPos <= exitCutoff);
 
 	if (reachedEnd)
+	{
+		v.arcPos = fwdLane ? edge->length - exitCutoff : exitCutoff;
 		transitToNextWaypoint(v, simGraph, network);
+	}
 }
 
 void VehicleManager::advanceOnSegment(Vehicle& v, double dt,
@@ -774,9 +831,19 @@ namespace
 	}
 
 	/// @brief 車両を指定エッジに直接遷移させる（Connection なし）
-	void enterEdgeDirect(Vehicle& v, int edgeId, int laneIndex,
+	bool enterEdgeDirect(LaneVehicleIndex& traffic, Vehicle& v, int edgeId, int laneIndex,
 	                     float arcPos, float estimatedTime)
 	{
+		// 接続曲線がない区間でも、同じフレームに合流する車同士の車長と車間を確保する。
+		const auto pair = traffic.neighbors(edgeId, laneIndex, arcPos, true, v.id);
+		for (const auto& other : { pair.front, pair.rear })
+		{
+			if (other && Abs(other->arc - arcPos) < (TrafficSpawn::vehicleLength(v.type) + other->length) * .5 + .5)
+			{
+				v.speed = 0;
+				return false;
+			}
+		}
 		v.currentEdge      = edgeId;
 		v.stoppedAtSign    = false;
 		v.currentLane      = laneIndex;
@@ -784,6 +851,8 @@ namespace
 		v.dormantTotalTime = estimatedTime;
 		v.location         = VehicleLocation::OnLane;
 		v.speed           *= kDirectTransitFactor;
+		traffic.reserve(v, laneIndex);
+		return true;
 	}
 
 	/// @brief routeWaypoints から「現在エッジと異なる最初のウェイポイント」を返す
@@ -878,7 +947,7 @@ bool VehicleManager::transitToNextWaypoint(Vehicle& v, const SimGraph& simGraph,
 					if (conn.fromEdgeId == v.currentEdge && conn.fromLaneIndex == v.currentLane
 						&& conn.toEdgeId == wp.edgeId && conn.toLaneIndex == wp.laneIndex)
 					{
-						if (!m_laneTraffic.connectionEntryClear(exitNId, conn.id, v.type)) { --v.routeIdx; v.speed = 0; return false; }
+						if (!canEnter(m_laneTraffic, *node, conn, v)) { --v.routeIdx; v.speed = 0; return false; }
 						enterConnection(v, exitNId, conn.id, jointCruiseSpeed(v.type, *node, conn, simGraph, network, 1).has_value()); m_laneTraffic.reserveConnection(v);
 						return true;
 					}
@@ -886,8 +955,9 @@ bool VehicleManager::transitToNextWaypoint(Vehicle& v, const SimGraph& simGraph,
 			}
 		}
 
-		enterEdgeDirect(v, wp.edgeId, wp.laneIndex, wp.entryArcPos, wp.estimatedTimeSec);
-		return true;
+		if (enterEdgeDirect(m_laneTraffic, v, wp.edgeId, wp.laneIndex, wp.entryArcPos, wp.estimatedTimeSec)) { return true; }
+		--v.routeIdx;
+		return false;
 	}
 
 	if (!v.routeWaypoints.isEmpty())
@@ -942,7 +1012,7 @@ bool VehicleManager::fallbackRandomTransit(Vehicle& v,
 	if (!candidates.isEmpty())
 	{
 		const auto* conn = candidates[Random(0, static_cast<int>(candidates.size()) - 1)];
-		if (!m_laneTraffic.connectionEntryClear(exitNId, conn->id, v.type)) { v.speed = 0; return false; }
+		if (!canEnter(m_laneTraffic, *node, *conn, v)) { v.speed = 0; return false; }
 		enterConnection(v, exitNId, conn->id, jointCruiseSpeed(v.type, *node, *conn, simGraph, network, 1).has_value()); m_laneTraffic.reserveConnection(v);
 		return true;
 	}
@@ -972,13 +1042,9 @@ bool VehicleManager::fallbackRandomTransit(Vehicle& v,
 		}
 		const float arcPos = enterAtA ? 0.0f : nextE->length;
 		const float estTime = nextE->length / Max(1.0f, nextE->speedLimit / kKmhToMps);
-		enterEdgeDirect(v, nextEdge, lane, arcPos, estTime);
+		return enterEdgeDirect(m_laneTraffic, v, nextEdge, lane, arcPos, estTime);
 	}
-	else
-	{
-		enterEdgeDirect(v, nextEdge, 0, 0.0f, kDefaultDormantTime);
-	}
-	return true;
+	return enterEdgeDirect(m_laneTraffic, v, nextEdge, 0, 0.0f, kDefaultDormantTime);
 }
 
 // ===== 車線変更 =====
@@ -1181,48 +1247,36 @@ bool VehicleManager::hasConflictingTraffic(const Vehicle& v, int nodeId,
 	const auto* node = simGraph.getNode(nodeId);
 	if (!node) return false;
 
-	for (const size_t index : m_laneTraffic.nodeVehicles(nodeId))
+	const auto plannedTurn = [&](const Vehicle& car) -> const LaneConnection*
 	{
-		if (m_vehicles[index].id != v.id) { return true; }
-	}
+		const int id = car.location == VehicleLocation::OnConnection ? car.connectionId : findPlannedConnectionId(car, *node);
+		for (const auto& turn : node->laneConnections) { if (turn.id == id) { return &turn; } }
+		return nullptr;
+	};
+	const auto* incoming = plannedTurn(v);
 	for (const int nearbyEdge : node->edgeIds)
 	{
-	for (const size_t index : m_laneTraffic.edgeVehicles(nearbyEdge))
-	{
-		const auto& other = m_vehicles[index];
-		if (other.id == v.id) continue;
-		if (other.currentEdge == edgeId) continue;
-
-		if (other.location == VehicleLocation::OnConnection && other.connectionNodeId == nodeId)
-			return true;
-
-		const auto* otherEdge = simGraph.getEdge(other.currentEdge);
-		if (!otherEdge) continue;
-
-		bool otherConnected = false;
-		for (const int eid : node->edgeIds)
-			if (eid == other.currentEdge) { otherConnected = true; break; }
-		if (!otherConnected) continue;
-
-		const bool otherFwd = isForwardLane(*otherEdge, other.currentLane);
-		const int otherExitNId = otherFwd ? otherEdge->nodeB : otherEdge->nodeA;
-		if (otherExitNId != nodeId) continue;
-
-		const float otherDist = otherFwd
-			? (otherEdge->length - other.arcPos)
-			: other.arcPos;
-		// 複数方向の停止車が互いを永久に待たないようにする。進入中の車は必ず優先。
-		if (other.speed<kStopArrivalThreshold)
+		if (nearbyEdge == edgeId) { continue; }
+		const auto* approach = simGraph.getEdge(nearbyEdge);
+		if (!approach) { continue; }
+		for (const size_t index : m_laneTraffic.edgeVehicles(nearbyEdge))
 		{
-			if (other.state==VehicleState::WaitingStopSign) { continue; }
-			const auto control=getEdgeControl(nodeId,other.currentEdge,simGraph);
-			if ((control==TrafficControl::Stop || control==TrafficControl::Yield)
-				&& (other.id>v.id || (v.stoppedAtSign && !other.stoppedAtSign && control==TrafficControl::Stop))) { continue; }
+			const auto& other = m_vehicles[index];
+			if (other.id == v.id || other.currentEdge != nearbyEdge) { continue; }
+			// 交差点内の車は進入時の予約で確認する。ここではこれから入ってくる優先車だけを見る。
+			if (other.location == VehicleLocation::OnConnection || getExitNodeId(other, *approach) != nodeId) { continue; }
+			const float distance = isForwardLane(*approach, other.currentLane) ? approach->length - other.arcPos : other.arcPos;
+			if (distance > kYieldDist) { continue; }
+			if (other.speed < kStopArrivalThreshold)
+			{
+				// 赤信号や渋滞で停車した車まで待ち続けない。同時に一時停止した場合は順番をそろえる。
+				if (other.state == VehicleState::WaitingStopSign || other.id > v.id) { continue; }
+				const auto control = getEdgeControl(nodeId, nearbyEdge, simGraph);
+				if (control != TrafficControl::Yield && !(control == TrafficControl::Stop && other.stoppedAtSign)) { continue; }
+			}
+			const auto* turn = plannedTurn(other);
+			if (!incoming || !turn || pathsConflict(*incoming, *turn, 0)) { return true; }
 		}
-		if (otherDist < kYieldDist && otherDist > 0.0f)
-			return true;
-	}
-
 	}
 	return false;
 }

@@ -68,8 +68,12 @@ public:
 		const auto found = table.find(key(edge, lane));
 		if (found == table.end()) { return {}; }
 		const auto& values = found->second;
-		auto next = std::lower_bound(values.begin(), values.end(), arc,
-			[](const Occupant& value, float position) { return value.arc < position; });
+		// 進入した瞬間の車も、後から同じ位置へ来る車にとっては先行車。逆方向では等号を左側に含める。
+		auto next = forward
+			? std::lower_bound(values.begin(), values.end(), arc,
+				[](const Occupant& value, float position) { return value.arc < position; })
+			: std::upper_bound(values.begin(), values.end(), arc,
+				[](float position, const Occupant& value) { return position < value.arc; });
 		auto previous = next;
 		Neighbors result;
 		while (next != values.end() && next->id == selfId) { ++next; }
