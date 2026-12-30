@@ -41,6 +41,25 @@ void oval(MeshData& mesh,Vec3 center,Vec3 size,double lower=1.,double upper=1.,b
 	}
 }
 
+/// @brief 膝、肘で曲がる衣服。関節間の軸に沿って裾と袖口へ向けて絞り込む。
+void limb(MeshData& mesh,Vec3 top,Vec3 end,double width,double cuff)
+{
+	const Vec3 axis=(top-end).normalized();
+	const Vec3 forward=Vec3{0,-axis.z,axis.y}.normalized();
+	const Vec3 side=axis.cross(forward);
+	const auto first=mesh.vertices.size();
+	const double length=top.distanceFrom(end);
+	oval(mesh,{0,0,0},{width,length+.025,width*1.06},cuff,1.);
+	const auto orient=[&](Float3 p){return side*p.x+axis*p.y+forward*p.z;};
+	const Vec3 center=top.lerp(end,.5);
+	for (size_t i=first;i<mesh.vertices.size();++i)
+	{
+		auto& v=mesh.vertices[i];
+		v.pos=Float3{center+orient(v.pos)};
+		v.normal=Float3{orient(v.normal)};
+	}
+}
+
 /// @brief 赤帯の丸い停留所標識と、両面の時刻表・系統色。ポールと一体の共通メッシュを用いる。
 void stopPost(MeshData& frame,MeshData& face,MeshData& accent)
 {
@@ -76,19 +95,30 @@ void PedestrianRenderer::prepare()
 		return;
 	}
 	m_ready = true;
-	for (size_t pose = 0; pose <= kPoses; ++pose)
+	for (size_t pose = 0; pose < m_near.size(); ++pose)
 	{
-		const double swing = Sin(pose * Math::TwoPi / kPoses) * .42;
+		const bool idle=pose==kPoses+1;
+		const double phase=idle ? 0. : pose*Math::TwoPi/kPoses;
 		auto& shirt = m_near[pose][0].source.geometry;
 		auto& skin = m_near[pose][1].source.geometry;
 		auto& trousers = m_near[pose][2].source.geometry;
-		oval(shirt,{0,1.105,0},{.43,.52,.298},.87,1.);
-		oval(shirt,{0,1.405,0},{.43,.08,.298},1.,.52);
-		oval(skin,{0,1.471,0},{.14,.105,.142});
-		oval(skin,{0,1.596,.017},{.211,.21,.219},.83,1.03);
-		oval(trousers,{0,1.707,-.003},{.23,.09,.251},1.,.84);
-		oval(trousers,{0,1.766,-.003},{.193,.035,.21},1.,.47);
-		oval(trousers,{0,1.62,-.072},{.185,.12,.107},.86,1.);
+		// 胴の裾・腰・胸・肩と、顎・頬・髪を別の断面でつなぐ。
+		oval(shirt,{0,.946,0},{.392,.183,.29},1.,.91);
+		oval(shirt,{0,1.174,0},{.427,.276,.292},.84,1.);
+		oval(shirt,{0,1.364,0},{.427,.108,.292},1.,.82);
+		oval(shirt,{0,1.43,0},{.35,.052,.24},1.,.49);
+		oval(skin,{0,1.476,0},{.129,.082,.138});
+		oval(skin,{0,1.547,.023},{.197,.088,.202},.60,1.);
+		oval(skin,{0,1.624,.018},{.207,.095,.221},.95,1.);
+		oval(skin,{0,1.589,.125},{.033,.043,.036},1.,.46);
+		oval(trousers,{0,1.689,0},{.228,.072,.249},1.,.91);
+		oval(trousers,{0,1.744,0},{.208,.041,.226},1.,.49);
+		oval(trousers,{0,1.625,-.061},{.205,.129,.15},.75,1.06);
+		for (const int side : {-1,1})
+		{
+			oval(skin,{side*.102,1.59,-.006},{.028,.055,.042});
+			box(trousers,{side*.043,1.618,.119},{.023,.012,.011});
+		}
 		// ベンチでは上体を腰掛けの高さまで下げ、膝を曲げて足先を地面に置く。
 		const bool seated=pose==kPoses;
 		if (seated)
@@ -107,10 +137,22 @@ void PedestrianRenderer::prepare()
 				box(trousers,{side*.104,.062,.417},{.161,.12,.279});
 				continue;
 			}
-			box(shirt, {side * .224, 1.119, side * .10 * Sin(swing)}, {.105, .53, .126}, side * swing);
-			box(skin, {side * .224, .81, side * .24 * Sin(swing)}, {.105, .12, .12});
-			box(trousers, {side * .101, .452, -side * .15 * Sin(swing)}, {.162, .82, .177}, -side * swing);
-			box(trousers, {side * .101, .062, .07 - side * .30 * Sin(swing)}, {.17, .13, .30});
+			// 振り出す足だけを上げ、足首と股関節の距離から膝の前方への張り出しを求める。
+			const double x=side*.098;
+			const double step=side*Sin(phase),lift=idle ? 0. : Max(0.,side*Cos(phase));
+			const Vec3 hip{x,.892,0},ankle{x,.087+lift*.106,.306*step};
+			const Vec3 mid=hip.lerp(ankle,.5);
+			const double bend=idle ? .008 : Sqrt(Max(.0,Square(.432)-.25*hip.distanceFromSq(ankle)));
+			const Vec3 knee=mid+Vec3{0,ankle.z,hip.y-ankle.y}.normalized()*bend;
+			limb(trousers,hip,knee,.178,.79);
+			limb(trousers,knee,ankle,.142,.74);
+			oval(trousers,ankle+Vec3{0,-.033,.06},{.136,.105,.263},1.,.83);
+			const Vec3 shoulder{side*.20,1.353,.0};
+			const Vec3 elbow{side*.23,1.065,-.102*step-.035};
+			const Vec3 wrist{side*.248,.846+.044*Abs(step),-.186*step+.026};
+			limb(shirt,shoulder,elbow,.133,.78);
+			limb(shirt,elbow,wrist,.106,.78);
+			oval(skin,wrist+Vec3{0,-.053,0},{.076,.12,.089},.76,1.);
 		}
 		for (auto& part : m_near[pose])
 		{
@@ -122,8 +164,20 @@ void PedestrianRenderer::prepare()
 	oval(bag,{0,1.085,-.294},{.27,.20,.094});
 	for (const int side : {-1,1}) { box(bag,{side*.144,1.31,0},{.037,.205,.29}); }
 	oval(m_coat.source.geometry,{0,.833,0},{.49,.47,.391},1.,.78);
+	oval(m_bob.source.geometry,{0,1.555,-.067},{.248,.249,.173},1.,.89);
+	oval(m_bob.source.geometry,{0,1.69,-.018},{.245,.092,.257},1.,.72);
+	auto& satchel=m_satchel.source.geometry;
+	oval(satchel,{.242,.853,-.045},{.151,.247,.304},.87,1.);
+	box(satchel,{.25,.873,.091},{.106,.037,.055});
+	for (double z : {-.106,.067}) { box(satchel,{.23,1.164,z},{.037,.462,.034}); }
+	// ワイシャツの襟と前立て。
+	box(m_collar.source.geometry,{0,1.22,.146},{.046,.353,.025});
+	for (const double side : {-1.,1.})
+	{
+		box(m_collar.source.geometry,{side*.063,1.407,.119},{.092,.066,.046});
+	}
 	stopPost(m_sign[0].source.geometry,m_sign[1].source.geometry,m_sign[2].source.geometry);
-	for (auto* part : {&m_bag,&m_coat,&m_sign[0],&m_sign[1],&m_sign[2]}) { part->source.material.diffuse=ColorF{1}; }
+	for (auto* part : {&m_bag,&m_coat,&m_bob,&m_satchel,&m_collar,&m_sign[0],&m_sign[1],&m_sign[2]}) { part->source.material.diffuse=ColorF{1}; }
 	box(m_far.source.geometry, {0, .86, 0}, {.38, 1.48, .25});
 	box(m_far.source.geometry, {0, 1.64, 0}, {.22, .24, .22});
 	m_far.source.material.diffuse = ColorF{1};
@@ -134,7 +188,7 @@ void PedestrianRenderer::render(
 	prepare();
 	m_stats = {};
 	m_far.batch.clear();
-	m_bag.batch.clear(); m_coat.batch.clear();
+	for (auto* part : {&m_bag,&m_coat,&m_bob,&m_satchel,&m_collar}) { part->batch.clear(); }
 	for (auto& part : m_sign) { part.batch.clear(); }
 	for (auto& pose : m_near)
 	{
@@ -203,14 +257,25 @@ void PedestrianRenderer::render(
 			continue;
 		}
 		++m_stats.detailed;
-		const size_t pose = seated ? kPoses : walking ? static_cast<size_t>(now * person.speed * 6 + person.id) % kPoses : 0;
+		const size_t pose = seated ? kPoses : walking ? static_cast<size_t>(now * person.speed * 6 + person.id) % kPoses : (kPoses+1);
 		m_near[pose][0].batch.append(m_near[pose][0].source, transform, paint);
 		m_near[pose][1].batch.append(m_near[pose][1].source, transform,
 			tint(ColorF{.80 + (person.id % 5) * .018, .61 + (person.id % 3) * .035, .46 + (person.id % 4) * .025}));
 		const auto dark=tint(person.id%3 ? ColorF{.16,.17,.196} : ColorF{.285,.224,.189});
 		m_near[pose][2].batch.append(m_near[pose][2].source,transform,dark);
-		if (!seated && person.id%7<3) { m_bag.batch.append(m_bag.source,transform,dark); }
-		if (!seated && (person.id/7)%4==1) { m_coat.batch.append(m_coat.source,transform,paint); }
+		const uint32 style=static_cast<uint32>(person.id)*2654435761u;
+		if (!seated)
+		{
+			if ((style>>7)%7<2) { m_bag.batch.append(m_bag.source,transform,dark); }
+			else if ((style>>9)%5==0) { m_satchel.batch.append(m_satchel.source,transform,tint(ColorF{.32,.214,.15})); }
+			if ((style>>2)%4==1) { m_coat.batch.append(m_coat.source,transform,paint); }
+			if ((style>>15)%4==0) { m_collar.batch.append(m_collar.source,transform,tint(ColorF{.84,.84,.78})); }
+		}
+		if ((style>>12)%3==0)
+		{
+			const auto hair=seated ? Mat4x4::Translate(0.f,-.404f,0.f)*transform : transform;
+			m_bob.batch.append(m_bob.source,hair,dark);
+		}
 	}
 	for (auto& pose : m_near)
 	{
@@ -220,7 +285,7 @@ void PedestrianRenderer::render(
 			m_stats.drawCalls += part.batch.draw();
 		}
 	}
-	for (auto* part : {&m_bag,&m_coat,&m_sign[0],&m_sign[1],&m_sign[2]})
+	for (auto* part : {&m_bag,&m_coat,&m_bob,&m_satchel,&m_collar,&m_sign[0],&m_sign[1],&m_sign[2]})
 	{
 		if (!part->batch.triangles()) { continue; }
 		m_stats.triangles+=part->batch.triangles();
