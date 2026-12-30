@@ -1,5 +1,6 @@
 ﻿#include "GenerationSettings.hpp"
 #include "SettlementFringe.hpp"
+#include "StationAccess.hpp"
 #include "StreetProfile.hpp"
 #include "../debug/DebugLog.hpp"
 
@@ -12,7 +13,7 @@ namespace SettlementFringe
 
 		Vec2 horizontal(Vec3 point) { return {point.x,point.z}; }
 
-		bool fitsTerrain(const World& world, Line line)
+		bool fitsTerrain(const World& world, Line line, const auto& isFarmland)
 		{
 			const int steps=Max(2,static_cast<int>(Ceil(line.length()/GenerationSettings::get().fringe_terrainStep)));
 			double previous=world.sampleHeight(static_cast<float>(line.begin.x),static_cast<float>(line.begin.y));
@@ -21,6 +22,7 @@ namespace SettlementFringe
 				const Vec2 point=line.begin.lerp(line.end,static_cast<double>(step)/steps);
 				const double height=world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.y));
 				if (point.x<0 || point.y<0 || point.x>=WORLD_SIZE || point.y>=WORLD_SIZE
+					|| isFarmland(point) || std::isfinite(world.rivers().leveeRoadFloor(point))
 					|| height<world.waterPlanningHeight(point.x,point.y)+GenerationSettings::get().fringe_waterFreeboard
 					|| Abs(height-previous)>line.length()/steps*GenerationSettings::get().fringe_maximumGrade) { return false; }
 				previous=height;
@@ -94,6 +96,15 @@ namespace SettlementFringe
 			}
 		}
 		if (plan.frontageRoads) { return; }
+		const auto isGroundStreet = [&](const EdgeAttachment& attachment)
+		{
+			const auto* road = network.getEdge(attachment.edgeId);
+			return road && StationAccess::isStreet(*road) && !road->useElevation && !road->tunnel;
+		};
+		const auto isFarmland = [&](Vec2 point)
+		{
+			return plan.footprint.at(local(point)) == UrbanMorphology::Footprint::Use::Farm;
+		};
 		const size_t approachCount = plan.fringeStreets.size();
 		const auto nearApproach = [&](Vec2 point)
 		{
@@ -118,12 +129,16 @@ namespace SettlementFringe
 				const Vec2 point=local(horizontal(node.position));
 				// 自然発生的な町の街路は列ごとに最大9mずれる（DistrictRoads）。内側の格子とは40m以上離れているので取り違えない。
 				constexpr double kFrameTolerance = 9.5;
-				// 地形に合わせた外形では、外側へ進むと街を出る交差点を縁とみなす。
+				// 距離格子の外では端の値が続く。矩形の端では交差点自体が市街地かを調べる。
+				const bool onFrame = Abs(point.dot(outward) - extent) < kFrameTolerance;
 				constexpr double kOutlineReach = 60;
-				const bool edge=plan.footprint.empty() ? Abs(point.dot(outward)-extent)<kFrameTolerance
-					: point.dot(outward)>0 && plan.footprint.outlineDistance(point)>-kOutlineReach && plan.footprint.outlineDistance(point+outward*kOutlineReach)<0
-						&& (Abs(point.dot(outward)-extent)<kFrameTolerance || plan.footprint.outlineDistance(point+outward*(kOutlineReach*2.5))<-kOutlineReach);
-				if (edge && Abs(point.dot(along))<(alongX ? plan.halfExtent.x : plan.halfExtent.y)-GenerationSettings::get().fringe_cornerMargin)
+				const bool edge = onFrame
+					? plan.footprint.empty() || plan.footprint.builtDistance(point) >= 0
+					: !plan.footprint.empty() && point.dot(outward) > 0 && plan.footprint.outlineDistance(point) > -kOutlineReach
+						&& plan.footprint.outlineDistance(point + outward * kOutlineReach) < 0
+						&& plan.footprint.outlineDistance(point + outward * (kOutlineReach * 2.5)) < -kOutlineReach;
+				if (edge && Abs(point.dot(along)) < (alongX ? plan.halfExtent.x : plan.halfExtent.y) - GenerationSettings::get().fringe_cornerMargin
+					&& node.attachments.any(isGroundStreet))
 				{
 					anchors << std::make_pair(point.dot(along),node.id);
 				}
@@ -181,7 +196,7 @@ namespace SettlementFringe
 					for (size_t piece=1;piece<points.size();++piece)
 					{
 						const Line line{points[piece-1],points[piece]};
-						accepted &= fitsTerrain(world,line) && clearOfRoads(network,line,piece==1 ? first : -1,piece==3 ? last : -1);
+						accepted &= fitsTerrain(world, line, isFarmland) && clearOfRoads(network,line,piece==1 ? first : -1,piece==3 ? last : -1);
 					}
 					if (!accepted) { break; }
 					Array<int> nodes{first,network.addNode(position(points[1]),NodeType::Joint),
