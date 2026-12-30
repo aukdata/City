@@ -1702,7 +1702,7 @@ Optional<int> GameScene::findSignalAt(Vec3 pos, float radius) const
 			const auto bez = m_network.getBezier(att.edgeId);
 			if (!bez) continue;
 
-			const auto anchor = RoadGeometry::signalAnchor(*edge, *bez, node.id);
+			const auto anchor = RoadGeometry::signalAnchor(*edge, *bez, node.id, &m_network);
 			if (!anchor) { continue; }
 			const double sx = anchor->position.x;
 			const double sz = anchor->position.z;

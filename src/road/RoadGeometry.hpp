@@ -2,6 +2,7 @@
 #include "RoadTypes.hpp"
 
 class World;
+class RoadNetwork;
 struct CubicBezier;
 
 namespace RoadGeometry
@@ -15,7 +16,8 @@ namespace RoadGeometry
 	};
 
 	/// @brief ノードに進入する車から見た路肩位置と向き。接続していない端点は none。
-	[[nodiscard]] Optional<SignalAnchor> signalAnchor(const RoadEdge& edge, const CubicBezier& bezier, int nodeId);
+	/// @param network 指定時は隣の流入路も含む車道を避け、柱を立てられない場合は none。
+	[[nodiscard]] Optional<SignalAnchor> signalAnchor(const RoadEdge& edge, const CubicBezier& bezier, int nodeId, const RoadNetwork* network = nullptr);
 
 	struct LateralRange
 	{

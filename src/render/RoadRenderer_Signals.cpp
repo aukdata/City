@@ -69,7 +69,7 @@ void RoadRenderer::ensureSignalAttachGeomCache(const RoadNode& node, const RoadN
 		const auto bez = network.getBezier(att.edgeId);
 		if (!bez) continue;
 
-		const auto anchor = RoadGeometry::signalAnchor(*edge, *bez, node.id);
+		const auto anchor = RoadGeometry::signalAnchor(*edge, *bez, node.id, &network);
 		if (!anchor) { continue; }
 		const Vec3 cutPos = anchor->roadPosition;
 		const double signalY = elevated

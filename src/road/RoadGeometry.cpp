@@ -1,11 +1,12 @@
 ﻿#include "RoadGeometry.hpp"
+#include "RoadNetwork.hpp"
 #include "../debug/DebugLog.hpp"
 #include "BezierUtil.hpp"
 #include "../world/World.hpp"
 
 namespace RoadGeometry
 {
-	Optional<SignalAnchor> signalAnchor(const RoadEdge& edge, const CubicBezier& bezier, int nodeId)
+	Optional<SignalAnchor> signalAnchor(const RoadEdge& edge, const CubicBezier& bezier, int nodeId, const RoadNetwork* network)
 	{
 		if (nodeId != edge.nodeA && nodeId != edge.nodeB) { return none; }
 		const bool isNodeA = nodeId == edge.nodeA;
@@ -14,43 +15,118 @@ namespace RoadGeometry
 		const float cutoff = isNodeA ? edge.cutoffA : edge.cutoffB;
 		const float setback = cutoff >= bezier.totalLength * .4f - .01f
 			? Max(cutoff, Min(bezier.totalLength * .85f, structuralWidth(edge) * .5f)) : cutoff;
-		const float arc = isNodeA ? setback : bezier.totalLength - setback;
-		const Vec3 roadPosition = bezier.positionAt(arc);
-		const Vec3 tangent = bezier.tangentAt(arc);
-		const Vec3 facing = isNodeA ? tangent : -tangent;
-		const Vec3 right = tangentToRight(tangent);
-
-		// 流入車線の左側にある歩道へ柱を置く。車道の反対側の幅を反転すると、
-		// 非対称の道路では柱が車道へ入り、対称の道路でも路肩上に残ってしまう。
-		const float t=arc/Max(1.f,bezier.totalLength);
-		const auto roadbed=roadbedRangeAt(edge,t);
-		if (roadbed.valid)
+		const auto anchorAt=[&](float distance)
 		{
+			const float arc = isNodeA ? distance : bezier.totalLength - distance;
+			const Vec3 roadPosition = bezier.positionAt(arc);
+			const Vec3 tangent = bezier.tangentAt(arc);
+			const Vec3 facing = isNodeA ? tangent : -tangent;
+			const Vec3 right = tangentToRight(tangent);
+
+			// 流入車線の左側にある歩道へ柱を置く。車道の反対側の幅を反転すると、
+			// 非対称の道路では柱が車道へ入り、対称の道路でも路肩上に残ってしまう。
+			const float t=arc/Max(1.f,bezier.totalLength);
+			const auto roadbed=roadbedRangeAt(edge,t);
+			if (roadbed.valid)
+			{
+				for (const auto& part : edge.parts)
+				{
+					if (part.type!=RoadPartType::Sidewalk || !isRenderableStrip(part)) { continue; }
+					const float a=partOffsetAt(part,t,true),b=partOffsetAt(part,t,false);
+					const float inner=isNodeA ? Min(a,b) : -Max(a,b);
+					const float outer=isNodeA ? Max(a,b) : -Min(a,b);
+					if (inner<(isNodeA ? roadbed.right : -roadbed.left)-.05f || outer-inner<.45f) { continue; }
+					const double lateral=(isNodeA ? 1. : -1.)*(inner+Min(.46f,(outer-inner)*.45f));
+					return SignalAnchor{roadPosition,roadPosition+right*lateral,static_cast<float>(Math::Atan2(facing.x,facing.z))};
+				}
+			}
+			if (network && roadbed.valid)
+			{
+				// 歩道がない道路も路肩の外側に寄せる。
+				const double outside=isNodeA ? roadbed.right+.32 : roadbed.left-.32;
+				return SignalAnchor{roadPosition,roadPosition+right*outside,static_cast<float>(Math::Atan2(facing.x,facing.z))};
+			}
+			// A/B端の断面を参照する。路肩・歩道幅を車道端と取り違えないよう Roadbed のみを調べる。
+			// 描画とクリック選択を同じ計算に通し、非対称の道路や端点ごとの幅変更でも一致させる。
+			Optional<float> offset;
 			for (const auto& part : edge.parts)
 			{
-				if (part.type!=RoadPartType::Sidewalk || !isRenderableStrip(part)) { continue; }
-				const float a=partOffsetAt(part,t,true),b=partOffsetAt(part,t,false);
-				const float inner=isNodeA ? Min(a,b) : -Max(a,b);
-				const float outer=isNodeA ? Max(a,b) : -Min(a,b);
-				if (inner<(isNodeA ? roadbed.right : -roadbed.left)-.05f || outer-inner<.45f) { continue; }
-				const double lateral=(isNodeA ? 1. : -1.)*(inner+Min(.46f,(outer-inner)*.45f));
-				return SignalAnchor{roadPosition,roadPosition+right*lateral,static_cast<float>(Math::Atan2(facing.x,facing.z))};
+				if (part.type != RoadPartType::Roadbed) { continue; }
+				const float candidate = isNodeA ? part.offsetA_L : part.offsetB_R;
+				if (!offset) { offset = candidate; }
+				else { offset = isNodeA ? Min(*offset, candidate) : Max(*offset, candidate); }
 			}
-		}
-		// A/B端の断面を参照する。路肩・歩道幅を車道端と取り違えないよう Roadbed のみを調べる。
-		// 描画とクリック選択を同じ計算に通し、非対称の道路や端点ごとの幅変更でも一致させる。
-		Optional<float> offset;
-		for (const auto& part : edge.parts)
+			const float lateral = offset.value_or((isNodeA ? -1.0f : 1.0f) * edge.totalWidth() * 0.5f);
+			return SignalAnchor{roadPosition,
+				{roadPosition.x - right.x * lateral, roadPosition.y, roadPosition.z - right.z * lateral},
+				static_cast<float>(Math::Atan2(facing.x, facing.z))};
+		};
+		const auto* joint=network ? network->getNode(nodeId) : nullptr;
+		if (!joint) { return anchorAt(setback); }
+
+		// 鋭角の五差路などでは片方の歩道にもう一方の車道がかぶる。
+		// 柱脚を各流入路の曲線に投影し、最初に全車道から外れる断面を使う。
+		const auto clear=[&](const Vec3& foot)
 		{
-			if (part.type != RoadPartType::Roadbed) { continue; }
-			const float candidate = isNodeA ? part.offsetA_L : part.offsetB_R;
-			if (!offset) { offset = candidate; }
-			else { offset = isNodeA ? Min(*offset, candidate) : Max(*offset, candidate); }
+			for (const auto& arm : joint->attachments)
+			{
+				if (arm.edgeId==edge.id) { continue; }
+				const auto* other=network->getEdge(arm.edgeId);
+				if (!other || !other->hasRoadLanes()) { continue; }
+				const auto curve=network->getBezier(arm.edgeId);
+				if (!curve || curve->totalLength<.01f) { continue; }
+				float s=other->nodeA==nodeId ? 0.f : curve->totalLength;
+				for (int i=0;i<3;++i)
+				{
+					const auto delta=foot-curve->positionAt(s);
+					const double change=delta.xz().dot(curve->tangentAt(s).xz());
+					s=Clamp(s+static_cast<float>(change),0.f,curve->totalLength);
+					if (Abs(change)<.02) { break; }
+				}
+				const Vec3 delta=foot-curve->positionAt(s);
+				const Vec3 tangent=curve->tangentAt(s);
+				if (Abs(delta.xz().dot(tangent.xz()))>.5) { continue; }
+				const double lateral=delta.dot(tangentToRight(tangent));
+				const auto roadbed=roadbedRangeAt(*other,s/curve->totalLength);
+				if (roadbed.valid && lateral>roadbed.left-.32 && lateral<roadbed.right+.32) { return false; }
+			}
+			return true;
+		};
+		const float end=Min(setback+1.5f,Max(setback,bezier.totalLength-(isNodeA ? edge.cutoffB : edge.cutoffA)));
+		for (float distance=setback;distance<=end;distance+=.5f)
+		{
+			const auto candidate=anchorAt(distance);
+			if (clear(candidate.position)) { return candidate; }
 		}
-		const float lateral = offset.value_or((isNodeA ? -1.0f : 1.0f) * edge.totalWidth() * 0.5f);
-		return SignalAnchor{roadPosition,
-			{roadPosition.x - right.x * lateral, roadPosition.y, roadPosition.z - right.z * lateral},
-			static_cast<float>(Math::Atan2(facing.x, facing.z))};
+		// 停止線の後ろまで柱を下げる代わりに、交差点を挟んだ直進先の歩道から進入車に向ける。
+		const auto nearSide=anchorAt(setback);
+		const Vec3 facing{Sin(nearSide.yaw),0,Cos(nearSide.yaw)};
+		for (const auto& arm : joint->attachments)
+		{
+			if (arm.edgeId==edge.id) { continue; }
+			const auto* other=network->getEdge(arm.edgeId);
+			if (!other || !other->hasRoadLanes()) { continue; }
+			const auto curve=network->getBezier(arm.edgeId);
+			if (!curve || curve->totalLength<1.f) { continue; }
+			const bool fromA=other->nodeA==nodeId;
+			const float s=fromA ? other->cutoffA : curve->totalLength-other->cutoffB;
+			const Vec3 tangent=curve->tangentAt(s);
+			if ((fromA ? tangent : -tangent).dot(facing)>-.86) { continue; }
+			const auto range=roadbedRangeAt(*other,s/curve->totalLength);
+			if (!range.valid) { continue; }
+			const Vec3 road=curve->positionAt(s);
+			const Vec3 foot=road+tangentToRight(tangent)*(fromA ? range.left-.54 : range.right+.54);
+			if (clear(foot)) { return SignalAnchor{road,foot,nearSide.yaw}; }
+		}
+		// 突き当たりは反対側の歩道も候補にする。
+		const float arc=isNodeA ? setback : bezier.totalLength-setback;
+		const auto range=roadbedRangeAt(edge,arc/Max(1.f,bezier.totalLength));
+		if (range.valid)
+		{
+			const Vec3 foot=nearSide.roadPosition+tangentToRight(bezier.tangentAt(arc))*(isNodeA ? range.left-.46 : range.right+.46);
+			if (clear(foot)) { return SignalAnchor{nearSide.roadPosition,foot,nearSide.yaw}; }
+		}
+		return none;
 	}
 
 	bool isStructuralStrip(const RoadPart& part)
