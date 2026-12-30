@@ -681,6 +681,8 @@ private:
 	// ---- パネル描画 (GameScene_Panels.cpp) ----
 	void drawEdgePanel();
 	void drawDrawTemplatePanel();
+	/// @brief 着工操作とパネル表示に共通の道路計画・資金の状態を取得する。
+	RoadPlanToolbar::State roadPlanToolbarState() const;
 	void drawRoadPlanPanel();
 	void drawNodePanel();
 	void drawSignalEditPanel();

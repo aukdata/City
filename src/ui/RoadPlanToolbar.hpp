@@ -22,6 +22,15 @@ namespace RoadPlanToolbar
 		double constructionSeconds = 0;
 		String message;
 		bool error = false;
+
+		/// @brief 編集が終わり、見積もりを表示できる状態か。
+		bool ready() const { return generated && valid && !dragging; }
+		/// @brief 現在の見積もりに対して資金が不足しているか。
+		bool shortFunds() const { return ready() && cost > funds; }
+		/// @brief 着工ボタンと Enter の共通条件。
+		bool canBuild() const { return ready() && !missingRoute && !shortFunds(); }
+		/// @brief 下書きのエラーを保持したまま、現在の路線選択・残高を反映する。
+		String statusText() const;
 	};
 
 	inline constexpr int kHeight = 426;

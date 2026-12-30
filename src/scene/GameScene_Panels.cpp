@@ -1013,20 +1013,8 @@ void GameScene::drawGuideSignEditorPanel()
 // 道路設置テンプレートパネル
 // =============================================================================
 
-void GameScene::drawRoadPlanPanel()
+RoadPlanToolbar::State GameScene::roadPlanToolbarState() const
 {
-	if (m_mode != EditMode::RoadPlan) return;
-
-	auto area = m_panelManager.beginContent(U"draw_template");
-	if (!area) return;
-
-	const auto& pFont = FontAsset(Asset::Panel14);
-	const auto& pBold = FontAsset(Asset::PanelBold14);
-	const int panelW = static_cast<int>(m_panelManager.getSize(U"draw_template").x);
-	constexpr int kPad = 6;
-	constexpr int kLH  = 17;
-	int y = 0;
-
 	RoadPlanToolbar::State toolbarState;
 	toolbarState.preset = m_draftRoadPlan.preset;
 	toolbarState.points = m_draftRoadPlan.editor.points().size();
@@ -1048,7 +1036,24 @@ void GameScene::drawRoadPlanPanel()
 	toolbarState.funds = m_sandboxActive ? Math::Inf : m_economy.funds;
 	toolbarState.message = m_draftRoadPlan.message;
 	toolbarState.error = m_draftRoadPlan.error;
-	const auto action = RoadPlanToolbar::draw(pFont,pBold,panelW-10,toolbarState);
+	return toolbarState;
+}
+
+void GameScene::drawRoadPlanPanel()
+{
+	if (m_mode != EditMode::RoadPlan) return;
+
+	auto area = m_panelManager.beginContent(U"draw_template");
+	if (!area) return;
+
+	const auto& pFont = FontAsset(Asset::Panel14);
+	const auto& pBold = FontAsset(Asset::PanelBold14);
+	const int panelW = static_cast<int>(m_panelManager.getSize(U"draw_template").x);
+	constexpr int kPad = 6;
+	constexpr int kLH  = 17;
+	int y = 0;
+
+	const auto action = RoadPlanToolbar::draw(pFont,pBold,panelW-10,roadPlanToolbarState());
 	using Action = RoadPlanToolbar::Action;
 	if (action >= Action::Local && action <= Action::Tram)
 	{

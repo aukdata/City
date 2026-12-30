@@ -423,6 +423,28 @@ void registerRoadPlanUxTests(TestRunner& runner)
 		single.splitEdgeAt(*only,50);
 		context.expect(single.getRoute(singleRoute) && single.getRoute(singleRoute)->edgeIds.size()==2,U"A single-edge named route is not deleted during connection");
 	});
+	runner.add(U"RoadPlan.FundingRecovery", [](TestContext& context)
+	{
+		RoadPlanToolbar::State state;
+		state.generated = state.valid = true;
+		state.cost = 0.04;
+		context.expect(!state.canBuild() && state.statusText().starts_with(U"資金不足"),
+			U"Both Enter and the construction button must reject an unfunded plan");
+		state.funds = 30;
+		context.expect(state.canBuild() && state.statusText().includes(U"29.96"),
+			U"Funding alone restores construction and the projected balance without editing the route");
+
+		state.error = true;
+		for (const StringView problem : { U"接続できません", U"高低差不足" })
+		{
+			state.message = problem;
+			state.funds = 0;
+			context.expect(!state.canBuild() && state.shortFunds(), U"An existing error cannot bypass the funds check");
+			state.funds = state.cost;
+			context.expect(state.statusText() == problem && state.error,
+				U"Restoring the exact budget must preserve the original road error");
+		}
+	});
 	runner.add(U"RoadPlan.HierarchyPresets", [](TestContext& context)
 	{
 		for (int preset=0;preset<4;++preset)

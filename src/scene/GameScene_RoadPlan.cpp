@@ -12,8 +12,6 @@ namespace
 		{
 		case RoadPlanConstruction::Error::MissingRoute:
 			return U"保存先の路線を選択してください";
-		case RoadPlanConstruction::Error::InsufficientFunds:
-			return U"着工資金が不足しています";
 		case RoadPlanConstruction::Error::ConnectionFailed:
 			return U"接続できません。重複や接続本数を確認";
 		default:
@@ -57,11 +55,12 @@ bool GameScene::rebuildDraftRoadPlan()
 
 bool GameScene::commitDraftRoadPlan()
 {
-	if (!m_draftRoadPlan.editor.valid() || !m_draftRoadPlan.editor.generated() || m_draftRoadPlan.draggedPoint) { return false; }
-	if (m_draftRoadPlan.appendToExistingRoute && (!m_draftRoadPlan.routeId || !m_network.getRoute(*m_draftRoadPlan.routeId)))
+	const auto state = roadPlanToolbarState();
+	if (!state.ready()) { return false; }
+	if (!state.canBuild())
 	{
 		m_soundEffects.play(SoundEffects::Cue::Reject);
-		// パネルが現在の路線選択から案内を出す。選択後に古いエラーを残さない。
+		// 路線選択と資金不足の案内は現在値から表示し、下書きのエラーを上書きしない。
 		return false;
 	}
 	const Stopwatch timer{ StartImmediately::Yes };
@@ -74,12 +73,13 @@ bool GameScene::commitDraftRoadPlan()
 	{
 		if (*error == RoadPlanConstruction::Error::InvalidDraft) { return false; }
 		m_soundEffects.play(SoundEffects::Cue::Reject);
+		DBG_LOG(U"[RoadPlan] commit failed reason={} elapsedMs={:.3f}"_fmt(static_cast<int>(*error), timer.msF()));
+		if (*error == RoadPlanConstruction::Error::InsufficientFunds) { return false; }
 		m_draftRoadPlan.message = *error == RoadPlanConstruction::Error::InsufficientClearance
 			? U"高低差不足。通常 {:.1f} m、地下 {:.1f} m 以上"_fmt(GenerationSettings::get().expressway_junctionCrossingClearance,
 				Max(GenerationSettings::get().expressway_junctionCrossingClearance, RoadEnvironment::kRoadTunnelCrown + RoadEnvironment::kMinimumCover))
 			: String{roadPlanErrorMessage(*error)};
 		m_draftRoadPlan.error = true;
-		DBG_LOG(U"[RoadPlan] commit failed reason={} elapsedMs={:.3f}"_fmt(static_cast<int>(*error), timer.msF()));
 		return false;
 	}
 

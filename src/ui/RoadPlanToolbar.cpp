@@ -20,6 +20,15 @@ namespace RoadPlanToolbar
 		}
 	}
 
+	String State::statusText() const
+	{
+		if (ready() && missingRoute) { return U"下の一覧で追加先の路線を選んでください"; }
+		if (shortFunds()) { return U"資金不足　あと {:.2f} 億円必要です"_fmt(Ceil((cost - funds) * 100) / 100); }
+		if (!message.isEmpty()) { return message; }
+		if (ready()) { return IsFinite(funds) ? U"着工後の残高  {:.2f} 億円"_fmt(funds - cost) : U"サンドボックスでは支払い不要"; }
+		return preset == 3 ? U"一方通行は始点から終点へ進みます" : U"高さは − / ＋ または PgUp / PgDn で調整";
+	}
+
 	Action draw(const Font& font, const Font& bold, int width, const State& state)
 	{
 		Action action = Action::None;
@@ -31,9 +40,8 @@ namespace RoadPlanToolbar
 		const ColorF muted{0.69, 0.76, 0.81};
 		const ColorF warning{1.0, 0.66, 0.48};
 		const bool railway = state.preset >= 4;
-		const bool ready = state.generated && state.valid && !state.dragging;
-		const bool shortFunds = ready && state.cost > state.funds;
-		const bool canBuild = ready && !shortFunds && !state.missingRoute;
+		const bool ready = state.ready();
+		const bool shortFunds = state.shortFunds();
 		const auto button = [&](Rect rect, StringView label, Action value, bool enabled = true, bool selected = false)
 		{
 			const bool hover = enabled && rect.mouseOver();
@@ -101,15 +109,7 @@ namespace RoadPlanToolbar
 
 		const bool missingRoute = ready && state.missingRoute;
 		const bool alert = state.error || shortFunds || missingRoute;
-		String status = state.message;
-		if (missingRoute) { status = U"下の一覧で追加先の路線を選んでください"; }
-		else if (shortFunds) { status = U"資金不足　あと {:.2f} 億円必要です"_fmt(Ceil((state.cost - state.funds) * 100) / 100); }
-		else if (status.isEmpty() && ready)
-		{
-			status = IsFinite(state.funds) ? U"着工後の残高  {:.2f} 億円"_fmt(state.funds - state.cost) : U"サンドボックスでは支払い不要";
-		}
-		else if (status.isEmpty() && state.preset == 3) { status = U"一方通行は始点から終点へ進みます"; }
-		else if (status.isEmpty()) { status = U"高さは − / ＋ または PgUp / PgDn で調整"; }
+		const String status = state.statusText();
 		Rect{kPad, 331, inner, 46}.rounded(4).draw(alert ? ColorF{0.25, 0.17, 0.15} : ColorF{0.12, 0.17, 0.21});
 		const double textSize = 14.0 * Min(1.0, (inner - 16.0) / Max(1.0, font(status).region().w));
 		font(status).draw(textSize, kPad + 8, 334, alert ? warning : ColorF{0.88});
@@ -117,7 +117,7 @@ namespace RoadPlanToolbar
 			: !state.generated && state.points >= 2 ? U"Shift＋経路生成で始終点の高低差を均等配分"
 			: U"Ctrl+Z で戻す　Ctrl+Y でやり直す";
 		font(tip).draw(kPad + 8, 355, muted);
-		button({kPad, 385, inner - 116, 40}, U"確定して着工   Enter", Action::Construct, canBuild);
+		button({kPad, 385, inner - 116, 40}, U"確定して着工   Enter", Action::Construct, state.canBuild());
 		button({width - kPad - 108, 385, 108, 40}, U"破棄   Esc", Action::Clear, state.points > 0);
 		return action;
 	}
