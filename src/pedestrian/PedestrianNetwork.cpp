@@ -477,7 +477,13 @@ void PedestrianNetwork::rebuild(
 			{
 				continue;
 			}
-			addLink({a.walkNode, b.walkNode, -1, crossing ? node : -1, crossing ? a.edge : -1});
+			Link link{a.walkNode, b.walkNode, -1, crossing ? node : -1, crossing ? a.edge : -1};
+			if (crossing)
+			{
+				const auto* road = roads.getEdge(a.edge);
+				link.unmarkedArterial = road->roadType == RoadType::Arterial && road->lanes.size() >= 4;
+			}
+			addLink(link);
 		}
 	}
 	// 長い駐輪場は両端が丁字路の歩道に達する場合だけ抜け道として使う。
@@ -1085,7 +1091,10 @@ Optional<PedestrianNetwork::Route> PedestrianNetwork::route(int from, int to, in
 		{
 			const auto& link = m_links[id];
 			const int next = link.a == node ? link.b : link.a;
-			const double cost = m_costs[node] + link.length + (link.crossingNode >= 0 ? 4 : 0);
+			// 多車線を直接横切るより近くの横断歩道を優先する。実際に歩く距離は変えない。
+			constexpr double kCrossingDetour = 180.;
+			const double cost = m_costs[node] + link.length + (link.crossingNode >= 0 ? 4 : 0)
+				+ (link.unmarkedArterial ? kCrossingDetour : 0.);
 			if (m_marks[next] != m_search || cost < m_costs[next])
 			{
 				m_marks[next] = m_search;

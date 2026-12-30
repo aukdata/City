@@ -57,6 +57,7 @@ public:
 		int a = -1, b = -1, roadShape = -1, crossingNode = -1, crossingEdge = -1;
 		float arcA = 0, arcB = 0, length = 0;
 		int side = 0;
+		bool unmarkedArterial = false; ///< 横断歩道のない多車線道路。徒歩経路の選択時にのみ考慮する。
 	};
 	struct Route
 	{

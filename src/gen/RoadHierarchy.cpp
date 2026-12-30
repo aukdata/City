@@ -1,6 +1,7 @@
 ﻿#include "RoadHierarchy.hpp"
 #include "StreetProfile.hpp"
 #include "../road/RoadPriority.hpp"
+#include "../road/RoadMarkingGenerator.hpp"
 #include "../debug/DebugLog.hpp"
 #include "../sim/ParallelJobs.hpp"
 #include <queue>
@@ -37,6 +38,61 @@ namespace
 		if (control.lengthSq() > 1) { return control.normalized(); }
 		const Vec2 chord = flat(roads.getNode(otherEnd(edge, node))->position) - from;
 		return chord.lengthSq() > 1e-6 ? chord.normalized() : Vec2{1, 0};
+	}
+
+	/// @brief 同じ幹線に沿って信号・横断歩道までの距離を測る。裏通りの信号は数えない。
+	bool nearbyCrossing(const RoadNetwork& roads,int start,const RoadEdge* arm)
+	{
+		constexpr double kSpacing = 150.;
+		int from = start;
+		double distance = 0;
+		while (arm && arm->length > .1 && (distance += arm->length) < kSpacing)
+		{
+			const int at = otherEnd(*arm,from);
+			const auto* node = roads.getNode(at);
+			if (!node || at == start) { break; }
+			if (node->signalPlacement || RoadMarkingGenerator::approachAt(roads,*arm,at).crosswalk) { return true; }
+			const auto main = RoadPriority::through(roads,*node);
+			if (main && main->contains(arm->id))
+			{
+				arm = main->first == arm ? main->second : main->first;
+			}
+			else if (node->attachments.size() == 2)
+			{
+				const auto& ends = node->attachments;
+				arm = roads.getEdge(ends[ends[0].edgeId == arm->id ? 1 : 0].edgeId);
+				if (!arm || arm->roadType != RoadType::Arterial) { break; }
+			}
+			else { break; }
+			from = at;
+		}
+		return false;
+	}
+
+	/// @brief 歩道のある多車線の幹線で横断場所が遠いとき、両側の生活道路をつなぐ十字路を選ぶ。
+	bool addCrossingSignal(RoadNetwork& roads,const RoadNode& node,const RoadPriority::Through& main)
+	{
+		if (node.attachments.size() != 4 || main.first->lanes.size() < 4
+			|| !hasWalkway(*main.first) || !hasWalkway(*main.second)) { return false; }
+		for (const auto& arm : node.attachments)
+		{
+			const auto* edge = roads.getEdge(arm.edgeId);
+			if (arm.control != TrafficControl::None || edge->farmAccess || edge->length < 38.) { return false; }
+		}
+		if (nearbyCrossing(roads,node.id,main.first) || nearbyCrossing(roads,node.id,main.second)) { return false; }
+		auto* junction = roads.getNode(node.id);
+		SignalPlacement signal;
+		signal.signalDefId = U"signal_3lamp";
+		signal.phases = roads.buildDefaultSignalPhases(node.id);
+		if (signal.phases.size() < 2) { return false; }
+		junction->signalPlacement = std::move(signal);
+		for (auto& arm : junction->attachments) { arm.control = TrafficControl::Signal; }
+		// 曲線や急角度のため幹線を横断できない地点には、信号だけを残さない。
+		if (RoadMarkingGenerator::approachAt(roads,*main.first,node.id).crosswalk
+			|| RoadMarkingGenerator::approachAt(roads,*main.second,node.id).crosswalk) { return true; }
+		junction->signalPlacement = none;
+		for (auto& arm : junction->attachments) { arm.control = TrafficControl::None; }
+		return false;
 	}
 
 	/// @brief 計画された市街地（中心都市と町）の中か。農村は町に含めない。
@@ -96,13 +152,14 @@ namespace RoadHierarchy
 	/// @brief 無信号の丁字路・十字路で直進する優先道路を選び、そこへ出る生活道路だけを止める。
 	void setSideStreetStops(RoadNetwork& roads)
 	{
-		int stops=0, priorityJunctions=0;
+		int stops=0, priorityJunctions=0, crossingSignals=0;
 		for (const auto& node : roads.nodes())
 		{
 			const size_t count=node.attachments.size();
 			if (node.id<0 || node.signalPlacement || count<3 || count>4) { continue; }
 			if (const auto main = RoadPriority::through(roads,node))
 			{
+				if (addCrossingSignal(roads,node,*main)) { ++crossingSignals; continue; }
 				++priorityJunctions;
 				for (const auto& arm : node.attachments)
 				{
@@ -154,7 +211,7 @@ namespace RoadHierarchy
 				++stops;
 			}
 		}
-		DBG_LOG(U"[SideStreetStops] approaches={} nodes={} priorityJunctions={}"_fmt(stops,roads.nodes().size(),priorityJunctions));
+		DBG_LOG(U"[SideStreetStops] approaches={} nodes={} priorityJunctions={} crossingSignals={}"_fmt(stops,roads.nodes().size(),priorityJunctions,crossingSignals));
 	}
 
 	RuralReport applyRuralStandards(const Array<Settlement>& settlements, const World& world, RoadNetwork& roads)
