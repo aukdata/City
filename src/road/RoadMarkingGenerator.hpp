@@ -34,7 +34,8 @@ public:
 	static Array<RoadMarkingPlacement> collectEdge(const RoadNetwork& network, const RoadEdge& edge, const Options& options = defaultOptions())
 	{
 		Array<RoadMarkingPlacement> placements;
-		if (edge.isRoadbedBuilt() && (edge.roadType == RoadType::Arterial || edge.roadType == RoadType::Expressway))
+		if (edge.isRoadbedBuilt() && (edge.roadType == RoadType::Arterial || edge.roadType == RoadType::Expressway
+			|| NodeMarkings::localOutlines(edge)))
 		{
 			const auto a = approachAt(network, edge, edge.nodeA);
 			const auto b = approachAt(network, edge, edge.nodeB);
@@ -80,7 +81,9 @@ public:
 			&& hasLaneLinesAtNode(network,*main->second,nodeId,options);
 		// 分合流部・区画線を手で設定したノードは、切り口どうしを結ぶ線（NodeMarkings）を引く。
 		if ((first && second && hasLaneLinesAtNode(network,*first,nodeId,options) && hasLaneLinesAtNode(network,*second,nodeId,options))
-			|| through || NodeMarkings::applies(network,*node))
+			|| through || NodeMarkings::applies(network,*node)
+			|| (isClose && options.generateNodeMarkings && options.generateArterialLaneLines
+				&& !main && NodeMarkings::streetApplies(network, *node)))
 		{
 			RoadMarkingPlacement seam;
 			seam.kind = RoadMarkingKind::LaneLine;
@@ -193,15 +196,13 @@ public:
 			&& (lane.op == OpState::Open || lane.op == OpState::Provisional);
 	}
 
-private:
-	static constexpr float kMinimumStorage = 8.0f;   ///< 両端の停止線の間に残す長さ [m]
-
 	/// @brief 手動で傾けた横断歩道も含め、道路方向への投影の半長を返す。
 	static float crosswalkHalfDepth(const RoadMarkingPlacement& crossing)
 	{
 		return (crossing.length + crossing.width * Abs(Math::Tan(crossing.angleOffset))) * .5f;
 	}
 
+	/// @brief 同一の種別と対象に手動置換・抑制があるか。
 	static bool isOverridden(const RoadNetwork& network, RoadMarkingKind kind, RoadMarkingScope scope, int targetId)
 	{
 		return network.manualMarkings().any([&](const RoadMarkingPlacement& marking)
@@ -210,6 +211,9 @@ private:
 				&& (scope == RoadMarkingScope::Edge ? markingTargetsEdge(marking, targetId) : markingTargetsNode(marking, targetId));
 		});
 	}
+
+private:
+	static constexpr float kMinimumStorage = 8.0f;   ///< 両端の停止線の間に残す長さ [m]
 
 	static bool markingTargetsEdge(const RoadMarkingPlacement& marking, int edgeId)
 	{
@@ -356,7 +360,7 @@ private:
 		{
 			constexpr float kSeamOverlap = .1f;
 			const auto* node = network.getNode(id);
-			return node && node->attachments.size() >= 3 && !NodeMarkings::applies(network, *node)
+			return node && node->attachments.size() >= 3 && !NodeMarkings::localOutlines(edge) && !NodeMarkings::applies(network, *node)
 				&& !RoadPriority::through(network, *node) ? 0.f : kSeamOverlap;
 		};
 		const float overlapA = overlapAt(edge.nodeA), overlapB = overlapAt(edge.nodeB);

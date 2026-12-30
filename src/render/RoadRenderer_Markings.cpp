@@ -2,7 +2,7 @@
 #include "RoadRenderDetail.hpp"
 #include "MeshGeometry.hpp"
 #include "../road/RoadArrow.hpp"
-#include "../road/JunctionGeometry.hpp"
+#include "../road/JunctionGuidance.hpp"
 #include "../road/RoadMarkingGenerator.hpp"
 #include "../road/NodeMarkings.hpp"
 
@@ -1028,6 +1028,101 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildNodeRoadMarkingBatches(
 	return buildNodeRoadMarkingsFromPlacements(network, nodeId, world, placements);
 }
 
+namespace
+{
+	/// @brief 凸多角形を塗る。導流帯では輪郭の内側で切った部分だけを三角形化する。
+	void fillGuidance(MeshData& mesh, const Array<Vec2>& polygon)
+	{
+		if (polygon.size() < 3) { return; }
+		const uint32 base = static_cast<uint32>(mesh.vertices.size());
+		for (const auto& p : polygon) { mesh.vertices << makeVert({ p.x, 0, p.y }, 0, 0); }
+		for (uint32 i = 2; i < polygon.size(); ++i) { mesh.indices << TriangleIndex32{ base, base+i-1, base+i }; }
+	}
+
+	/// @brief 導流帯の縁は内側に取り、斜線・山形をその内周で正確に切る。
+	void paintIsland(MeshData& mesh, const JunctionGuidance::Island& zone)
+	{
+		using namespace JunctionGuidance::Detail;
+		constexpr double kStripe = .36, kSpacing = 1.65;
+		Array<Vec2> inner = zone.rim;
+		double length = 0;
+		const Vec2 origin = zone.base;
+		for (size_t i = 0; i < zone.rim.size(); ++i)
+		{
+			const Vec2 a = zone.rim[i], b = zone.rim[(i+1)%zone.rim.size()];
+			if (a.distanceFromSq(b) < 1e-10) { continue; }
+			const Vec2 normal = -right((b-a).normalized());
+			const Vec2 inset = a + normal * kOutline;
+			auto strip = inner;
+			clip(strip, -normal, inset);
+			fillGuidance(mesh, strip);
+			clip(inner, normal, inset);
+			length = Max(length, (a-origin).dot(zone.axis));
+		}
+		if (inner.size() < 3) { return; }
+		const bool chevron = zone.pattern == NodeZonePattern::Chevron;
+		const Vec2 side = right(zone.axis);
+		const int count = static_cast<int>(Ceil(length / kSpacing));
+		for (const double sign : { -1., 1. })
+		{
+			if (sign > 0 && !chevron) { break; }
+			const Vec2 normal = (zone.axis + side * sign).normalized();
+			auto half = inner;
+			if (chevron) { clip(half, side * sign, origin); }
+			for (int i = -count; i <= 2 * count; ++i)
+			{
+				const Vec2 center = origin + zone.axis * ((i + .5) * kSpacing);
+				Array<Vec2> stripe = half;
+				clip(stripe, normal, center - normal * (kStripe*.5));
+				clip(stripe, -normal, center + normal * (kStripe*.5));
+				fillGuidance(mesh, stripe);
+			}
+		}
+	}
+}
+
+/// @brief 通常の路面と同じ高さの三角形へ投影する。中央の標示は白の一つの描画バッチにまとめる。
+JunctionGuidance::Paint JunctionGuidance::meshes(const RoadNetwork& network, const RoadNode& node, const World& world)
+{
+	if (!NodeMarkings::streetApplies(network, node)) { return {}; }
+	auto layout = JunctionGeometry::build(network, node.id, true, &world);
+	if (layout.asphalt.indices.isEmpty()) { return {}; }
+	const auto plan = build(network, node, layout);
+	if (plan.dashes.isEmpty() && plan.waits.isEmpty() && plan.islands.isEmpty() && plan.outlines.isEmpty()) { return {}; }
+	if (!layout.elevated)
+	{
+		for (auto& vertex : layout.asphalt.vertices)
+		{
+			vertex.pos.y = static_cast<float>(world.sampleHeight(vertex.pos.x, vertex.pos.z) + kRoadSurfaceLift);
+		}
+	}
+	const auto position = [](Vec2 p) { return Vec3{ p.x, 0, p.y }; };
+	Paint paint;
+	for (const auto& outline : plan.outlines)
+	{
+		Array<Vec3> points;
+		for (const auto& point : outline) { points << position(point); }
+		appendPolylineStrip(paint.outlines, points, static_cast<float>(Detail::kOutline * .5), 0, 0);
+	}
+	const auto bars = [&](MeshData& mesh, const Array<Line>& lines, float width)
+	{
+		for (const auto& line : lines)
+		{
+			appendBar(mesh.vertices, mesh.indices, position(line.begin), position(line.end), width * .5f);
+		}
+	};
+	constexpr float kGuideWidth = .16f, kWaitWidth = .32f;
+	bars(paint.dashes, plan.dashes, kGuideWidth);
+	bars(paint.waits, plan.waits, kWaitWidth);
+	for (const auto& zone : plan.islands) { paintIsland(paint.islands, zone); }
+	appendExtensions(layout.asphalt, network, node, world);
+	for (auto* mesh : { &paint.outlines, &paint.dashes, &paint.waits, &paint.islands })
+	{
+		*mesh = RoadGeometry::projectMarking(*mesh, layout.asphalt);
+	}
+	return paint;
+}
+
 Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildNodeCapLaneLines(
 	const RoadNetwork& network, int nodeId, const World& world) const
 {
@@ -1047,10 +1142,14 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildNodeCapLaneLines(
 		return throughLines(network,*node,*main,world);
 	}
 
-	// 通常の交差点では車線区画線を描画しない（Joint / Diverge では描画）
 	if (node->type == NodeType::Intersection && node->attachments.size() > 2)
 	{
-		return {};
+		auto paint = JunctionGuidance::meshes(network, *node, world);
+		appendMeshData(paint.outlines, paint.dashes);
+		appendMeshData(paint.outlines, paint.waits);
+		appendMeshData(paint.outlines, paint.islands);
+		if (paint.outlines.indices.isEmpty()) { return {}; }
+		return { LaneLineBatch{ ColorF{ 1 }, paint.outlines } };
 	}
 
 	Array<LaneLineBatch> batches;

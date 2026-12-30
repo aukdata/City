@@ -1,4 +1,5 @@
-﻿#include "TestCases.hpp"
+﻿#include "JunctionGuidanceCases.hpp"
+#include "TestCases.hpp"
 #include "TestRunner.hpp"
 #include "src/asset/AssetRegistrar.hpp"
 #include "src/gen/GenerationSettings.hpp"
@@ -80,6 +81,11 @@ namespace
 
 void registerApproachMarkingTests(TestRunner& runner)
 {
+	runner.add(U"ApproachMarkings.JunctionGuidance.RightTurn", GuidanceCases::rightTurn);
+	runner.add(U"ApproachMarkings.JunctionGuidance.Islands", GuidanceCases::islands);
+	runner.add(U"ApproachMarkings.JunctionGuidance.Corners", GuidanceCases::corners);
+	runner.add(U"ApproachMarkings.JunctionGuidance.Overrides", GuidanceCases::overrides);
+
 	runner.add(U"ApproachMarkings.OrderAndMeasuredSpacing", [](TestContext& context)
 	{
 		const auto& settings = GenerationSettings::get();

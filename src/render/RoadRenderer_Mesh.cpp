@@ -1,6 +1,6 @@
 ﻿#include "RoadRenderer.hpp"
 #include "RoadRenderDetail.hpp"
-#include "../road/JunctionGeometry.hpp"
+#include "../road/JunctionGuidance.hpp"
 #include "../road/RoadEnvironment.hpp"
 #include "BridgeStructure.hpp"
 #include "../road/NodeMarkings.hpp"
@@ -601,4 +601,22 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
 		}
 	}
 	return entries;
+}
+
+void JunctionGuidance::appendExtensions(MeshData& surface, const RoadNetwork& network, const RoadNode& node, const World& world)
+{
+	if (!crampedJunction(network, node)) { return; }
+	for (const auto& arm : node.attachments)
+	{
+		const auto* edge = network.getEdge(arm.edgeId);
+		const auto curve = network.getBezier(arm.edgeId);
+		if (!edge || !curve) { continue; }
+		// 延長した切り口から中心までに限定し、離れた立体交差の舗装に線を写さない。
+		RoadEdge extension = *edge;
+		const bool start = edge->nodeA == node.id;
+		const float cut = start ? edge->cutoffA : edge->cutoffB;
+		extension.cutoffA = start ? 0.f : curve->totalLength - cut;
+		extension.cutoffB = start ? curve->totalLength - cut : 0.f;
+		appendMeshData(surface, RoadGeometry::roadbedSurface(extension, *curve, world));
+	}
 }

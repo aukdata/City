@@ -2,7 +2,8 @@
 #include "RoadNetwork.hpp"
 
 /// @brief ノード内（分合流部・交差点）の区画線と導流帯。
-/// @details 自動では、自動車専用道だけが 3 本以上集まる節点（高速道路の分岐・合流）で、車線接続に沿って
+/// @details 市街地の指導線と隅切りは JunctionGuidance で路面に合わせて組み立てる。
+///   保存する端点対の自動生成は、自動車専用道だけが 3 本以上集まる節点（高速道路の分岐・合流）で、
 ///   車線の左右の境界線を切り口から切り口へ引き、同じ点から別の道路へ分かれる（または別の道路から同じ点へ集まる）
 ///   2 本の線の間を導流帯にする。利用者が編集したノード（RoadNode::customMarkings）は保存された線・導流帯をそのまま使う。
 namespace NodeMarkings
@@ -42,7 +43,41 @@ namespace NodeMarkings
 		return true;
 	}
 
-	/// @brief 区画線を引くノードか（手で設定した、または自動の対象）。
+	/// @brief 中央無標示で、両側に外側線を指定した生活道路。無区画の路地や農道には足さない。
+	inline bool localOutlines(const RoadEdge& edge)
+	{
+		if (edge.roadType != RoadType::LocalRoad || edge.farmAccess || edge.lanes.isEmpty()
+			|| edge.lanes.size() > 2 || !edge.hasRoadLanes()) { return false; }
+		return edge.lanes.front().lineLeft == LineType::SolidWhite && edge.lanes.back().lineRight == LineType::SolidWhite
+			&& (edge.lanes.size() == 1 || (edge.lanes.front().lineRight == LineType::None && edge.lanes.back().lineLeft == LineType::None));
+	}
+
+	/// @brief 付加車線付き幹線と、車線数が少なくても中央帯の広いバイパス。
+	inline bool wideStreet(const RoadEdge& edge)
+	{
+		return edge.roadType == RoadType::Arterial && (edge.lanes.size() >= 3
+			|| edge.parts.any([](const RoadPart& part) { return part.type == RoadPartType::Median && part.build == BuildState::Built; }));
+	}
+
+	/// @brief 高速用の舗装延長や端点編集を起動せず、市街地の描画候補だけを選ぶ。
+	inline bool streetApplies(const RoadNetwork& network, const RoadNode& node)
+	{
+		if (node.type != NodeType::Intersection || node.attachments.size() < 3 || node.customMarkings) { return false; }
+		bool outlined = false;
+		bool wide = false;
+		for (const auto& arm : node.attachments)
+		{
+			const auto* edge = network.getEdge(arm.edgeId);
+			if (!edge || !edge->isRoadbedBuilt() || !edge->hasRoadLanes() || edge->hasRailLanes()
+				|| (edge->roadType != RoadType::Arterial && edge->roadType != RoadType::LocalRoad)
+				|| (edge->edgeState != EdgeState::Open && edge->edgeState != EdgeState::Existing)) { return false; }
+			outlined |= localOutlines(*edge);
+			wide |= wideStreet(*edge);
+		}
+		return outlined || (wide && !node.laneConnections.isEmpty());
+	}
+
+	/// @brief 切り口間を結ぶ線を使うノードか（手で設定した、または高速の自動対象）。
 	inline bool applies(const RoadNetwork& network, const RoadNode& node)
 	{
 		return node.customMarkings || automaticApplies(network, node);
