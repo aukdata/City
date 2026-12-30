@@ -910,7 +910,20 @@ void registerMountainRoadTests(TestRunner& runner)
 		auto& edge=*roads.getEdge(id);edge.edgeState=EdgeState::Open;GeneratedStreet::apply(edge,GeneratedStreet::describe(GeneratedStreet::Role::Mountain));edge.designGrade=true;
 		const auto geometry=MountainRoadGeometry::build(edge,*roads.getBezier(id),world,MountainRoadGeometry::planGuardRail(roads,world,edge),4,396);
 		context.expect(!geometry.wall.indices.isEmpty() && !geometry.rail.indices.isEmpty() && !geometry.moss.indices.isEmpty() && !geometry.reflectors.indices.isEmpty(),U"Mountain cross section includes a vegetated retaining wall and a valley barrier with reflectors");
-		for (const auto& vertex : geometry.wall.vertices) { context.expect(vertex.pos.x>33283,U"Retaining wall stays on the uphill side outside the carriageway"); }
+		// 山側の切土壁と谷側の盛土壁を区別する。車道幅の内側まで巻き込む小口は路面より下に限る。
+		const double surface = RoadGeometry::surfaceY(edge, a, a.y);
+		bool uphill = false, valley = false, clear = true;
+		for (const auto& vertex : geometry.wall.vertices)
+		{
+			const auto& p = vertex.pos;
+			if (p.x > a.x + 3) { uphill |= p.y > surface; continue; }
+			const bool outside = p.x < a.x - 3;
+			const bool endFace = Abs(p.z - (a.z + 4)) < .01 || Abs(p.z - (b.z - 4)) < .01;
+			valley |= outside && p.y < surface;
+			clear &= p.y < surface && (outside || endFace);
+		}
+		context.expect(uphill && valley, U"Cut and fill walls support opposite shoulders");
+		context.expect(clear, U"Only buried end faces may extend under the carriageway");
 		for (const auto& vertex : geometry.rail.vertices) { context.expect(vertex.pos.x<33277,U"Guardrail follows the valley side, leaving both lanes clear"); }
 		context.expect(edge.lanes[0].lineRight==LineType::SolidYellow && edge.lanes[0].lineLeft==LineType::SolidWhite,U"Mountain road uses a solid yellow centre and white edge lines");
 		for (const bool cedar : {false,true})
@@ -918,8 +931,22 @@ void registerMountainRoadTests(TestRunner& runner)
 			const auto tree=TreeGeometry::build(17,cedar,true);const double width=cedar ? 10 : 15,height=cedar ? 25 : 19;
 			double lowest=1e9,trunkRadius=0;
 			for (const auto& vertex : tree.leaves.vertices) { lowest=Min(lowest,vertex.pos.y*height); }
-			for (const auto& vertex : tree.wood.vertices) { if (vertex.pos.y<.1) { trunkRadius=Max(trunkRadius,Vec2{vertex.pos.x,vertex.pos.z}.length()*width); } }
-			context.expect(lowest>5.5 && trunkRadius<.40,U"Forest trees have tall clear trunks and lifted crowns");
+			// 根張りを幹の太さに含めず、地上 2 m で実際に切った断面を測る。
+			for (const auto& triangle : tree.wood.indices)
+			{
+				const auto section = [&](uint32 i, uint32 j)
+				{
+					const Vec3 from{ tree.wood.vertices[i].pos }, to{ tree.wood.vertices[j].pos };
+					const double y = 2. / height;
+					if (Min(from.y, to.y) > y || Max(from.y, to.y) < y || Abs(to.y - from.y) < 1e-8) { return; }
+					trunkRadius = Max(trunkRadius, from.lerp(to, (y - from.y) / (to.y - from.y)).xz().length() * width);
+				};
+				section(triangle.i0, triangle.i1);
+				section(triangle.i1, triangle.i2);
+				section(triangle.i2, triangle.i0);
+			}
+			context.expect(lowest > 5.5 && trunkRadius > 0 && trunkRadius < .40,
+				U"Forest tree has a clear trunk and lifted crown (cedar={}, radius={:.3f}, lowest={:.3f})"_fmt(cedar, trunkRadius, lowest));
 		}
 		const FilePath directory=FileSystem::CurrentDirectory();
 		struct Restore { FilePath path;~Restore(){FileSystem::ChangeCurrentDirectory(path);} } restore{directory};
