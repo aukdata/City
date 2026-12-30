@@ -270,6 +270,92 @@ namespace
 		}
 		return false;
 	}
+
+	/// @brief 同じ平面線形の上下道を重ね、門型橋脚の実メッシュと車道・桁下の離隔を調べる。
+	void checkPortalClearance(TestContext& context, const World& world, double lower, double gap, bool curved, RoadType type)
+	{
+		RoadNetwork roads;
+		const double ground = world.sampleHeight(400, 400);
+		const auto add = [&](double y)
+		{
+			const Vec3 a{ 400, y, 400 };
+			const Vec3 b = curved ? Vec3{ 550, y, 550 } : Vec3{ 600, y, 400 };
+			const Vec3 p = curved ? a + Vec3{ 83, 0, 0 } : a.lerp(b, 1. / 3);
+			const Vec3 q = curved ? b - Vec3{ 0, 0, 83 } : a.lerp(b, 2. / 3);
+			const int id = *roads.addEdge(roads.addNode(a), roads.addNode(b), p, q, type, 2);
+			roads.getEdge(id)->edgeState = EdgeState::Existing;
+			roads.getEdge(id)->useElevation = y > ground;
+			return id;
+		};
+		const int below = add(ground + lower), above = add(ground + lower + gap);
+		const auto summary = PierLayout::placeAll(roads, world);
+		const auto& edge = *roads.getEdge(above);
+		const auto curve = *roads.getBezier(above);
+		const auto& street = *roads.getEdge(below);
+		const auto layout = BridgeLayout::buildIndex(roads);
+		const auto geometry = BridgeStructure::build(edge, curve, BridgeLayout::at(layout, above), 0, curve.totalLength);
+		const double low = ground + lower + kRoadSurfaceLift, high = low + gap;
+		constexpr double kRequired = 4.7, kTolerance = .001;
+		int checked = 0;
+		for (const auto& pier : roads.objects())
+		{
+			if (pier.id < 0 || pier.parentEdgeId != above || !PierLayout::isPortal(pier)) { continue; }
+			++checked;
+			const auto mesh = BridgeStructure::support(edge, curve, pier, world, high - BridgeLayout::kBearingDepth);
+			double soffit = Math::Inf, beamTop = -Math::Inf;
+			for (const auto& v : mesh.vertices)
+			{
+				// 上梁の下面だけが地面より上にある下向き面。基礎・柱の下面を除く。
+				if (v.normal.y < -.99f && v.pos.y > low + 1) { soffit = Min<double>(soffit, v.pos.y); }
+				beamTop = Max<double>(beamTop, v.pos.y);
+			}
+			context.expect(soffit - low >= kRequired - kTolerance && beamTop - soffit >= .90 - kTolerance,
+				U"Portal {} at {:.2f} m leaves {:.3f} m over lower road {:.1f} m (gap {:.1f} m)"_fmt(pier.id, pier.arcPos, soffit - low, lower, gap));
+			context.expect(beamTop <= high - .24 && beamTop >= high - BridgeLayout::kBearingDepth - kTolerance,
+				U"The crosshead supports the girders without entering the upper slab");
+			if (gap >= 10)
+			{
+				context.expectNear(beamTop, high - BridgeLayout::kBearingDepth, kTolerance, U"Normal headroom preserves the original seat");
+				context.expectNear(beamTop - soffit, (pier.columnRight - pier.columnLeft) / 9., kTolerance, U"Keep the original beam depth");
+			}
+			for (const double offset : { -.7, 0., .7 })
+			{
+				const float arc = static_cast<float>(pier.arcPos + offset);
+				const Vec3 p = curve.positionAt(arc), right = tangentToRight(curve.tangentAt(arc));
+				const float t = arc / curve.totalLength;
+				for (const bool upper : { false, true })
+				{
+					const auto range = RoadGeometry::roadbedRangeAt(upper ? edge : street, t);
+					const double y = upper ? high : low;
+					const Vec3 origin = Vec3{ p.x, y, p.z } + right * range.left;
+					for (const double height : { .12, 1., 4.5, kRequired - kTolerance })
+					{
+						context.expect(!hitsPortal(mesh, origin + Vec3{ 0, height, 0 }, right, range.width()),
+							U"Neither column nor crosshead cuts across the roadbed");
+					}
+				}
+			}
+		}
+		context.expect(checked > 0 && summary.onRoad == 0,
+			U"Upper road has portal supports clear of traffic (gap {} m, checked {}, total {})"_fmt(gap, checked, summary.portals));
+		context.expect(!geometry.girders.indices.isEmpty() && geometry.girders.vertices.all([&](const Vertex3D& v)
+			{ return v.pos.y >= low + kRequired - kTolerance; }), U"Girder undersides also leave clearance");
+	}
+
+	void bridgePortalClearance(TestContext& context)
+	{
+		World world;
+		world.reserveChunks();
+		// 海面と同じ高さでは下段の直線路も水域横断の橋になるため、通常の陸上高架を作る。
+		constexpr float kGround = 20;
+		world.installChunkDirect({ 0, 0 }, HeightMapResult{ Grid<float>(HEIGHT_CELLS + 1, HEIGHT_CELLS + 1, kGround), kGround, kGround });
+		checkPortalClearance(context, world, 0, 6, true, RoadType::LocalRoad);
+		checkPortalClearance(context, world, 10, 6, true, RoadType::LocalRoad);
+		checkPortalClearance(context, world, 10, 6, false, RoadType::LocalRoad);
+		checkPortalClearance(context, world, 10, 7, true, RoadType::Arterial);
+		checkPortalClearance(context, world, 0, 10, true, RoadType::LocalRoad);
+		checkPortalClearance(context, world, 10, 10, true, RoadType::LocalRoad);
+	}
 }
 
 void registerMountainRoadTests(TestRunner& runner)
@@ -278,6 +364,7 @@ void registerMountainRoadTests(TestRunner& runner)
 	runner.add(U"MountainRoad.BridgeReconstruction", bridgeReconstruction);
 	runner.add(U"MountainRoad.BridgeFallback", bridgeFallback);
 	runner.add(U"MountainRoad.BridgeSite", bridgeSite);
+	runner.add(U"MountainRoad.BridgePortalClearance", bridgePortalClearance);
 	runner.add(U"MountainRoad.CablePassingCameraGpu",[](TestContext& context)
 	{
 		const FilePath directory=FileSystem::CurrentDirectory();

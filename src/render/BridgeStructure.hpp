@@ -59,8 +59,9 @@ namespace BridgeStructure
 	}
 	/// @brief 道路をまたぐ門型の橋脚。両脇の柱に梁を渡して床版を受ける。
 	/// @param position 床版の中心。@param columnLeft,columnRight 柱の中心の横位置 [m]。@param grounds 左右の柱の地面の高さ。
-	/// @param roadHeight 梁の下を通る道路の高さ。梁の下に建築限界 4.5 m と余裕を残す。
-	inline MeshData portal(Vec3 position,Vec3 right,std::pair<double,double> grounds,double top,double columnLeft,double columnRight,double roadHeight,double fraction=1,double scale=1)
+	/// @param centreGround 床版中央直下の地盤高。@param columnHeight 下の道路の高さから求めた柱高。
+	inline MeshData portal(Vec3 position, Vec3 right, std::pair<double, double> grounds, double top,
+		double columnLeft, double columnRight, double centreGround, double fraction = 1, double scale = 1, double columnHeight = -1)
 	{
 		MeshData mesh;const Vec3 along{-right.z,0,right.x};
 		auto box=[&](double left,double rightEdge,double bottom,double upper,double halfDepth)
@@ -71,10 +72,13 @@ namespace BridgeStructure
 			quad(mesh,a,a+up,b+up,b);quad(mesh,b,b+up,c+up,c);quad(mesh,c,c+up,d+up,d);quad(mesh,d,d+up,a+up,a);
 			quad(mesh,a+up,d+up,c+up,b+up);quad(mesh,a,b,c,d);
 		};
-		constexpr double kClearance = 4.7;
 		const double columnHalf = .8 * scale, depthHalf = .85 * scale, footing = BridgeLayout::kFootingHalf * scale;
-		const double beam = Clamp((columnRight - columnLeft) / 9, .9, Max(.9, Min(2.2 * scale, top - roadHeight - kClearance)));
-		const double soffit = top - beam, poured = Clamp(fraction, 0.0, 1.0);
+		const double beam = PierLayout::beamDepth(columnRight - columnLeft, scale);
+		const double minimum = centreGround + Max(PierLayout::kPortalClearance, columnHeight);
+		// 桁下に梁のせいを取れないときは主桁と一体の横梁にし、下端を沓座、上端を床版下面までに収める。
+		const double soffit = Min(top, Max(top - beam, minimum));
+		const double beamTop = Max(top, soffit + PierLayout::kMinimumBeamDepth);
+		const double poured = Clamp(fraction, 0.0, 1.0);
 		for (const auto& [x, ground] : { std::pair{ columnLeft, grounds.first }, std::pair{ columnRight, grounds.second } })
 		{
 			box(x - footing, x + footing, ground - .25 * scale, ground + .16 * scale, footing);
@@ -83,7 +87,7 @@ namespace BridgeStructure
 				box(x - columnHalf, x + columnHalf, ground + .1, ground + .1 + Max(.2, soffit - ground - .1) * poured, depthHalf - .05);
 			}
 		}
-		if (fraction >= .99) { box(columnLeft - columnHalf - .2, columnRight + columnHalf + .2, soffit, top, depthHalf + .1); }
+		if (fraction >= .99) { box(columnLeft - columnHalf - .2, columnRight + columnHalf + .2, soffit, beamTop, depthHalf + .1); }
 		return mesh;
 	}
 	/// @brief 配置済みの橋脚を、単柱か門型かに応じて作る。
@@ -93,7 +97,7 @@ namespace BridgeStructure
 		const auto groundAt=[&](Vec3 p){return static_cast<double>(world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z)));};
 		if(PierLayout::isPortal(object))
 		{
-			return portal(centre,right,{groundAt(centre+right*object.columnLeft),groundAt(centre+right*object.columnRight)},top,object.columnLeft,object.columnRight,groundAt(centre),fraction,object.scale);
+			return portal(centre,right,{groundAt(centre+right*object.columnLeft),groundAt(centre+right*object.columnRight)},top,object.columnLeft,object.columnRight,groundAt(centre),fraction,object.scale,object.heightOverride);
 		}
 		const auto [left,rightEdge]=edge.structuralSpanAt(curve.totalLength>0 ? Clamp(object.arcPos/curve.totalLength,0.0f,1.0f) : 0.0f);
 		return pier(centre,right,groundAt(centre+right*object.columnLeft),top,rightEdge-left,fraction,object.columnLeft);

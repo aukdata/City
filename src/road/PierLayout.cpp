@@ -45,6 +45,7 @@ namespace PierLayout
 			double blockedLeft, blockedRight;     ///< 柱を置けない範囲（車道・線路。高架なら床版全体）
 			double structureLeft, structureRight; ///< 歩道なども含む範囲
 			double height;
+			double highest; ///< 梁下の余裕は帯の両端も含めた路面高で調べる。
 			int edgeId;
 		};
 
@@ -52,6 +53,7 @@ namespace PierLayout
 		struct Contact
 		{
 			double depth = 0;      ///< 車道・線路への食い込み [m]（0 なら立てられる）
+			double highest = -Math::Inf;
 			bool sidewalk = false;
 			double passage = Math::Inf; ///< 歩道に立てたとき、柱の脇に残る幅 [m]
 		};
@@ -111,6 +113,7 @@ namespace PierLayout
 					const double lateral = offset.dot(strip.right);
 					contact.depth = Max(contact.depth, Min(lateral - strip.blockedLeft, strip.blockedRight - lateral) + radius);
 					if (lateral <= strip.structureLeft - radius || lateral >= strip.structureRight + radius) { continue; }
+					contact.highest = Max(contact.highest, strip.highest);
 					contact.sidewalk = true;
 					// 柱の車道側と敷地側の広いほうを、歩行者が通る。
 					const bool onRight = lateral > (strip.blockedLeft + strip.blockedRight) * .5;
@@ -121,18 +124,49 @@ namespace PierLayout
 				return contact;
 			}
 
+			/// @brief 門型の梁がまたぐ最も高い路面を探す。柱が車道の外でも、梁の下は別の道路が通る。
+			void fitBeam(const RoadEdge& edge, const CubicBezier& curve, const World& world, RoadObject& pier) const
+			{
+				const Vec3 centre = deckCentre(edge, curve, pier.arcPos);
+				const Vec3 right = tangentToRight(curve.tangentAt(pier.arcPos));
+				const double width = pier.columnRight - pier.columnLeft;
+				constexpr double kStep = 1;
+				const int count = Max(1, static_cast<int>(Ceil(width / kStep)));
+				double highest = -Math::Inf;
+				for (int i = 0; i <= count; ++i)
+				{
+					const Vec3 p = centre + right * (pier.columnLeft + width * i / count);
+					highest = Max(highest, at({ p.x, p.z }, kPortalFooting * pier.scale, centre.y, edge.id).highest);
+				}
+				const double seat = centre.y + kRoadSurfaceLift - BridgeLayout::kBearingDepth;
+				const double soffit = Min(seat, highest + kPortalClearance);
+				if (soffit > seat - beamDepth(width, pier.scale))
+				{
+					// 上梁を持ち上げる場合だけ、床版中央直下の地盤から梁下面までの柱高を指定する。
+					pier.heightOverride = static_cast<float>(soffit - world.sampleHeight(static_cast<float>(centre.x), static_cast<float>(centre.z)));
+				}
+			}
+
 		private:
 			void add(const RoadNetwork& network, const World& world, const RoadEdge& edge, const HashSet<int64>& wanted)
 			{
 				const auto curve = network.getBezier(edge.id);
 				if (!curve || curve->totalLength < .1f) { return; }
 				const int count = Max(1, static_cast<int>(std::ceil(curve->totalLength / 6)));
+				const auto roadHeight = [&](const Vec3& p) -> double
+				{
+					return edge.usesDesignHeight() ? p.y : world.sampleHeight(static_cast<float>(p.x), static_cast<float>(p.z));
+				};
 				Vec3 previous = curve->positionAt(0);
+				double previousHeight = roadHeight(previous);
 				for (int i = 1; i <= count; ++i)
 				{
 					const Vec3 next = curve->positionAt(curve->totalLength * i / count);
 					const Vec2 start{previous.x, previous.z}, end{next.x, next.z};
 					const Vec3 middle = (previous + next) * .5;
+					const double height = roadHeight(middle), nextHeight = roadHeight(next);
+					const double highest = Max({ previousHeight, height, nextHeight }) + kRoadSurfaceLift;
+					previousHeight = nextHeight;
 					previous = next;
 					const double length = start.distanceFrom(end);
 					if (length < .01) { continue; }
@@ -144,7 +178,7 @@ namespace PierLayout
 					const bool whole = edge.useElevation || !edge.hasRoadLanes() || !roadbed.valid;
 					Strip strip{start, (end - start) / length, {right.x, right.z}, length,
 						whole ? structureLeft : roadbed.left, whole ? structureRight : roadbed.right, structureLeft, structureRight,
-						edge.useElevation ? middle.y : world.sampleHeight(static_cast<float>(middle.x), static_cast<float>(middle.z)), edge.id};
+						height, highest, edge.id};
 					const double reach = Max(Abs(structureLeft), Abs(structureRight)) + kSingleFooting + length;
 					const size_t index = m_strips.size();
 					bool used = false;
@@ -557,6 +591,8 @@ namespace PierLayout
 			summary.edges += !plan.supports.isEmpty();
 			summary.onRoadRegular += plan.onRoadRegular;
 			summary.longestSpan = Max(summary.longestSpan, plan.longestSpan);
+			const auto curve = plan.supports.any([](const Support& s) { return s.columnRight > s.columnLeft; })
+				? roads.getBezier(targets[i]) : none;
 			for (const auto& support : plan.supports)
 			{
 				RoadObject pier;
@@ -566,6 +602,7 @@ namespace PierLayout
 				pier.scale = support.scale;
 				pier.columnLeft = support.columnLeft;
 				pier.columnRight = support.columnRight;
+				if (curve && isPortal(pier)) { surfaces.fitBeam(*roads.getEdge(targets[i]), *curve, world, pier); }
 				network.addObject(pier);
 				++summary.piers;
 				summary.portals += isPortal(pier);

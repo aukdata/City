@@ -10,6 +10,16 @@ class World;
 ///   どちらにするかは禁止条件で決めず、支間・梁の長さ・柱の位置の費用の合計が最小になる組合せを選ぶ。
 namespace PierLayout
 {
+	/// @brief 下の路面から上梁の下面までに確保する高さ [m]。
+	inline constexpr double kPortalClearance = 4.7;
+	inline constexpr double kMinimumBeamDepth = .90; ///< 桁と一体の横梁に使える最小のせい [m]
+
+	/// @brief 柱間に応じた上梁の標準のせい [m]。
+	[[nodiscard]] inline double beamDepth(double width, double scale)
+	{
+		return Clamp(width / 9, kMinimumBeamDepth, 2.2 * scale);
+	}
+
 	/// @brief 地面に立つ柱 1 本。
 	struct Column
 	{
