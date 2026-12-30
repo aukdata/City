@@ -3335,7 +3335,7 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 		double inset;
 		int node;
 	};
-	Array<End> ends;
+	Array<End> ends,shopEnds;
 	for (const auto& node : m_network.nodes())
 	{
 		if (node.id<0 || node.attachments.size()!=3) { continue; }
@@ -3357,7 +3357,23 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 			width=Max(width,edge->totalWidth()*.5);
 			++branches;
 		}
-		if (branches==3 && near && sum.lengthSq()>.52) { ends << End{node.position.xz(),-sum.normalized(),width+1.65,node.id}; }
+		if (branches!=3 || sum.lengthSq()<=.52) { continue; }
+		const End end{node.position.xz(),-sum.normalized(),width+1.65,node.id};
+		if (near) { ends << end; }
+		// 店の多い通りだけを対象にする。住宅街の角や変則交差点の車道側には設けない。
+		const Vec2 at=end.center+end.away*(end.inset+4.);
+		Point coord; int x,z;
+		worldToZoneCell(static_cast<float>(at.x),static_cast<float>(at.y),coord,x,z);
+		const auto* block=m_world.getChunk(coord);
+		if (!block || block->zoneMap[{x,z}]!=ZoneType::Commercial || sum.lengthSq()>1.8) { continue; }
+		int shops=0;
+		for (const Point cell : step(Point{x-1,z-1},Size{3,3}))
+		{
+			if (!InRange(cell.x,0,ZONE_CELLS-1) || !InRange(cell.y,0,ZONE_CELLS-1)) { continue; }
+			const auto type=block->buildingGrid[cell].type;
+			shops+=(type==BuildingType::Shop || type==BuildingType::NarrowShop || type==BuildingType::Office);
+		}
+		if (shops>=3) { shopEnds << end; }
 	}
 	int passages=0;
 	for (size_t i=0;i<ends.size();++i)
@@ -3383,7 +3399,33 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 			if (placed) { break; }
 		}
 	}
-	DBG_LOG(U"[CyclePassage] junctions={} paths={}"_fmt(ends.size(),passages));
+	// 駐車場にも通り抜け通路にもできない丁字路正面の残地。交差点から屋根を引き、
+	// 歩道に面した間口から自転車を押して店脇に入れるようにする。
+	int racks=0;
+	for (const auto& end : shopEnds)
+	{
+		const Vec2 side{end.away.y,-end.away.x};
+		bool placed=false;
+		for (const double offset : {0.,-1.,1.,-2.,2.})
+		{
+			const Vec2 front=end.center+end.away*end.inset+side*offset;
+			for (const double width : {7.6,4.8})
+			{
+				const Vec2 half=side*(width*.5);
+				for (const double length : {18.,13.,10.,7.2})
+				{
+					const Vec2 back=front+end.away*length;
+					if (!storeCycles({front-half,front+half,back+half,back-half},-end.node-1)) { continue; }
+					++racks;
+					placed=true;
+					break;
+				}
+				if (placed) { break; }
+			}
+			if (placed) { break; }
+		}
+	}
+	DBG_LOG(U"[CyclePassage] junctions={} paths={} shoppingStreets={} racks={}"_fmt(ends.size(),passages,shopEnds.size(),racks));
 	// 車が到達できない商業街区の内側には中庭を設ける。既存の車路・入口・敷地を横切らない。
 	int courts=0;
 	for (const Point coord : step(Size{WORLD_CHUNKS,WORLD_CHUNKS}))
