@@ -51,14 +51,15 @@ namespace TerrainSurfaceGeometry
 
 	float signedAreaXZ(const Array<Vec2>& polygon)
 	{
-		float area = 0.0f;
-		for (size_t i = 0; i < polygon.size(); ++i)
+		// 原点から離れた小さな道路片でも頂点の巻き順を失わない。
+		if (polygon.size() < 3) { return 0; }
+		double area = 0;
+		for (size_t i = 1; i + 1 < polygon.size(); ++i)
 		{
-			const Vec2& a = polygon[i];
-			const Vec2& b = polygon[(i + 1) % polygon.size()];
-			area += static_cast<float>(a.x * b.y - b.x * a.y);
+			const Vec2 a = polygon[i] - polygon.front(), b = polygon[i + 1] - polygon.front();
+			area += a.x * b.y - b.x * a.y;
 		}
-		return area * 0.5f;
+		return static_cast<float>(area * .5);
 	}
 
 	RectF boundsOfPolygon(const Array<Vec2>& polygon)
@@ -170,55 +171,28 @@ namespace TerrainSurfaceGeometry
 		Array<TerrainClipVertex> out;
 		if (polygon.size() < 3) return out;
 
+		// 両側に許容幅を持たせると、細い断片が両方へ丸ごと複製され続ける。
+		// 判定と交点を同じ倍精度の外積で求め、境界上の頂点だけを共有する。
 		const Vec2 edge = edgeB - edgeA;
-		auto signedDistance = [&](const TerrainClipVertex& v)
+		const auto side = [&](const TerrainClipVertex& v)
 		{
-			const Vec2 p{ v.pos.x, v.pos.z };
-			return edge.x * (p.y - edgeA.y) - edge.y * (p.x - edgeA.x);
+			const double d = edge.x * (v.pos.z - edgeA.y) - edge.y * (v.pos.x - edgeA.x);
+			return keepInside ? d : -d;
 		};
-		auto isInside = [&](double d)
+		const TerrainClipVertex* previous = &polygon.back();
+		double from = side(*previous);
+		out.reserve(polygon.size() + 1);
+		for (const auto& vertex : polygon)
 		{
-			return keepInside ? (d >= -kTerrainClipEpsilon) : (d <= kTerrainClipEpsilon);
-		};
-
-		for (size_t i = 0; i < polygon.size(); ++i)
-		{
-			const TerrainClipVertex& curr = polygon[i];
-			const TerrainClipVertex& next = polygon[(i + 1) % polygon.size()];
-			const double d0 = signedDistance(curr);
-			const double d1 = signedDistance(next);
-			const bool currInside = isInside(d0);
-			const bool nextInside = isInside(d1);
-
-			if (currInside && nextInside)
+			const double to = side(vertex);
+			if ((from < 0 && to > 0) || (from > 0 && to < 0))
 			{
-				out << next;
-				continue;
+				out << lerpClipVertex(*previous, vertex, from / (from - to));
 			}
-
-			const double denom = d0 - d1;
-			if (Abs(denom) <= kTerrainClipEpsilon)
-			{
-				if (currInside && !nextInside)
-					out << curr;
-				continue;
-			}
-
-			const double t = Clamp(d0 / denom, 0.0, 1.0);
-			const TerrainClipVertex hit = lerpClipVertex(curr, next, t);
-
-			if (currInside && !nextInside)
-			{
-				out << curr;
-				out << hit;
-			}
-			else if (!currInside && nextInside)
-			{
-				out << hit;
-				out << next;
-			}
+			if (to >= 0) { out << vertex; }
+			previous = &vertex;
+			from = to;
 		}
-
 		removeDegenerateClip(out);
 		return out;
 	}
@@ -227,48 +201,41 @@ namespace TerrainSurfaceGeometry
 	                                                        const Array<Vec2>& clipPolygon, Optional<float> roadbedY,
 	                                                        Array<Array<TerrainClipVertex>>* interior)
 	{
-		Array<Array<TerrainClipVertex>> pending, kept;
-		if (subject.size() < 3 || clipPolygon.size() < 3)
-		{
-			if (subject.size() >= 3) kept << subject;
-			return kept;
-		}
+		Array<Array<TerrainClipVertex>> kept;
+		if (subject.size() < 3) { return kept; }
+		if (clipPolygon.size() < 3) { return { subject }; }
 
-		pending << subject;
+		// 凸な切り抜きでは次の辺へ渡す内側は常に一つ。道路と交わらない場合は
+		// 延長線だけで生じた分割を全部捨て、元の地面をそのまま返す。
+		auto pending = subject;
 		for (size_t i = 0; i < clipPolygon.size(); ++i)
 		{
-			const Vec2 a = clipPolygon[i];
-			const Vec2 b = clipPolygon[(i + 1) % clipPolygon.size()];
-			Array<Array<TerrainClipVertex>> nextPending;
-
-			for (const auto& poly : pending)
+			const Vec2 a = clipPolygon[i], b = clipPolygon[(i + 1) % clipPolygon.size()];
+			const Vec2 edge = b - a;
+			if (edge.lengthSq() < 1e-16) { continue; }
+			bool inside = false, outside = false;
+			for (const auto& v : pending)
 			{
-				Array<TerrainClipVertex> inside = clipPolygonByHalfPlaneXZ(poly, a, b, true);
-				Array<TerrainClipVertex> outside = clipPolygonByHalfPlaneXZ(poly, a, b, false);
-				if (outside.size() >= 3) kept << std::move(outside);
-				if (inside.size() >= 3) nextPending << std::move(inside);
+				const double side = edge.x * (v.pos.z - a.y) - edge.y * (v.pos.x - a.x);
+				inside |= side > 0;
+				outside |= side < 0;
 			}
-
-			pending = std::move(nextPending);
-			if (pending.isEmpty()) break;
+			if (!inside) { return { subject }; }
+			if (!outside) { continue; }
+			auto part = clipPolygonByHalfPlaneXZ(pending, a, b, false);
+			if (part.size() >= 3) { kept << std::move(part); }
+			pending = clipPolygonByHalfPlaneXZ(pending, a, b, true);
+			if (pending.size() < 3) { return { subject }; }
 		}
-
 		if (interior)
 		{
-			// 材質の境界を切り分ける場合は内側の頂点も元の高さで返す。
-			for (auto& polygon : pending) { *interior << std::move(polygon); }
+			*interior << std::move(pending);
 		}
 		else if (roadbedY)
 		{
-			// Keep earth beneath the pavement so road shoulders never expose water or the void.
-			for (auto& polygon : pending)
-			{
-				for (auto& vertex : polygon)
-				{
-					vertex.pos.y = *roadbedY - 0.001f;
-				}
-				kept << std::move(polygon);
-			}
+			// 路肩から穴が見えないように舗装の下にも地面を残す。
+			for (auto& vertex : pending) { vertex.pos.y = *roadbedY - 0.001f; }
+			kept << std::move(pending);
 		}
 		return kept;
 	}
