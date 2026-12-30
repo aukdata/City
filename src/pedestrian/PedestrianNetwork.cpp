@@ -860,14 +860,20 @@ void PedestrianNetwork::rebuild(
 				const double walkZ=spot.y+(cross.y<spot.y ? -1.12 : 1.12);
 				space.node=addNode(onGround({spot.x,walkZ}));
 				const int beside=addNode(onGround({walkX,walkZ})),junction=addNode(onGround({walkX,cross.y}));
-				addLink({space.node,beside}); addLink({beside,junction});
+				space.walkGate=gate;
+				const auto passage=[&](int a,int b)
+				{
+					addLink({a,b});
+					space.walkToGate+=m_links.back().length;
+				};
+				passage(space.node,beside); passage(beside,junction);
 				// 入口の対岸からは駐車車両を横切らず、車路脇をコの字にたどる。
 				if (Abs(layout.gate.x-walkX)>3. && Abs(layout.gate.y-cross.y)>1.)
 				{
 					const int corner=addNode(onGround({layout.gate.x,cross.y}));
-					addLink({junction,corner}); addLink({corner,gate});
+					passage(junction,corner); passage(corner,gate);
 				}
-				else { addLink({junction,gate}); }
+				else { passage(junction,gate); }
 				m_spaces.emplace(space.key,std::move(space));
 			}
 		}

@@ -355,8 +355,7 @@ void PedestrianManager::indexStreetParking()
 		const bool shop=type==BuildingType::Shop || type==BuildingType::NarrowShop || type==BuildingType::Office
 			|| type==BuildingType::OfficeTower || type==BuildingType::UrbanConvenience;
 		Array<std::pair<double,int64>> candidates;
-		int64 stationLot=-1;
-		double stationDistance=Square(145.);
+		Array<NearbyLot> stationLots;
 		const Point cell=bucket(site.entrance);
 		for (const Point offset : step(Point{-1,-1},Size{3,3}))
 		{
@@ -369,25 +368,26 @@ void PedestrianManager::indexStreetParking()
 				const double distance=site.entrance.distanceFromSq(space.path.front());
 				if (space.station>=0)
 				{
-					if (shop && distance<stationDistance) { stationDistance=distance; stationLot=lot; }
-					// 駅に複数の入口があるときは、実際に家から歩ける車室を契約時に選ぶ。
-					if (isResidentialBuildingType(type) && distance<Square(150.)) { candidates.emplace_back(distance,lot); }
+					if ((!shop && !isResidentialBuildingType(type)) || distance>Square(195.)) { continue; }
+					// 同じ駅でも道路で分かれた各駐車場は別の門を持つ。車室までの残りは利用時に加える。
+					const auto route=m_walk.route(site.node,space.walkGate,768);
+					if (route && route->length<=245.) { stationLots << NearbyLot{lot,route->length}; }
 				}
 				else if (distance<Square(190.)) { candidates.emplace_back(distance,lot); }
 			}
 		}
 		candidates.sort();
 		// 数台の小区画で候補が埋まっても、歩ける範囲の大きな駐車場を候補に残す。
-		for (size_t j=0; j<Min(size_t{8},candidates.size()); ++j) { m_nearLots[i] << candidates[j].second; }
-		for (size_t j=8; j<candidates.size() && m_nearLots[i].size()<12; ++j)
+		for (const auto& [distance,lot] : candidates)
 		{
-			if (m_lotSpaces.at(candidates[j].second).size()>=10) { m_nearLots[i] << candidates[j].second; }
+			if (m_nearLots[i].size()>=12) { break; }
+			if (m_nearLots[i].size()<8 || m_lotSpaces.at(lot).size()>=10)
+			{
+				m_nearLots[i] << NearbyLot{lot,std::sqrt(distance)};
+			}
 		}
-		if (stationLot>=0)
-		{
-			m_nearLots[i] << stationLot;
-			m_stationShops[component] << i;
-		}
+		m_nearLots[i].append(stationLots);
+		if (shop && !stationLots.isEmpty()) { m_stationShops[component] << i; }
 		if (shop && !m_nearLots[i].isEmpty())
 		{
 			m_shoppingSites[component] << i;
