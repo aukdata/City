@@ -191,7 +191,8 @@ public:
 	void updateNodeCutoffs(int nodeId);
 
 	/// @brief 指定ノードの LaneConnection を再構築する
-	void rebuildLaneConnections(int nodeId);
+	/// @param legacyTurns v23 以前の保存済み車線接続を照合するときだけ旧配分を再現する。
+	void rebuildLaneConnections(int nodeId, bool legacyTurns = false);
 
 	/// @brief 既存�� LaneConnection のベジェパスだ���を再計算する（接続構造は変えない）
 	void updateLaneConnectionPaths(int nodeId);

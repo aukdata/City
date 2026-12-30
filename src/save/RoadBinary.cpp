@@ -1020,6 +1020,7 @@ bool RoadBinary::readGlobal(const FilePath& path, RoadNetwork& destination, bool
 	}
 	if (version >= 20)
 	{
+		Array<int> changedTurns;
 		// Pairing depends on attachment order. Reconstruct once with the complete saved
 		// ordering before matching stable identities; restore authored state afterwards.
 		for (const auto& saved : nodes)
@@ -1027,7 +1028,14 @@ bool RoadBinary::readGlobal(const FilePath& path, RoadNetwork& destination, bool
 			RoadNode* node = network.getNode(saved.id);
 			if (!node) { return false; }
 			node->attachments = saved.attachments;
-			network.rebuildLaneConnections(saved.id);
+			// 上で現行配分を計算済み。接続先の追加・置換で nextConnectionId が進み、削除だけなら本数が減る。
+			const int nextId = node->nextConnectionId;
+			const size_t count = node->laneConnections.size();
+			network.rebuildLaneConnections(saved.id, version < 24);
+			if (version < 24 && (node->nextConnectionId != nextId || node->laneConnections.size() != count))
+			{
+				changedTurns << saved.id;
+			}
 			node->attachments = saved.attachments;
 			node->signalPlacement = saved.signalPlacement;
 		}
@@ -1036,6 +1044,8 @@ bool RoadBinary::readGlobal(const FilePath& path, RoadNetwork& destination, bool
 			DBG_LOG(U"[RoadBinary] Invalid connection identities path={} version={} offset={}"_fmt(path, version, r.getPos()));
 			return false;
 		}
+		// 旧接続を検証してから更新する。同じ動きの ID はそのまま、変更された動きだけ信号の割当も更新する。
+		for (const int id : changedTurns) { network.rebuildLaneConnections(id); }
 	}
 	network.rebuildEdgeRouteIndex();
 	network.rebuildPlanEdgeLinks();

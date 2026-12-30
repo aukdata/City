@@ -121,7 +121,7 @@ Array<Array<int>> RoadNetwork::buildStraightPairs(int nodeId,
 	return pairs;
 }
 
-void RoadNetwork::rebuildLaneConnections(int nodeId)
+void RoadNetwork::rebuildLaneConnections(int nodeId, bool legacyTurns)
 {
 	RoadNode* node = getNode(nodeId);
 	if (!node) return;
@@ -383,7 +383,7 @@ void RoadNetwork::rebuildLaneConnections(int nodeId)
 			auto pairedExits = (pairedEdgeId >= 0) ? collectExitLanes(pairedEdgeId) : Array<LaneRef>{};
 			const int B = static_cast<int>(pairedExits.size());
 
-			// 左右エッジを判定し角度でソート（ペア方向に近い順）
+			// 左右エッジを判定し、運転者から見た左から右の順に並べる。
 			const Vec2 entryDir = entryDirIt->second;
 			const Vec2 straightDir = (pairedEdgeId >= 0 && edgeDirs.count(pairedEdgeId))
 				? edgeDirs.at(pairedEdgeId) : -entryDir;
@@ -410,7 +410,7 @@ void RoadNetwork::rebuildLaneConnections(int nodeId)
 					rightEdges << EdgeAngle{ att.edgeId, angle };
 			}
 
-			leftEdges.sort_by([](const EdgeAngle& a, const EdgeAngle& b) { return a.angle < b.angle; });
+			leftEdges.sort_by([legacyTurns](const EdgeAngle& a, const EdgeAngle& b) { return legacyTurns ? a.angle < b.angle : a.angle > b.angle; });
 			rightEdges.sort_by([](const EdgeAngle& a, const EdgeAngle& b) { return a.angle < b.angle; });
 
 			// 左右 Exit 車線プールを構築（角度順に連結）
@@ -430,6 +430,23 @@ void RoadNetwork::rebuildLaneConnections(int nodeId)
 			{
 				laneDirs[0] = TurnDir::AllDirections;
 			}
+			else if (legacyTurns && B == 0)
+			{
+				// v23 までの保存データの照合用。余った進入車線に出口がなかったケースも再現する。
+				const int left = Min(L, A - Min(R, (A + 1) / 2));
+				const int right = Min(R, A - left);
+				for (int i = 0; i < left; ++i) { laneDirs[i] = TurnDir::Left; }
+				for (int i = 0; i < right; ++i) { laneDirs[A - 1 - i] = TurnDir::Right; }
+			}
+			else if (B == 0)
+			{
+				// 直進先がないときは全進入車線を曲がれる方向に振る。狭い出口への合流は distribute が扱う。
+				if (L + R == 0) continue;
+				const int leftCount = L == 0 ? 0 : R == 0 ? A
+					: Clamp((A * L + (L + R) / 2) / (L + R), 1, A - 1);
+				for (int i = 0; i < A; ++i)
+					laneDirs[i] = i < leftCount ? TurnDir::Left : TurnDir::Right;
+			}
 			else if (A <= B)
 			{
 				laneDirs[0]     = TurnDir::StraightLeft;
@@ -448,35 +465,6 @@ void RoadNetwork::rebuildLaneConnections(int nodeId)
 				// 補正: L>0 かつ左折なしなら一番左を左折直進に
 				if (L > 0 && numLeft == 0)
 					laneDirs[0] = TurnDir::StraightLeft;
-
-				// B=0: 直進先なし → 残りの Straight を Left/Right に再分配
-				if (B == 0)
-				{
-					// 左側から Left に割り当て
-					for (int i = 0; i < A; ++i)
-					{
-						if (laneDirs[i] != TurnDir::Straight) continue;
-						int assignedLeft = 0;
-						for (int j = 0; j < A; ++j)
-							if (laneDirs[j] == TurnDir::Left || laneDirs[j] == TurnDir::StraightLeft) assignedLeft++;
-						if (assignedLeft < L)
-							laneDirs[i] = TurnDir::Left;
-						else
-							break;
-					}
-					// 右側から Right に割り当て
-					for (int i = A - 1; i >= 0; --i)
-					{
-						if (laneDirs[i] != TurnDir::Straight) continue;
-						int assignedRight = 0;
-						for (int j = 0; j < A; ++j)
-							if (laneDirs[j] == TurnDir::Right || laneDirs[j] == TurnDir::StraightRight) assignedRight++;
-						if (assignedRight < R)
-							laneDirs[i] = TurnDir::Right;
-						else
-							break;
-					}
-				}
 			}
 
 			// ── Phase 2: 方向別に接続を生成 ──
@@ -514,12 +502,9 @@ void RoadNetwork::rebuildLaneConnections(int nodeId)
 			distribute(straightEntries, pairedExits);
 			distribute(leftEntries, leftExitPool);
 
-			// 右折: 入力を右端から順にするため反転
-			if (!rightEntries.isEmpty() && !rightExitPool.isEmpty())
-			{
-				rightEntries.reverse();
-				distribute(rightEntries, rightExitPool);
-			}
+			// 右折も進入・退出とも左から右の順で対応させ、並走する車線を交差させない。
+			if (legacyTurns) { rightEntries.reverse(); }
+			distribute(rightEntries, rightExitPool);
 		}
 	}
 
