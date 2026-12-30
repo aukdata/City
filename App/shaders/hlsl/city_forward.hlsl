@@ -540,7 +540,8 @@ float4 Terrain_PS(s3d::PSInput input) : SV_TARGET
 		albedo.rgb = lerp(albedo.rgb, stone, cover > .625 ? exposure : 0);
 	}
 	// 遠景の土地利用も、近景と同じ農地・宅地・道路の範囲を使う。
-	if (cover > .79 && cover < .875)
+	bool preview = (cover > .79 && cover < .875) || (cover > .04 && cover < .12);
+	if (preview)
 	{
 		float2 uv = clamp(frac(ground / 1024.), .5/512., 1-.5/512.);
 		float4 land = g_landUseOrCover.SampleGrad(g_sampler0, uv, ddx(ground)/1024., ddy(ground)/1024.);
@@ -561,7 +562,7 @@ float4 Terrain_PS(s3d::PSInput input) : SV_TARGET
 	float snow = smoothstep(g_altitudeBands.z, g_altitudeBands.w, altitude);
 	float3 snowColor = float3(.86,.9,.95) * (1 + variation * .035);
 	albedo.rgb = lerp(albedo.rgb,snowColor,snow * (1 - smoothstep(.55,.85,steepness)));
-	return shadeSurface(input,albedo,!(cover>.79 && cover<.875));
+	return shadeSurface(input,albedo,!preview);
 }
 
 // Japanese house lots seen from above: concrete and gravel parking, clipped shrubs and a little lawn.

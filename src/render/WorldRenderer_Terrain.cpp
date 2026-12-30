@@ -268,29 +268,7 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 			appendPolygonAsTriangles(materialPoly, group.vertices, group.indices);
 		}
 	};
-	// 格子点ごとの舗装・緑地の割合。周囲4セルの平均なので、隣り合うセルの間でなめらかにつながる。
-	Grid<int> cellKeys(HEIGHT_CELLS, HEIGHT_CELLS);
-	for (int row = 0; row < HEIGHT_CELLS; ++row) for (int col = 0; col < HEIGHT_CELLS; ++col) { cellKeys[{ col, row }] = TerrainMaterials::keyForCell(chunk, col, row); }
-	const auto urbanWeights = [&](int col, int row)
-	{
-		Float2 weights{ 0, 0 };
-		for (const Point cell : { Point{ col - 1, row - 1 }, Point{ col, row - 1 }, Point{ col - 1, row }, Point{ col, row } })
-		{
-			const Point at{Clamp(cell.x,0,HEIGHT_CELLS-1),Clamp(cell.y,0,HEIGHT_CELLS-1)};
-			const int key=cellKeys[at];
-			const auto house=chunk.buildingGrid[at].type;
-			// 宅地の舗装は敷地ポリゴンが担う。商業指定でも戸建ての裏は隣家の庭と地続きにする。
-			if (key==TerrainMaterials::kUrbanPaving && (house==BuildingType::Detached
-				|| house==BuildingType::VillageHouse || house==BuildingType::RuralHouse))
-			{
-				weights+=Float2{.058f,.142f};
-				continue;
-			}
-			weights += Float2{ key == TerrainMaterials::kUrbanPaving ? .25f : 0.f, key == TerrainMaterials::kTendedGreen ? .25f : 0.f };
-		}
-		return weights;
-	};
-
+	const auto cellKeys = TerrainMaterials::groundKeys(chunk);
 	for (int row = 0; row < HEIGHT_CELLS; ++row)
 	{
 		for (int col = 0; col < HEIGHT_CELLS; ++col)
@@ -303,7 +281,7 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 			const int cellKey = cellKeys[{ col, row }];
 			if (TerrainMaterials::blendsInTown(cellKey))
 			{
-				const auto weighted = [&](TerrainClipVertex vertex, int c, int r) { vertex.tex = urbanWeights(c, r); return vertex; };
+				const auto weighted = [&](TerrainClipVertex vertex, int c, int r) { vertex.tex = TerrainMaterials::urbanWeights(chunk, cellKeys, c, r); return vertex; };
 				const TerrainClipVertex w00 = weighted(v00, col, row), w10 = weighted(v10, col + 1, row), w01 = weighted(v01, col, row + 1), w11 = weighted(v11, col + 1, row + 1);
 				processTriangle(TerrainMaterials::kUrbanBlend, cellQuads[{ col, row }], w00, w01, w10);
 				processTriangle(TerrainMaterials::kUrbanBlend, cellQuads[{ col, row }], w10, w01, w11);

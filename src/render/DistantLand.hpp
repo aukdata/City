@@ -78,7 +78,7 @@ namespace DistantLand
 			case LandPatchType::ParcelGravel: color = ColorF{.14,.136,.123}; break;
 			case LandPatchType::ParcelAsphalt:
 			case LandPatchType::ServiceCourt:
-			case LandPatchType::CycleParking: color = ColorF{.215,.234,.242}; break;
+			case LandPatchType::CycleParking: color = ColorF{.107,.105,.102}; break;
 			case LandPatchType::OpenParking: color = ColorF{.092,.094,.096}; break;
 			default: return;
 			}
@@ -93,7 +93,7 @@ namespace DistantLand
 
 	/// @brief 土地の登録先は重心のあるチャンク。隣に登録された境界付近の田畑も拾う。
 	template<class Quads>
-	Texture build(const World& world, Point coord, const Quads& quads)
+	Texture build(const World& world, Point coord, const Quads& quads, const Array<Polygon>* stationAprons = nullptr)
 	{
 		Tile tile{coord};
 		for (int z = -1; z <= 1; ++z) for (int x = -1; x <= 1; ++x)
@@ -102,6 +102,10 @@ namespace DistantLand
 			{
 				for (const auto& patch : source->landPatches) { tile.add(patch); }
 			}
+		}
+		if (stationAprons)
+		{
+			for (const auto& apron : *stationAprons) { tile.paint(apron.outer(), Color{23,24,25}); }
 		}
 		for (const auto& quad : quads) { tile.paint(quad.footprint, Color{15,15,16}); }
 		return tile.image ? Texture{tile.image, TextureDesc::Mipped} : Texture{};

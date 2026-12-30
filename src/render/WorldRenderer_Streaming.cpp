@@ -143,7 +143,8 @@ void WorldRenderer::uploadCompletedTerrain()
 			if (job.future.wait_for(std::chrono::seconds{0})!=std::future_status::ready) { continue; }
 			job.result=job.future.get();
 		}
-		if (job.epoch!=m_terrainEpoch || job.revision!=m_terrainRevisions[job.key])
+		// 遠くへ移動して仮地形が破棄された後、旧市街の数百万頂点を転送し続けて新しい街を待たせない。
+		if (job.epoch!=m_terrainEpoch || job.revision!=m_terrainRevisions[job.key] || !m_meshCache.contains(job.key))
 		{
 			m_terrainJobs.erase(m_terrainJobs.begin()+index);
 			break;
@@ -225,7 +226,9 @@ void WorldRenderer::drawChunk(Chunk& chunk, const World& world, const RoadNetwor
 			// A cheap uncut terrain remains visible until the exact road cut is ready.
 			if (absent || chunk.meshDirty)
 			{
-				const Texture landUse = DistantLand::build(world, chunk.coord, getChunkSubtractionQuads(network, chunk.coord));
+				const auto aprons = m_stationAprons.find(key);
+				const Texture landUse = DistantLand::build(world, chunk.coord, getChunkSubtractionQuads(network, chunk.coord),
+					aprons == m_stationAprons.end() ? nullptr : &aprons->second);
 				Array<TerrainMeshBatch> batches;
 				for (auto& data : buildCoarseTerrainMeshData(chunk, world))
 				{
@@ -289,7 +292,7 @@ void WorldRenderer::drawChunk(Chunk& chunk, const World& world, const RoadNetwor
 			if (batch.landUse)
 			{
 				Graphics3D::SetPSTexture(5, batch.landUse);
-				color.a = .8125; // Terrain_PS の遠景用草地。
+				color.a = batch.materialKey == TerrainMaterials::kUrbanBlend ? .0625 : .8125; // 遠景の町・草地。
 			}
 			batch.mesh.draw(TextureAsset(TerrainMaterials::texture(batch.materialKey)), color);
 			if (batch.landUse && m_coverMap) { Graphics3D::SetPSTexture(5, m_coverMap); }
@@ -329,14 +332,29 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildCoarseTerrainMeshData(
 		vertex.normal = Float3{edgeHeight(x - spacing, z) - edgeHeight(x + spacing, z), 2 * spacing,
 			edgeHeight(x, z - spacing) - edgeHeight(x, z + spacing)}.normalized();
 	}
-	Array<TerrainMeshData> batches{{0, {}}, {1, {}}};
+	// 詳細メッシュと同じ16m格子で町の地表を先に描く。町の頂点だけUVを舗装・緑地の割合に替える。
+	const auto cellKeys = TerrainMaterials::groundKeys(chunk);
+	Array<TerrainMeshData> batches{{0, {}}, {1, {}}, {TerrainMaterials::kUrbanBlend, {}}};
 	for (const auto& face : grid.indices)
 	{
-		const float height = (grid.vertices[face.i0].pos.y + grid.vertices[face.i1].pos.y + grid.vertices[face.i2].pos.y) / 3;
-		batches[TerrainMaterials::keyForHeight(height)].meshData.indices << face;
+		const auto center = (grid.vertices[face.i0].pos + grid.vertices[face.i1].pos + grid.vertices[face.i2].pos) / 3.f;
+		const Point cell{static_cast<int>((center.x-origin.x)/spacing), static_cast<int>((center.z-origin.z)/spacing)};
+		const int key = cellKeys[cell];
+		const int index = TerrainMaterials::blendsInTown(key) ? 2 : TerrainMaterials::keyForHeight(center.y);
+		batches[index].meshData.indices << face;
 	}
 	batches.remove_if([](const TerrainMeshData& batch) { return batch.meshData.indices.isEmpty(); });
-	if (batches.size() == 2) { batches.front().meshData.vertices = grid.vertices; }
-	batches.back().meshData.vertices = std::move(grid.vertices);
+	for (auto& batch : batches)
+	{
+		if (&batch == &batches.back()) { batch.meshData.vertices = std::move(grid.vertices); }
+		else { batch.meshData.vertices = grid.vertices; }
+		if (batch.materialKey != TerrainMaterials::kUrbanBlend) { continue; }
+		for (auto& vertex : batch.meshData.vertices)
+		{
+			const int col = static_cast<int>(Round((vertex.pos.x-origin.x)/spacing));
+			const int row = static_cast<int>(Round((vertex.pos.z-origin.z)/spacing));
+			vertex.tex = TerrainMaterials::urbanWeights(chunk,cellKeys,col,row);
+		}
+	}
 	return batches;
 }

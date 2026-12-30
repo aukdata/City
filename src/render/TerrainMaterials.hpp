@@ -75,6 +75,39 @@ namespace TerrainMaterials
 		if (zone==ZoneType::LowResidential) { return kTendedGreen; }
 		return kUrbanPaving;
 	}
+	/// @brief 詳細地形と切り抜き前の地形で共用する区画ごとの地表材質。
+	inline Grid<int> groundKeys(const Chunk& chunk)
+	{
+		Grid<int> keys(HEIGHT_CELLS, HEIGHT_CELLS);
+		for (int row = 0; row < HEIGHT_CELLS; ++row) for (int col = 0; col < HEIGHT_CELLS; ++col)
+		{
+			keys[{ col, row }] = keyForCell(chunk, col, row);
+		}
+		return keys;
+	}
+
+	/// @brief 周囲4セルを平均した格子点の舗装・緑地の割合。詳細の読み込みで舗装位置を変えない。
+	inline Float2 urbanWeights(const Chunk& chunk, const Grid<int>& cellKeys, int col, int row)
+	{
+		Float2 weights{ 0, 0 };
+		for (const Point cell : { Point{ col - 1, row - 1 }, Point{ col, row - 1 }, Point{ col - 1, row }, Point{ col, row } })
+		{
+			const Point at{Clamp(cell.x,0,HEIGHT_CELLS-1),Clamp(cell.y,0,HEIGHT_CELLS-1)};
+			const int key=cellKeys[at];
+			const auto house=chunk.buildingGrid[at].type;
+			// 宅地の舗装は敷地ポリゴンが担う。商業指定でも戸建ての裏は隣家の庭と地続きにする。
+			if (key==kUrbanPaving && (house==BuildingType::Detached
+				|| house==BuildingType::VillageHouse || house==BuildingType::RuralHouse))
+			{
+				weights+=Float2{.058f,.142f};
+				continue;
+			}
+			weights += Float2{ key == kUrbanPaving ? .25f : 0.f, key == kTendedGreen ? .25f : 0.f };
+		}
+		return weights;
+	}
+
+
 	inline ColorF baseColor(int materialKey)
 	{
 		switch (materialKey)
