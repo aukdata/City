@@ -574,8 +574,22 @@ Optional<WorldRenderer::TerrainNodeSubtractor> WorldRenderer::makeTerrainNodeSub
 		quad.footprint = std::move(footprint);
 		quad.bounds = bounds;
 		quad.bedBottomY = bedBottomY;
-		// 設計高の区間をつなぐ節点も路肩の下の斜面を残す。
+		// 歩道を含む外周と車道では三角形の分割が異なる。勾配のある交差点で
+		// 路盤が舗装を突き抜けないよう、重なる車道の低い側も切り取りに含める。
 		quad.designGrade = layout.elevated;
+		if (quad.designGrade && !approach)
+		{
+			for (const auto& triangle : layout.asphalt.indices)
+			{
+				const auto& a = layout.asphalt.vertices[triangle.i0].pos;
+				const auto& b = layout.asphalt.vertices[triangle.i1].pos;
+				const auto& c = layout.asphalt.vertices[triangle.i2].pos;
+				const float bottom = Min(a.y, Min(b.y, c.y)) - kRoadTerrainRelief;
+				if (bottom >= quad.bedBottomY || Max(a.x, Max(b.x, c.x)) < bounds.x || Min(a.x, Min(b.x, c.x)) > bounds.x + bounds.w
+					|| Max(a.z, Max(b.z, c.z)) < bounds.y || Min(a.z, Min(b.z, c.z)) > bounds.y + bounds.h) { continue; }
+				quad.bedBottomY = bottom;
+			}
+		}
 		quad.bridgeApproach = approach;
 		subtractor.quads << quad;
 
