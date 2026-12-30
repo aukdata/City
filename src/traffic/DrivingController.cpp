@@ -24,20 +24,6 @@ namespace
 		return edge.id>=0 && (edge.edgeState==EdgeState::Open || edge.edgeState==EdgeState::Existing)
 			&& edge.isRoadbedBuilt() && edge.lanes.any(drivable);
 	}
-	Vec2 contactSize(const Vehicle& vehicle)
-	{
-		// 車体幅とバンパーまでの全長 [m]。ミラーの張り出しで道を塞がない。
-		switch (vehicle.type)
-		{
-		case VehicleType::PassengerCar: return {1.80,4.63};
-		case VehicleType::KeiCar: return {1.50,3.52};
-		case VehicleType::SmallTruck: return {2.10,6.21};
-		case VehicleType::LargeTruck: return {2.50,12.11};
-		case VehicleType::Bus: return {2.50,10.63};
-		case VehicleType::Emergency: return (vehicle.id&1) ? Vec2{2.10,6.63} : Vec2{1.80,4.63};
-		default: return {1.8,4.0}; // 現在の二輪車の簡易表示と一致させる。
-		}
-	}
 }
 
 double DrivingController::contactDepth(const Vehicle& first,const Vehicle& second,double margin)
@@ -46,7 +32,7 @@ double DrivingController::contactDepth(const Vehicle& first,const Vehicle& secon
 	const Vec3 delta=second.position-first.position;
 	const Vec3 firstForward=forward(first.heading),secondForward=forward(second.heading);
 	const Vec3 firstRight=tangentToRight(firstForward),secondRight=tangentToRight(secondForward);
-	const Vec2 sizeA=contactSize(first)*.5,sizeB=contactSize(second)*.5;
+	const Vec2 sizeA=first.contactSize()*.5,sizeB=second.contactSize()*.5;
 	double depth=Math::Inf;
 	for (const Vec3 axis : {firstForward,firstRight,secondForward,secondRight})
 	{

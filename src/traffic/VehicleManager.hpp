@@ -231,12 +231,22 @@ private:
 	bool fallbackRandomTransit(Vehicle& v, const SimGraph& simGraph, const RoadNetwork& network);
 
 	// --- 交通規制 ---
+	/// 同じ接続で車長・停止余裕が変わらない間は、車体の通過範囲を再計算しない。
+	struct TurnStop { float length, margin, arc; };
+	HashTable<uint64, TurnStop> m_turnStops;
+	Optional<float> waitingCenter(const RoadNode& node, const LaneConnection& turn, const SimGraph& graph, const Vehicle& car);
+	void refreshTurnHolds(const SimGraph& graph, const RoadNetwork& roads);
+	bool pedestriansAtExit(int node, int edge) const;
+	bool oncomingStraight(const RoadNode& node, const LaneConnection& turn, const Vehicle& car,
+		const SimGraph& graph, const RoadNetwork& roads) const;
+	bool canEnter(const RoadNode& node, const LaneConnection& turn, const Vehicle& car,
+		const SimGraph& graph, const RoadNetwork& roads, float& waitArc);
 	TrafficControl getEdgeControl(int nodeId, int edgeId, const SimGraph& simGraph) const;
 	bool hasConflictingTraffic(const Vehicle& v, int nodeId, const SimGraph& simGraph, const RoadNetwork& network) const;
 
 	// --- 車線変更 ---
 	/// @param routedLane 経路の次の道へ進める車線（なければ -1）
-	void tryLaneChange(Vehicle& v, const SimGraph& simGraph, int routedLane);
+	void tryLaneChange(Vehicle& v, const SimGraph& simGraph, const RoadNetwork& roads, int routedLane);
 	Array<int> m_routeTargetLanes; ///< update() の間だけ使う、各車の経路上の次の車線
 
 	// --- 経路リクエスト ---

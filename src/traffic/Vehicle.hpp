@@ -128,6 +128,7 @@ struct Vehicle
 	VehicleLocation location     = VehicleLocation::OnLane;
 	int          connectionNodeId = -1;   ///< OnConnection 時の交差点ノード ID
 	int          connectionId    = -1;    ///< OnConnection 時の LaneConnection ID
+	float        rightTurnWaitArc = -1.f; ///< 対向車を待つ車体中心の接続弧長 [m]。発進後は負値。
 
 	// 車線変更
 	int          laneFrom        = -1;    ///< ChangingLane 時の元車線
@@ -152,4 +153,19 @@ struct Vehicle
 	int    busNextStopIdx   = 0;
 	float  busWaitRemaining = 0.0f;
 	Array<int> busStopEdgeIds;   ///< 路線の停留所エッジ列（循環運行）
+
+	/// @brief ミラーを除く車幅とバンパーまでの全長 [m]。運転時の接触判定と交差点の待機位置で共用する。
+	[[nodiscard]] Vec2 contactSize() const
+	{
+		switch (type)
+		{
+		case VehicleType::PassengerCar: return {1.80,4.63};
+		case VehicleType::KeiCar: return {1.50,3.52};
+		case VehicleType::SmallTruck: return {2.10,6.21};
+		case VehicleType::LargeTruck: return {2.50,12.11};
+		case VehicleType::Bus: return {2.50,10.63};
+		case VehicleType::Emergency: return (id&1) ? Vec2{2.10,6.63} : Vec2{1.80,4.63};
+		default: return {1.8,4.0}; // 現在の二輪車の簡易表示と一致させる。
+		}
+	}
 };

@@ -7,7 +7,6 @@
 #include "src/gen/GenerationSettings.hpp"
 #include "src/render/RoadRenderer.hpp"
 #include "src/road/RoadMarkingGenerator.hpp"
-#include "src/traffic/TrafficSpawn.hpp"
 #include "src/traffic/VehicleManager.hpp"
 
 namespace
@@ -474,7 +473,7 @@ void registerApproachMarkingTests(TestRunner& runner)
 				context.expect(car.currentEdge == id && car.location == VehicleLocation::OnLane, U"横断中は交差点へ入らない");
 				const auto& road = *scene.roads.getEdge(id);
 				const float mouth = centerIsA ? car.arcPos - road.cutoffA : edge.length - road.cutoffB - car.arcPos;
-				const float front = mouth - static_cast<float>(TrafficSpawn::vehicleLength(type)) * .5f - *line;
+				const float front = mouth - static_cast<float>(car.contactSize().y) * .5f - *line;
 				context.expect(front > settings.roadMarkings_vehicleStopMargin - .3f && front < settings.roadMarkings_vehicleStopMargin + 2.5f,
 					U"車の前端が停止線のすぐ手前で止まる: {:.2f} m"_fmt(front));
 			}

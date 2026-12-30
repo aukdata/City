@@ -1,4 +1,7 @@
 ﻿#include "TestCases.hpp"
+#include "JunctionGuidanceCases.hpp"
+#include "src/road/RightTurn.hpp"
+#include "src/traffic/VehicleManager.hpp"
 #include "TestRunner.hpp"
 #include "JunctionGuideTests.hpp"
 #include "src/asset/AssetRegistrar.hpp"
@@ -29,6 +32,111 @@ namespace
 
 void registerRoadIntegrityTests(TestRunner& runner)
 {
+	runner.add(U"RoadIntegrity.RightTurnWait", [](TestContext& context)
+	{
+		GuidanceCases::Scene scene{78, {5,4,5,4}, {2.4f,0,2.4f,0}};
+		auto& node = *scene.roads.getNode(scene.center);
+		for (auto& arm : node.attachments) { arm.control = TrafficControl::Signal; }
+		const auto& links = node.laneConnections;
+		const auto find = [&](int a, int b)
+		{
+			return std::find_if(links.begin(), links.end(), [&](const auto& c)
+			{
+				return c.fromEdgeId == scene.edges[a] && c.toEdgeId == scene.edges[b];
+			});
+		};
+		const auto turn = find(0, 1), through = find(2, 0);
+		context.expect(turn != links.end() && through != links.end(), U"右折と対向直進の経路が存在する");
+		if (turn == links.end() || through == links.end()) { return; }
+		SignalPhaseDef main, red;
+		main.duration = 4;
+		main.greenConnectionIds = {turn->id, through->id};
+		red.duration = 30;
+		node.signalPlacement = SignalPlacement{U"signal_3lamp", 0.f, {main, red}};
+		const auto wait = RightTurn::waiting(node, *turn);
+		context.expect(wait.has_value(), U"斜交する幹線の右折車に待機位置がある");
+		if (!wait) { return; }
+		const auto graph = SimGraph::build(scene.roads);
+		const auto start = [&](VehicleManager& cars)
+		{
+			cars.init(graph, scene.roads);
+			TrafficDemand demand; demand.targetVehicleCount = 0; cars.setTrafficDemand(demand);
+		};
+		const auto place = [&](VehicleManager& cars, const LaneConnection& link, float distance)
+		{
+			const auto& road = *scene.roads.getEdge(link.fromEdgeId);
+			cars.spawnOnEdge(road.id, graph, VehicleType::PassengerCar, link.toEdgeId);
+			auto& car = const_cast<Array<Vehicle>&>(cars.vehicles()).back();
+			car.currentLane = link.fromLaneIndex;
+			car.arcPos = road.length - road.cutoffB - distance;
+			car.speed = 8;
+			car.routeWaypoints << RouteWaypoint{link.toEdgeId, link.toLaneIndex};
+		};
+		// 先着した右折車が経路全体を予約すると、対向車が交差点手前で進めなくなる。
+		VehicleManager cars;
+		start(cars);
+		place(cars, *turn, 2);
+		place(cars, *through, 15);
+		place(cars, *through, 29);
+		if (cars.vehicles().size() != 3) { context.expect(false, U"右折車と対向車を配置する"); return; }
+		const float half = static_cast<float>(cars.vehicles().front().contactSize().y) * .5f;
+		const float stop = wait->frontArc - GenerationSettings::get().roadMarkings_vehicleStopMargin;
+		bool waited = false, passed = false, cleared = false;
+		const auto crossing = VehicleManager::crossingKey(node.id, turn->toEdgeId);
+		for (int frame = 0; frame < 400; ++frame)
+		{
+			if (frame == 70) { cars.setPedestrianCrossings({node.id}, {crossing}); }
+			if (frame == 150 && !cars.vehicles().isEmpty())
+			{
+				auto& stopped = const_cast<Vehicle&>(cars.vehicles().front());
+				stopped.rightTurnWaitArc = -1.f;
+				cars.onNetworkChanged(graph, scene.roads, {});
+				context.expect(stopped.rightTurnWaitArc >= stopped.arcPos, U"信号再構築時に待機位置を復元する");
+			}
+			if (frame == 180) { cars.setPedestrianCrossings({}); }
+			cars.update(.05, frame * .05, graph, scene.roads, {});
+			if (cars.vehicles().isEmpty()) { break; }
+			const auto& right = cars.vehicles().front();
+			if (right.currentEdge == turn->toEdgeId) { cleared = true; break; }
+			if (right.location != VehicleLocation::OnConnection) { continue; }
+			const float front = right.arcPos + half;
+			if (frame < 180 && front > stop + .03f)
+			{
+				context.expect(false, U"対向車か横断者が残る間は前端が待機目標を越えない");
+				break;
+			}
+			waited |= frame > 150 && frame < 180 && Abs(front - stop) < .2f && right.arcPos >= half;
+			passed |= cars.vehicles().any([&](const Vehicle& car) { return car.connectionId == through->id && car.arcPos > 10 && car.speed > 2; });
+		}
+		context.expect(waited && passed && cleared, U"直進車は通過し、右折車は横断者を待ち、現示が変わった後も退出できる");
+		// 退出側の滞留車、または赤信号で手前に留まる。時間刻みが粗くても停止線を越えない。
+		const auto& input = *scene.roads.getEdge(turn->fromEdgeId);
+		const auto line = graph.getEdge(input.id)->stopLineB;
+		context.expect(line.has_value(), U"右折進入路に停止線がある");
+		if (!line) { return; }
+		for (const bool queue : {false, true})
+		{
+			VehicleManager blocked;
+			start(blocked);
+			place(blocked, *turn, 27);
+			if (queue)
+			{
+				const auto& exit = *scene.roads.getEdge(turn->toEdgeId);
+				blocked.spawnOnEdge(exit.id, graph, VehicleType::PassengerCar, exit.id);
+				auto& tail = const_cast<Array<Vehicle>&>(blocked.vehicles()).back();
+				tail.currentLane = turn->toLaneIndex;
+				tail.arcPos = exit.cutoffA + 5;
+				tail.state = VehicleState::WaitingBusStop;
+				tail.busWaitRemaining = 20;
+				tail.speed = 0;
+			}
+			for (int i = 0; i < 20; ++i) { blocked.update(.25, (queue ? 0. : 9.) + i * .25, graph, scene.roads, {}); }
+			if (blocked.vehicles().isEmpty()) { context.expect(false, U"停止中の車両を保持する"); return; }
+			const auto& first = blocked.vehicles().front();
+			context.expect(first.location == VehicleLocation::OnLane && first.currentEdge == input.id
+				&& first.arcPos + half <= input.length - input.cutoffB - *line, U"出口閉塞時と赤信号時は横断歩道手前で止まる");
+		}
+	});
 	runner.add(U"RoadIntegrity.InspectorSpeedRefreshesSimulation", [](TestContext& context)
 	{
 		RoadNetwork network;
