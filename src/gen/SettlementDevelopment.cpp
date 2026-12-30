@@ -3360,18 +3360,34 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 		if (branches!=3 || sum.lengthSq()<=.52) { continue; }
 		const End end{node.position.xz(),-sum.normalized(),width+1.65,node.id};
 		if (near) { ends << end; }
-		// 店の多い通りだけを対象にする。住宅街の角や変則交差点の車道側には設けない。
+		// 店が連なる丁字路の正面だけ。駅の徒歩圏なら商店街と住宅地の境目も調べる。
 		const Vec2 at=end.center+end.away*(end.inset+4.);
 		Point coord; int x,z;
 		worldToZoneCell(static_cast<float>(at.x),static_cast<float>(at.y),coord,x,z);
 		const auto* block=m_world.getChunk(coord);
-		if (!block || block->zoneMap[{x,z}]!=ZoneType::Commercial || sum.lengthSq()>1.8) { continue; }
+		if (!block || sum.lengthSq()>1.8) { continue; }
+		const auto zone=block->zoneMap[{x,z}];
+		if (zone!=ZoneType::Commercial && zone!=ZoneType::Residential) { continue; }
 		int shops=0;
 		for (const Point cell : step(Point{x-1,z-1},Size{3,3}))
 		{
 			if (!InRange(cell.x,0,ZONE_CELLS-1) || !InRange(cell.y,0,ZONE_CELLS-1)) { continue; }
 			const auto type=block->buildingGrid[cell].type;
 			shops+=(type==BuildingType::Shop || type==BuildingType::NarrowShop || type==BuildingType::Office);
+		}
+		// 細い店舗は隣のマスに記録される。用途の境目では実際の店先と接道先で同じ側の並びを拾う。
+		if (shops<3 || (zone==ZoneType::Residential && !near))
+		{
+			shops=0;
+			for (const Point cell : step(Point{x-3,z-3},Size{7,7}))
+			{
+				if (!InRange(cell.x,0,ZONE_CELLS-1) || !InRange(cell.y,0,ZONE_CELLS-1)) { continue; }
+				const auto& b=block->buildingGrid[cell];
+				if (b.type!=BuildingType::Shop && b.type!=BuildingType::NarrowShop && b.type!=BuildingType::Office) { continue; }
+				if (node.attachments.none([&](const auto& link){ return link.edgeId==b.edgeId; })) { continue; }
+				const Vec2 delta=cellCenterXZ(coord,cell.x,cell.y)+Vec2{b.offsetX,b.offsetZ}-end.center;
+				if (delta.dot(end.away)>width && delta.lengthSq()<Square(35.)) { ++shops; }
+			}
 		}
 		if (shops>=3) { shopEnds << end; }
 	}
@@ -3406,19 +3422,24 @@ int SettlementDevelopment::placeOpenParking(ParcelRoadIndex& occupied, const Sta
 	{
 		const Vec2 side{end.away.y,-end.away.x};
 		bool placed=false;
-		for (const double offset : {0.,-1.,1.,-2.,2.})
+		for (const double offset : {0.,-1.,1.,-2.,2.,-3.,3.,-4.,4.})
 		{
-			const Vec2 front=end.center+end.away*end.inset+side*offset;
-			for (const double width : {7.6,4.8})
+			// 歩道まで舗装を延ばす。斜めに交わる道で隅切りに当たる場合は奥へ引く。
+			for (const double extension : {1.18,0.})
 			{
-				const Vec2 half=side*(width*.5);
-				for (const double length : {18.,13.,10.,7.2})
+				const Vec2 front=end.center+end.away*(end.inset-extension)+side*offset;
+				for (const double width : {7.6,4.8})
 				{
-					const Vec2 back=front+end.away*length;
-					if (!storeCycles({front-half,front+half,back+half,back-half},-end.node-1)) { continue; }
-					++racks;
-					placed=true;
-					break;
+					const Vec2 half=side*(width*.5);
+					for (const double length : {18.,13.,10.,7.2})
+					{
+						const Vec2 back=front+end.away*length;
+						if (!storeCycles({front-half,front+half,back+half,back-half},-end.node-1)) { continue; }
+						++racks;
+						placed=true;
+						break;
+					}
+					if (placed) { break; }
 				}
 				if (placed) { break; }
 			}

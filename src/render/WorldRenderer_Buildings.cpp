@@ -555,6 +555,19 @@ namespace
 		const double frontage=p[0].distanceFrom(p[1]);
 		if (length<7. || frontage<4.5) { return; }
 		const Vec2 front=(p[0]+p[1])*.5, across=(p[1]-p[0]).normalized(), along=(p[3]-p[0])/length;
+		// 丁字路の隅切りから上屋を引いた分だけ入口に舗装を足す。歩道端に沿って切り抜く。
+		const auto apron=[&](Vec2 left,Vec2 right,Vec2 out)
+		{
+			const Vec2 middle=(left+right)*.5;
+			const Line approach{middle,middle+out*2.1};
+			if (!roads.any([&](const LandRoadMask& road)
+				{ return !road.facility && approach.intersects(road.bounds) && approach.intersects(road.shape); })) { return; }
+			LandPatch entrance=patch;
+			entrance.polygon={left+out*2.1,right+out*2.1,right,left};
+			appendLandPatchSurface(groups[120],world,entrance,roads);
+		};
+		apron(p[0],p[1],-along);
+		apron(p[2],p[3],along);
 		const float angle=static_cast<float>(Atan2(across.y,across.x));
 		const auto ground=[&](Vec2 point){return world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.y));};
 		const auto box=[&](int material,Vec2 point,double y,double w,double h,double d)
