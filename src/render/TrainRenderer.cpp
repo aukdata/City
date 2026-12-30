@@ -9,29 +9,23 @@
 namespace
 {
 	constexpr float kTrackWidth    = 1.067f;   // 軌間 [m]（狭軌）
-	constexpr float kRailHalfW     = 0.07f;    // レール断面の半幅 [m]
+	constexpr float kRailHalfW     = 0.07f;    // レール底部の半幅 [m]
+	constexpr float kRailHeadHalfW = .0325f;   // 頭部の半幅。軌間は左右の頭部の内側で測る。
+	constexpr float kRailOffset    = kTrackWidth * .5f + kRailHeadHalfW;
 	constexpr float kSleeperY      = 0.10f;    // 枕木天面の高さ [m]
-	constexpr float kSleeperHalfL  = kTrackWidth * 0.5f + 0.2f;  // 枕木の半長
-	constexpr float kSleeperHalfW  = 0.065f;  // 枕木の半幅（進行方向）
+	constexpr float kSleeperHalfL  = 1.f;    // PCまくらぎの半長 [m]
+	constexpr float kSleeperHalfW  = .105f;  // 上面の半幅（進行方向）[m]
 	constexpr int   kSegments      = 50;
 
-	/// 4点から四角形（2三角形）の頂点・インデックスを MeshData に追加する
-	void addQuad(MeshData& dst,
-	             const Float3& v0, const Float3& v1,
-	             const Float3& v2, const Float3& v3,
-	             const Float3& normal)
+	/// @brief 軌道の上面。UVの横は中心からの実距離、縦はレール頭部の半幅または枕木の締結位置を負値で持つ。
+	void addTrackQuad(MeshData& mesh, const Float3& leftA, const Float3& leftB,
+		const Float3& rightA, const Float3& rightB, float halfWidth, float detail)
 	{
-		const uint32 base = static_cast<uint32>(dst.vertices.size());
-		for (const auto& p : { v0, v1, v2, v3 })
-		{
-			Vertex3D v;
-			v.pos    = p;
-			v.normal = normal;
-			v.tex    = Float2{ 0, 0 };
-			dst.vertices << v;
-		}
-		dst.indices << TriangleIndex32{ base,     base + 1, base + 2 };
-		dst.indices << TriangleIndex32{ base + 2, base + 1, base + 3 };
+		const uint32 base = static_cast<uint32>(mesh.vertices.size());
+		const Float3 up{0,1,0};
+		mesh.vertices << Vertex3D{leftA,up,{-halfWidth,-detail}} << Vertex3D{leftB,up,{-halfWidth,-detail}}
+			<< Vertex3D{rightA,up,{halfWidth,-detail}} << Vertex3D{rightB,up,{halfWidth,-detail}};
+		mesh.indices << TriangleIndex32{base,base+1,base+2} << TriangleIndex32{base+2,base+1,base+3};
 	}
 
 	/// @brief 線路の端からホームが何 m 続くか。分岐で打ち切り、隣の線路の駅を拾わない。
@@ -201,7 +195,7 @@ MeshData TrainRenderer::trackGeometry(const TrackEdge& edge, const CubicBezier& 
 				const Vec3  right  = tangentToRight(tan);
 
 				// レール中心（左右どちらか）
-				const Vec3  center = pos + right * (sideSign * kTrackWidth * 0.5f)
+				const Vec3  center = pos + right * (sideSign * kRailOffset)
 				                         + Vec3{ 0, TransportCrossSection::railTop(edge), 0 };
 
 				edgeL << Float3{
@@ -214,20 +208,20 @@ MeshData TrainRenderer::trackGeometry(const TrackEdge& edge, const CubicBezier& 
 					static_cast<float>((center + right * kRailHalfW).z) };
 			}
 
-			const Float3 up{ 0, 1, 0 };
 			for (int i = 0; i < segments; ++i)
 			{
 				// 上面（CW = Siv3D 表面）: edgeL[i], edgeL[i+1], edgeR[i], edgeR[i+1]
-				addQuad(mesh, edgeL[i], edgeL[i + 1], edgeR[i], edgeR[i + 1], up);
+				addTrackQuad(mesh,edgeL[i],edgeL[i+1],edgeR[i],edgeR[i+1],kRailHalfW,kRailHeadHalfW);
 			}
 		}
 
 		// ---- 枕木（約0.65m ごと） ----
-		const int numSleepers = Max(1, static_cast<int>(edge.length / .65f));
+		const int numSleepers = Max(1, static_cast<int>(Round(edge.length / .65f)));
 
-		for (int si = 0; !distant && !edge.hasRoadLanes() && si <= numSleepers; ++si)
+		for (int si = 0; !distant && !edge.hasRoadLanes() && si < numSleepers; ++si)
 		{
-			const float fraction = static_cast<float>(si) / numSleepers;
+			// 継ぎ目の両側に半ピッチずつ空け、隣の区間と同じ場所に重ねない。
+			const float fraction = (si + .5f) / numSleepers;
 			const float t = bez.tFromArcLength(bez.totalLength * fraction);
 			const Vec3  pos    = bez.evaluate(t) + tangentToRight(bez.tangent(t)) * lane.centerAt(fraction);
 			const Vec3  tan    = bez.tangent(t).normalized();
@@ -247,7 +241,7 @@ MeshData TrainRenderer::trackGeometry(const TrackEdge& edge, const CubicBezier& 
 			const Float3 v2 = toF3(base - right * kSleeperHalfL - tan * kSleeperHalfW);
 			const Float3 v3 = toF3(base + right * kSleeperHalfL - tan * kSleeperHalfW);
 
-			addQuad(mesh, v0, v1, v2, v3, Float3{ 0, 1, 0 });
+			addTrackQuad(mesh,v2,v0,v3,v1,kSleeperHalfL,kRailOffset);
 		}
 
 	}
@@ -299,7 +293,11 @@ void TrainRenderer::drawInfrastructure(const TrainNetwork& network,const World& 
 		auto& trackCache = distant ? m_distantTracks : m_trackMeshCache;
 		if (!trackCache.contains(edge.id)) { trackCache.emplace(edge.id, buildTrackMesh(network,edge, *bez, distant)); }
 
-		trackCache[edge.id].draw(railColor);
+		{
+			Optional<ScopedCustomShader3D> track;
+			if (!shadow && !distant && m_trackSurface) { track.emplace(m_trackSurface); }
+			trackCache[edge.id].draw(railColor);
+		}
 		if (!distant && edge.electrified && !edge.tunnel && !edge.hasRoadLanes() && bez->totalLength>.01f)
 		{
 			if (!m_catenaries.contains(edge.id)) { m_catenaries.emplace(edge.id,contactSystem(network,edge,*bez)); }
@@ -517,6 +515,7 @@ void TrainRenderer::preloadModels()
 	m_showcase=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"Showcase_PS");
 	DBG_LOG(U"[StationShops] interior={} showcase={} signs={}"_fmt(
 		static_cast<bool>(m_interior),static_cast<bool>(m_showcase),static_cast<bool>(m_illuminated)));
+	m_trackSurface=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"Track_PS");
 	m_stationAsphalt=ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"StationAsphalt_PS");
 	for(const auto stem:{U"regional_cab",U"regional_trailer",U"urban_cab",U"urban_trailer"}) for(int level=0;level<3;++level)
 	{

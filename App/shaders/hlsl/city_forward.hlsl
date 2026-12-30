@@ -891,6 +891,32 @@ float4 Pavement_PS(s3d::PSInput input) : SV_TARGET
 	return shadeCity(input,float4(albedo,1));
 }
 
+// 高欄と軌道は同一メッシュ。レール頭頂部の磨かれた部分と側面の錆、PCまくらぎと締結部を描き分ける。
+float4 Track_PS(s3d::PSInput input) : SV_TARGET
+{
+	if (input.uv.y >= 0) { return Shading_PS(input); }
+	float x = abs(input.uv.x);
+	float detail = -input.uv.y;
+	float pixel = max(.001, fwidth(input.uv.x) * .55);
+	float2 p = input.worldPosition.xz;
+	float stain = valueNoise(p * .61);
+	if (detail < .25)
+	{
+		float top = 1 - smoothstep(detail - pixel, detail + pixel, x);
+		float3 rust = lerp(float3(.082,.039,.021),float3(.15,.082,.051),stain);
+		float3 steel = float3(.36,.365,.35) * (.88 + .16 * stain);
+		return shadeCity(input,float4(lerp(rust,steel,top),1));
+	}
+	float seat = abs(x - detail);
+	float closeUp = 1 - smoothstep(.044,.27,pixel);
+	float clipBand = (1 - smoothstep(.126 - pixel,.126 + pixel,seat)) * closeUp;
+	float dust = (1 - smoothstep(.1,.38,seat)) * .22;
+	float concrete = (.122 + .056 * stain) * (1 - dust);
+	concrete *= 1 + .22 * closeUp * (hash21(floor(p * 24)) - .5);
+	float3 color = lerp(concrete * float3(1.04,1,.925),float3(.042,.031,.024),clipBand);
+	return shadeCity(input,float4(color,1));
+}
+
 // 駅のバスベイと高架下。施工の継ぎ目は広場・車路の向きに合わせる。
 float4 StationAsphalt_PS(s3d::PSInput input) : SV_TARGET
 {
