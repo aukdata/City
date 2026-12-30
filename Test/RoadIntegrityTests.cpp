@@ -1,6 +1,7 @@
 ﻿#include "TestCases.hpp"
 #include "TestRunner.hpp"
 #include "src/road/RoadNetwork.hpp"
+#include "src/railway/TrainNetwork.hpp"
 #include "src/sim/SimGraph.hpp"
 #include "src/traffic/TrafficGraph.hpp"
 #include "src/ui/RoadInspectorEdit.hpp"
@@ -769,6 +770,109 @@ void registerRoadIntegrityTests(TestRunner& runner)
 		context.expectEqual(network.consolidateOverlappingRoads(),0,U"Separate carriageways and construction plans are preserved");
 	});
 
+	runner.add(U"RoadIntegrity.SplitTunnelProfile", [](TestContext& context)
+	{
+		// 鉄道では地中区間を含んでも高架の判定が立たない設計縦断がある。
+		for (const bool rail : { false, true })
+		for (const bool tunnel : { false, true })
+		for (const bool elevated : { false, true })
+		{
+			RoadNetwork network;
+			const int id = addRoad(network, {0, 12, 0}, {75, 11, 0}, {150, 11, 0}, {225, 13, 0});
+			auto& parent = *network.getEdge(id);
+			if (rail) { TransportCrossSection::railway(parent, true, true); }
+			parent.designGrade = true;
+			parent.useElevation = elevated;
+			parent.tunnel = tunnel;
+			const int start = parent.nodeA, end = parent.nodeB;
+			const auto original = *network.getBezier(id);
+
+			const int first = network.splitEdgeAt(id, 20.f);
+			context.expect(first >= 0 && !network.getEdge(id), U"弧長20mで親を分割する");
+			if (first < 0) { return; }
+			const auto tail = network.getNode(end)->edgeIds();
+			context.expectEqual(tail.size(), 1, U"終点側の子を特定できる");
+			if (tail.size() != 1) { return; }
+			const int second = network.splitEdgeAtParameter(tail.front(), .5f);
+			context.expect(second >= 0 && !network.getEdge(tail.front()), U"終点側の子を再分割する");
+			if (second < 0) { return; }
+
+			const auto check = [&](RoadNetwork& roads)
+			{
+				int count = 0;
+				for (const auto& edge : roads.edges())
+				{
+					if (edge.id < 0) { continue; }
+					++count;
+					context.expect(edge.tunnel == tunnel && edge.useElevation == elevated && edge.designGrade,
+						U"地中・高架・設計縦断を独立に保持する");
+					context.expect(edge.lanes.size() == (rail ? 2u : 4u) && edge.hasRailLanes() == rail
+						&& edge.hasRoadLanes() != rail, U"車線・軌道の種類と本数を保持する");
+					const auto curve = *roads.getBezier(edge.id);
+					for (const float t : { 0.f, .5f, 1.f })
+					{
+						const Vec3 point = curve.evaluate(t);
+						// 親は X 方向へ等間隔に制御点を置いたため、弧長とは独立に元の t を求められる。
+						const float parentT = static_cast<float>(point.x / 225);
+						context.expectNear(point.y, original.evaluate(parentT).y, .0001, U"分割前の設計高さを保つ");
+						context.expectNear(curve.tangent(t).y, original.tangent(parentT).y, .00001, U"縦断勾配を保つ");
+					}
+				}
+				context.expectEqual(count, 3, U"再分割後は3区間");
+				for (const int joint : { first, second })
+				{
+					const auto* node = roads.getNode(joint);
+					context.expect(node && node->attachments.size() == 2 && node->laneConnections.size() == (rail ? 0u : 4u),
+						U"両分割点で前後の区間を接続し、車線接続は道路に限る");
+				}
+				if (rail)
+				{
+					TrainNetwork trains;
+					trains.bind(&roads);
+					context.expect(trains.findRoute(start, end).size() == 3 && trains.findRoute(end, start).size() == 3,
+						U"電化軌道で両分割点を往復できる");
+				}
+			};
+			check(network);
+			RoadNetwork loaded;
+			const FilePath path = U"TestResults/split_tunnel_profile.bin";
+			const bool restored = RoadBinary::writeGlobal(path, network) && RoadBinary::readGlobal(path, loaded);
+			context.expect(restored, U"再分割した共通網を保存復元する");
+			if (restored) { check(loaded); }
+		}
+	});
+	runner.add(U"RoadIntegrity.SplitKeepsReusedProfile", [](TestContext& context)
+	{
+		for (const bool reuseFirst : { false, true })
+		for (const bool viaduct : { false, true })
+		{
+			RoadNetwork network;
+			const int id = addRoad(network, {0, 0, 0}, {40, 0, 0}, {80, 0, 0}, {120, 0, 0});
+			auto& parent = *network.getEdge(id);
+			parent.tunnel = reuseFirst;
+			parent.useElevation = parent.tunnel || viaduct;
+			const int joint = network.addNode({60, 0, 0});
+			const int start = reuseFirst ? parent.nodeA : parent.nodeB;
+			const int end = reuseFirst ? parent.nodeB : parent.nodeA;
+			const Vec3 point = network.getNode(start)->position;
+			const int reuse = *network.addEdge(start, joint, point.lerp({60, 0, 0}, 1.0/3), point.lerp({60, 0, 0}, 2.0/3));
+			auto& existing = *network.getEdge(reuse);
+			existing.edgeState = EdgeState::Existing;
+			existing.tunnel = !reuseFirst;
+			existing.useElevation = existing.tunnel || viaduct;
+			existing.speedLimit = 31;
+
+			context.expectEqual(network.splitEdgeAtParameter(id, .5f, joint), joint, U"片側を既存辺で接続する");
+			const auto* kept = network.getEdge(reuse);
+			context.expect(kept && kept->tunnel == !reuseFirst && kept->useElevation == (!reuseFirst || viaduct)
+				&& kept->edgeState == EdgeState::Existing && kept->speedLimit == 31 && kept->lanes.size() == 2,
+				U"再利用した辺に親の縦断や断面を上書きしない");
+			const auto ids = network.getNode(end)->edgeIds();
+			const auto* child = ids.size() == 1 ? network.getEdge(ids.front()) : nullptr;
+			context.expect(child && child->id != id && child->tunnel == reuseFirst && child->useElevation == (reuseFirst || viaduct)
+				&& child->lanes.size() == 4, U"新設側だけ親の縦断と断面を継承する");
+		}
+	});
 	runner.add(U"RoadIntegrity.SplitTaperKeepsSharedCrossSection", [](TestContext& context)
 	{
 		RoadNetwork network;

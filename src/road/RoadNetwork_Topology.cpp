@@ -125,34 +125,36 @@ int RoadNetwork::splitEdgeAtParameter(int edgeId, float t, int existingNodeId)
 	const int midNodeId = existingNodeId >= 0 ? existingNodeId : addNode(splitPos, NodeType::Joint);
 	const Vec3 shift = getNode(midNodeId)->position - splitPos;
 
-	int newEidA = -1, newEidB = -1;
-	if (auto eidA = reuseA>=0 ? Optional<int>{reuseA} : addEdge(origNodeA, midNodeId, bezA.p1, bezA.p2 + shift, rt, numLanes))
+	// 縦断の分類は地形を参照して決まる。ここでは高さから推定せず、新設した子にだけ引き継ぐ。
+	const auto splitChild = [&](int reuse, int from, int to, Vec3 ctrlA, Vec3 ctrlB)
 	{
-		if (reuseA<0 || getEdge(*eidA)->totalWidth()<tmpl.totalWidth()) applyEdgeTemplate(*eidA, tmpl);
-		if (RoadEdge* ea = getEdge(*eidA))
+		if (reuse >= 0)
 		{
-			ea->edgeState             = tmpl.edgeState;
-			ea->constructionStartTime = tmpl.constructionStartTime;
-			ea->useElevation          = tmpl.useElevation;
-			ea->designGrade = tmpl.designGrade;
-			ea->leveeRoad = tmpl.leveeRoad;
+			// 重複道路の幅員統合は同じ高さ区分の明かり区間に限り、トンネルや軌道の断面は残す。
+			const auto& existing = *getEdge(reuse);
+			if (!existing.tunnel && !tmpl.tunnel && existing.useElevation == tmpl.useElevation
+				&& !existing.hasRailLanes() && !tmpl.hasRailLanes() && existing.totalWidth() < tmpl.totalWidth())
+			{
+				applyEdgeTemplate(reuse, tmpl);
+				rebuildNodeConnectivity(from, to);
+			}
+			return reuse;
 		}
-		newEidA = *eidA;
-	}
 
-	if (auto eidB = reuseB>=0 ? Optional<int>{reuseB} : addEdge(midNodeId, origNodeB, bezB.p1 + shift, bezB.p2, rt, numLanes))
-	{
-		if (reuseB<0 || getEdge(*eidB)->totalWidth()<tmpl.totalWidth()) applyEdgeTemplate(*eidB, tmpl);
-		if (RoadEdge* eb = getEdge(*eidB))
-		{
-			eb->edgeState             = tmpl.edgeState;
-			eb->constructionStartTime = tmpl.constructionStartTime;
-			eb->useElevation          = tmpl.useElevation;
-			eb->designGrade = tmpl.designGrade;
-			eb->leveeRoad = tmpl.leveeRoad;
-		}
-		newEidB = *eidB;
-	}
+		const auto id = addEdge(from, to, ctrlA, ctrlB, rt, numLanes);
+		if (!id) { return -1; }
+		applyEdgeTemplate(*id, tmpl);
+		auto& child = *getEdge(*id);
+		child.edgeState = tmpl.edgeState;
+		child.constructionStartTime = tmpl.constructionStartTime;
+		child.useElevation = tmpl.useElevation;
+		child.tunnel = tmpl.tunnel;
+		child.designGrade = tmpl.designGrade;
+		child.leveeRoad = tmpl.leveeRoad;
+		return *id;
+	};
+	const int newEidA = splitChild(reuseA, origNodeA, midNodeId, bezA.p1, bezA.p2 + shift);
+	const int newEidB = splitChild(reuseB, midNodeId, origNodeB, bezB.p1 + shift, bezB.p2);
 
 	const float scaled=t*CubicBezier::SAMPLES;
 	const int sample=Min(static_cast<int>(scaled),CubicBezier::SAMPLES-1);
