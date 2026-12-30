@@ -176,6 +176,11 @@ private:
 	LaneVehicleIndex m_laneTraffic;
 	HashTable<int, size_t> m_vehicleIndices;
 	HashSet<int> m_localSpawnSet;
+	/// @brief 車線ごとの停止列。旅行時間を平滑化し赤信号のたびに経路が反転するのを防ぐ。
+	struct LaneQueue { float meters=0, delay=0; int count=0; };
+	HashTable<uint64,LaneQueue> m_queues;
+	double m_queueTimer=0;
+	void reportQueues(double dt,const RoadNetwork& network);
 	bool assignBuildingGoal(Vehicle& vehicle, const SimGraph& graph);
 	int m_localTrafficTarget = 0;
 	PopulationStats m_populationStats;

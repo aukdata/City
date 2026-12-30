@@ -72,6 +72,10 @@ void SimThread::run()
 				{
 					handleNetworkUpdate(r);
 				}
+				else if constexpr (std::is_same_v<T, QueueUpdate>)
+				{
+					for (const auto& lane : r.lanes) { m_graph.setQueueDelay(lane.edge,lane.lane,lane.seconds); }
+				}
 			}, req);
 		}
 

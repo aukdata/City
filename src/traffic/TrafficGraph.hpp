@@ -97,6 +97,9 @@ public:
 	/// @brief 交差点ノード移動後に、接続エッジの Forward 辺だけを局所更新する
 	void updateMovedIntersectionNode(const SimGraph& graph, const Array<int>& dirtyNodeIds);
 
+	/// @brief 車線別の待ち時間を双方向探索に反映する。自由走行時の費用は変更しない。
+	void setQueueDelay(int edgeId,int lane,float seconds);
+
 	/// @brief 出発 LaneNode から目標エッジへの経路を探索する
 	PathResult dijkstra(int startLaneNodeId, int goalEdgeId, int goalLane = -1) const;
 

@@ -301,6 +301,20 @@ void TrafficGraph::updateForwardCost(int entry,int exit,float cost)
 	}
 }
 
+void TrafficGraph::setQueueDelay(int edgeId,int lane,float seconds)
+{
+	const int entry=entryNodeId(edgeId,lane);
+	const auto* node=getLaneNode(entry);
+	if (!node) { return; }
+	for (const auto& link : node->outgoing)
+	{
+		if (link.type!=GraphEdgeType::Forward) { continue; }
+		// 経路探索用の往復の配列だけを更新し、同じ待ち時間が重複加算されるのを防ぐ。
+		updateForwardCost(entry,link.toNodeId,link.cost+Max(0.f,seconds));
+		break;
+	}
+}
+
 // ===== dijkstra =====
 
 PathResult TrafficGraph::dijkstra(int startLaneNodeId, int goalEdgeId, int goalLane) const

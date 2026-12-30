@@ -104,6 +104,7 @@ void VehicleManager::init(const SimGraph& simGraph, const RoadNetwork& network, 
 	m_busReturns.clear(); m_busMerges.clear(); m_busArrivals.clear();
 	m_pedestrianCrossings.clear();
 	m_crossingSections.clear();
+	m_queues.clear(); m_queueTimer=0;
 	m_waitingPassengerCount=0;
 	m_spawnCredit = GenerationSettings::get().traffic_burst;
 	if (m_world) { m_buildingAccess.rebuild(*m_world, network, simGraph); }
@@ -339,6 +340,7 @@ void VehicleManager::update(double dt, GameTime gameNow,
 		bus.id=id; bus.type=VehicleType::Bus; bus.currentEdge=exit.edgeId; bus.arcPos=exit.arc;
 		m_laneTraffic.reserve(bus,exit.lane);
 	}
+	reportQueues(dt,network);
 	replenishTraffic(dt, simGraph, network, visibleEdges);
 
 	if (m_lightsDirty)
@@ -1295,6 +1297,38 @@ bool VehicleManager::hasConflictingTraffic(const Vehicle& v, int nodeId,
 		}
 	}
 	return false;
+}
+
+/// @brief 実際に止まっている車の台数と列の長さから、方向別の遅れを見積もる。
+void VehicleManager::reportQueues(double dt,const RoadNetwork& network)
+{
+	if (dt<=0 || (m_queueTimer-=dt)>0) { return; }
+	m_queueTimer=8.;
+	for (const auto& car : m_vehicles)
+	{
+		if (car.location!=VehicleLocation::OnLane || car.speed>1.f || car.currentEdge<0 || car.tripCompleted) { continue; }
+		auto& queue=m_queues[LaneVehicleIndex::key(car.currentEdge,car.currentLane)];
+		queue.meters+=static_cast<float>(TrafficSpawn::vehicleLength(car.type))+1.8f;
+		++queue.count;
+	}
+	QueueUpdate update;
+	Array<uint64> expired;
+	for (auto& [key,queue] : m_queues)
+	{
+		const int edge=static_cast<int>(key>>32),lane=static_cast<int>(static_cast<uint32>(key));
+		const auto* road=network.getEdge(edge);
+		// 車列の発進に要する時間に、列が前の交差点まで伸びた場合の信号待ちを加える。
+		const float usable=road ? Max(7.f,road->length-road->cutoffA-road->cutoffB) : 7.f;
+		const float spill=Clamp((queue.meters/usable-.45f)/.40f,0.f,1.f);
+		const float delay=2.2f*queue.count+spill*24.f;
+		const float previous=queue.delay;
+		queue.delay=.6f*previous+.4f*delay;
+		queue.meters=0; queue.count=0;
+		if (!road || queue.delay<.7f) { queue.delay=0; expired << key; }
+		if (queue.delay>0 || previous>0) { update.lanes << QueueUpdate::LaneWait{edge,lane,queue.delay}; }
+	}
+	for (const uint64 key : expired) { m_queues.erase(key); }
+	if (!update.lanes.isEmpty()) { m_pendingRequests << SimRequest{std::move(update)}; }
 }
 
 // ===== 経路リクエスト =====
