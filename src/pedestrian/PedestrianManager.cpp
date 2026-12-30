@@ -1,6 +1,7 @@
 ﻿#include "PedestrianManager.hpp"
 #include "../gen/GenerationSettings.hpp"
 #include "../railway/RailTimetable.hpp"
+#include "../time/GameClock.hpp"
 #include "../debug/DebugLog.hpp"
 
 uint64 PedestrianManager::pairKey(int first, int second)
@@ -509,6 +510,28 @@ void PedestrianManager::chooseTrip(Pedestrian& person)
 		}
 		releaseSpace(person);
 	}
+	if (person.workplace>=0 && person.origin==person.residence)
+	{
+		const auto job=m_walk.siteIndex(person.workplace);
+		const auto* garage=homeSpace(person.household);
+		if (job && garage && m_carsEnabled && !m_nearLots[*job].isEmpty() &&
+			m_walk.nodes()[person.node].component==m_walk.nodes()[m_walk.sites()[*job].node].component)
+		{
+			if (m_homeCars.at(person.household).state!=GarageState::Parked)
+			{
+				person.readyAt=m_now+15;
+				return;
+			}
+			if (beginTrip(person.id,person.workplace,PedestrianTripMode::Car))
+			{
+				person.nextShift=m_now+GameClock::kSecondsPerGameDay;
+				return;
+			}
+		}
+		person.workplace=-1;
+	}
+	// 駐車できず徒歩で出勤したときにも自宅へ戻る。
+	if (person.origin==person.workplace && beginTrip(person.id,person.residence,PedestrianTripMode::Walk)) { return; }
 	if (visitPlaza(person,*source)) { return; }
 	if (!m_busLines.empty() && chooseBusTrip(person)) { return; }
 	const int component = m_walk.nodes()[person.node].component;

@@ -33,6 +33,8 @@ enum class PedestrianState : uint8
 struct Pedestrian
 {
 	int id = -1, node = -1, carrier = -1;
+	int64 workplace=-1; ///< 自家用車で通う駅前の店・事業所。閉店や改築時には解除する。
+	double nextShift=0; ///< 次に自宅から通勤する時刻。
 	int64 residence=-1; ///< 入居時の住宅。立ち寄り先を自宅の車庫として扱わない。
 	int64 household=-1; ///< 戸建ては住宅単位、集合住宅は入居世帯ごとに車を所有する。
 	int64 garageKey(int64 site) const { return site==residence ? household : site; }

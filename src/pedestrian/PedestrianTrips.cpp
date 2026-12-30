@@ -220,6 +220,17 @@ void PedestrianManager::finish(Pedestrian& person)
 	person.carrier = -1;
 	person.route = {};
 	person.state = PedestrianState::Inside;
+	// 勤務中は車室を保持し、帰宅後は次の出勤まで自宅で過ごす。
+	if (person.workplace>=0 && person.origin==person.workplace)
+	{
+		person.readyAt=m_now+300.+random()%210;
+		return;
+	}
+	if (person.workplace>=0 && person.origin==person.residence)
+	{
+		person.readyAt=Max(m_now+150.,person.nextShift);
+		return;
+	}
 	// 買い物中は車を置いたまま滞在し、帰りに同じ車を取りに戻る。
 	const bool shopping = person.mode == PedestrianTripMode::DriveAndWalk && person.space >= 0;
 	person.readyAt = m_now + (person.bus>=0 ? 90. + random()%180 : shopping ? 240. + random() % 660

@@ -336,7 +336,13 @@ void PedestrianManager::updateGarages(VehicleManager& vehicles)
 			}
 		}
 		for (const int64 key : removed) { m_homeCars.erase(key); }
-		for (const auto& resident : m_people)
+		// 新たに車を持った世帯の一部は、駅前の同じ勤務先へ繰り返し通う。
+		HashTable<int64,int> staff;
+		for (const auto& person : m_people)
+		{
+			if (person.workplace>=0) { ++staff[person.workplace]; }
+		}
+		for (auto& resident : m_people)
 		{
 			if (m_homeCars.contains(resident.household)) { continue; }
 			const auto site=m_walk.siteIndex(resident.residence);
@@ -354,11 +360,30 @@ void PedestrianManager::updateGarages(VehicleManager& vehicles)
 			car.id=vehicles.reserveVehicleId();
 			car.type=resident.id%5<2 ? VehicleType::KeiCar : VehicleType::PassengerCar;
 			car.distance=spot->length;
+			const auto& home=m_walk.sites()[*site];
+			const auto shops=m_stationShops.find(m_walk.nodes()[home.node].component);
+			const uint32 choice=buildingLayoutHash(resident.id,static_cast<int>(home.key));
+			if (shops==m_stationShops.end() || choice%100>=35 || resident.workplace>=0 ||
+				resident.origin!=resident.residence || resident.state!=PedestrianState::Inside) { continue; }
+			// 徒歩で済むごく近所は除外。小さい店に運転者が集中しないよう建物ごとに人数を限る。
+			const auto& jobs=shops->second;
+			for (int i=0;i<16;++i)
+			{
+				const auto& job=m_walk.sites()[jobs[buildingLayoutHash(resident.id,i)%jobs.size()]];
+				const auto type=job.vehicle.type;
+				const int limit=type==BuildingType::OfficeTower ? 8 : type==BuildingType::Office ? 3 : 1;
+				if (!InRange(job.entrance.distanceFromSq(home.entrance),Square(320.),Square(1450.))
+					|| staff[job.key]>=limit) { continue; }
+				resident.workplace=job.key;
+				resident.readyAt=m_now+(choice/100)%95;
+				++staff[job.key];
+				break;
+			}
 		}
 		size_t stationLeases=0;
 		for (const int64 key : m_leasedSpaces) { if (m_walk.spaces().at(key).station>=0) { ++stationLeases; } }
-		DBG_LOG(U"[HomeGarage] connected={} households={} monthly={} stationLeases={} time={:.1f}"_fmt(
-			garages.size(),m_homeCars.size(),m_leasedSpaces.size(),stationLeases,m_now));
+		DBG_LOG(U"[HomeGarage] connected={} households={} monthly={} stationLeases={} workplaces={} time={:.1f}"_fmt(
+			garages.size(),m_homeCars.size(),m_leasedSpaces.size(),stationLeases,staff.size(),m_now));
 	}
 	for (auto& [key,car] : m_homeCars)
 	{
@@ -695,7 +720,10 @@ bool PedestrianManager::driveToLot(Pedestrian& person, VehicleManager& vehicles,
 			if (m_spaceOwners.contains(key) || m_leasedSpaces.contains(key)) { continue; }
 			if (walk+m_walk.spaces().at(key).walkToGate<=275.) { ++available; }
 		}
-		if (available) { candidates.emplace_back((walk+40.)/std::sqrt(available),lot,walk); }
+		if (!available) { continue; }
+		// 勤務先が駅前なら、長時間置ける高架下の共用枠を優先する。満車時には近所の空きも探す。
+		const bool commute=person.destination==person.workplace && m_walk.spaces().at(keys.front()).station>=0;
+		candidates.emplace_back((walk+40.)*(commute ? .45 : 1.)/std::sqrt(available),lot,walk);
 	}
 	candidates.sort();
 	for (const auto& [score,lot,walk] : candidates)
@@ -717,6 +745,11 @@ bool PedestrianManager::driveToLot(Pedestrian& person, VehicleManager& vehicles,
 			person.carrier=person.parkedVehicle=*car;
 			person.state=PedestrianState::RidingCar;
 			++m_stats.boardedCars;
+			if (person.destination==person.workplace && person.id<500)
+			{
+				DBG_LOG(U"[StationCommute] depart person={} car={} home={} work={} station={} space={} time={:.1f}"_fmt(
+					person.id,*car,person.residence,person.workplace,space.station,key,m_now));
+			}
 			if (m_stats.boardedCars<=25)
 			{
 				DBG_LOG(U"[StreetParking] drive person={} car={} edge={} gate={} space={} time={:.1f}"_fmt(
