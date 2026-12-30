@@ -119,6 +119,17 @@ bool GuideSignStorage::writeJson(const FilePath& path, const RoadNetwork& networ
 		signs.push_back(signToJson(g));
 		++savedCount;
 	}
+	// IC 等、地区から再構築できない行先だけを任意項目として残す。旧版の signs と count は維持する。
+	for (const auto& destination : network.namedDestinations())
+	{
+		if (destination.fromDistrict || !network.getNode(destination.nodeId)) { continue; }
+		JSON entry;
+		entry[U"nodeId"] = destination.nodeId;
+		entry[U"name"] = destination.name;
+		entry[U"reading"] = destination.reading;
+		entry[U"tier"] = static_cast<int>(destination.tier);
+		root[U"destinations"].push_back(entry);
+	}
 	root[U"signs"]  = signs;
 	root[U"count"]  = savedCount;
 	return root.save(path);
@@ -129,6 +140,16 @@ bool GuideSignStorage::readJson(const FilePath& path, RoadNetwork& network)
 	// 保存ファイルから看板配置を読み戻し、既存 ID を保ったままネットワークへ追記する。
 	const JSON root = JSON::Load(path);
 	if (!root) return false;
+	if (root.hasElement(U"destinations"))
+	{
+		for (const auto& [key, entry] : root[U"destinations"])
+		{
+			const int id = entry[U"nodeId"].getOr<int>(-1);
+			if (!network.getNode(id) || network.getDestinationName(id)) { continue; }
+			const int tier = Clamp(entry[U"tier"].getOr<int>(2), 0, 2);
+			network.addNamedDestination(id, entry[U"name"].getOr<String>(U""), entry[U"reading"].getOr<String>(U""), static_cast<uint8>(tier));
+		}
+	}
 	for (const auto& [key, val] : root[U"signs"])
 	{
 		const auto g = signFromJson(val);

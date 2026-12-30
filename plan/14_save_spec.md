@@ -54,14 +54,14 @@ saves/
 - `global/construction_clearance.json`
   - 撤去済みセルの記録。v4以降は地形・セルへ再適用しない
 - `global/guide_signs.json`
-  - **手動編集された案内標識のみ**
+  - 手動配置・編集した案内板と高速の自由配置板。地区情報から復元できない IC 等の行先は任意項目 `destinations` に保存する（[案内標識 §5](21_guide_sign_spec.md)）。
   - 自動生成案内標識はロード後に再計算
 - `chunks/{cx}_{cy}/terrain.bin`
   - `gridSize(int32)` + `float` ハイトマップ配列
 
 ### 0.3 ロード時に再構築している内容
 
-- `NamedDestination` と自動案内標識
+- 地区の `NamedDestination` と、登録行先を使う自動案内標識
 - v4以降の道路は保存したcutoff・ノード種別・接続順序・信号配置・道路標識・施工時間/費用/延長を維持し、レーン接続パス等の派生情報だけを再構築
 - v1–v3の自動道路標識・建物・ゾーンは従来の再生成経路を維持
 - v4以降の建物・ゾーン・敷地は `global/development.bin` から復元し、初期生成・敷地生成・角度移行・施工地形再適用を実行しない

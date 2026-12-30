@@ -1,5 +1,7 @@
 ﻿#include "TestCases.hpp"
 #include "TestRunner.hpp"
+#include "JunctionGuideTests.hpp"
+#include "src/asset/AssetRegistrar.hpp"
 #include "src/road/RoadNetwork.hpp"
 #include "src/railway/TrainNetwork.hpp"
 #include "src/sim/SimGraph.hpp"
@@ -440,6 +442,62 @@ void registerRoadIntegrityTests(TestRunner& runner)
 		report << U"cutA={} cutB={} repaired={}"_fmt(network.getEdge(a)->cutoffB,network.getEdge(b)->cutoffA,layout.repaired);
 		context.expect(network.getEdge(a)->cutoffB > network.getEdge(b)->totalWidth()*.5f+4.0f,U"The narrow approach leaves room for the wider road's inner corner");
 		context.expect(!layout.repaired,U"A simple right angle has a valid junction outline without polygon repair");
+	});
+	runner.add(U"RoadIntegrity.GuideSigns105", JunctionGuideTests::rows);
+	runner.add(U"RoadIntegrity.GuideSignsStages", JunctionGuideTests::stages);
+	runner.add(U"RoadIntegrity.GuideSignsSplitAndSave", JunctionGuideTests::splitAndSave);
+	runner.add(U"RoadIntegrity.GuideSignsRouting", JunctionGuideTests::routing);
+	runner.add(U"RoadIntegrity.GuideSignsExclusions", JunctionGuideTests::exclusions);
+	runner.add(U"RoadIntegrity.GuideSignsPanels", [](TestContext& context)
+	{
+		// 実機で通常の板面合成を通し、縮小前の板ごとに文字と図の重なりを点検できるようにする。
+		const FilePath directory = FileSystem::CurrentDirectory();
+		struct RestoreDirectory
+		{
+			FilePath path;
+			~RestoreDirectory() { FileSystem::ChangeCurrentDirectory(path); }
+		} restore{ directory };
+		FileSystem::ChangeCurrentDirectory(directory + U"../../App/");
+		RegisterAssets();
+		context.expect(!TextureAsset(Asset::NationalRoadSign).isEmpty(), U"National route shield texture is available");
+		const Font japanese{ FontMethod::MSDF, 48, Typeface::CJK_Regular_JP, FontStyle::Bold };
+		const Font latin{ FontMethod::MSDF, 48, Typeface::Bold };
+		JunctionGuideTests::Crossing small{ 2, true }, wide{ 4 };
+		wide.roads.addRoute(RoadRouteKind::NationalRoute, U"国道19号", { wide.straight }, 19);
+		const auto simple = small.signs(), stages = wide.signs();
+		context.expect(!simple.empty() && stages.size() == 3, U"All four guide board examples exist");
+		if (simple.empty() || stages.size() != 3) { return; }
+		FileSystem::CreateDirectories(directory + U"Screenshot");
+		const auto capture = [&](const GuideSignPlacement& sign, StringView label)
+		{
+			const auto board = GuideSign::computeBoardSizeFor(sign);
+			const Size size = GuideSign::guideSignTexSize(board.width, board.height);
+			const RenderTexture target{ size };
+			{
+				const ScopedRenderTarget2D scope{ target.clear(ColorF{ 0.0 }) };
+				GuideSign::renderContents(sign, size, japanese, latin);
+			}
+			Graphics2D::Flush();
+			Image image;
+			target.readAsImage(image);
+			context.expect(image.size() == size && image.save(directory + U"Screenshot/junction_sign_{}.png"_fmt(label)), U"Guide sign image saved");
+			if (image.size() != size) { return; }
+			int white = 0, blue = 0;
+			for (int y = size.y / 10; y < size.y * 9 / 10; ++y)
+			{
+				for (int x = size.x / 10; x < size.x * 9 / 10; ++x)
+				{
+					const auto pixel = image[y][x];
+					white += pixel.r > 210 && pixel.g > 210 && pixel.b > 210;
+					blue += pixel.r < 50 && pixel.g < 125 && pixel.b > 140;
+				}
+			}
+			context.expect(white > size.x * size.y / 100 && blue > size.x * size.y / 4, U"Board interior contains white artwork and blue background");
+		};
+		capture(simple.front(), U"105");
+		capture(stages[0], U"108_2");
+		capture(stages[1], U"108");
+		capture(stages[2], U"106");
 	});
 	runner.add(U"RoadIntegrity.GuideSignsAvoidJunctions", [](TestContext& context)
 	{

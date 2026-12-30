@@ -192,8 +192,27 @@ int RoadNetwork::splitEdgeAtParameter(int edgeId, float t, int existingNodeId)
 	}
 	for (const int id : retainedGuides)
 	{
-		auto* sign=getGuideSign(id);if (!sign) continue;
-		sign->parentEdgeId=sign->nodeEndId==origNodeB?newEidB:newEidA;
+		auto* sign = getGuideSign(id);
+		if (!sign) { continue; }
+		// nodeEndId は車両の出発側。元の柱の弧長で所属を選んでから、子の切り口基準に戻す。
+		const bool forward = sign->nodeEndId == origNodeA;
+		const float arc = forward ? tmpl.cutoffA + sign->arcOffset : bez.totalLength - tmpl.cutoffB - sign->arcOffset;
+		const bool before = arc <= splitArc;
+		const auto* child = getEdge(before ? newEidA : newEidB);
+		if (!child) { continue; }
+		const bool reversed = child->nodeA != (before ? origNodeA : midNodeId);
+		const float along = before ? arc : arc - splitArc;
+		const float childArc = Clamp(reversed ? child->length - along : along, 0.0f, child->length);
+		sign->parentEdgeId = child->id;
+		sign->nodeEndId = forward != reversed ? child->nodeA : child->nodeB;
+		sign->arcOffset = forward != reversed ? childArc - child->cutoffA : child->length - child->cutoffB - childArc;
+		if (reversed)
+		{
+			sign->lateralOffset = -sign->lateralOffset;
+			std::swap(sign->gantryLeft, sign->gantryRight);
+			sign->gantryLeft = -sign->gantryLeft;
+			sign->gantryRight = -sign->gantryRight;
+		}
 	}
 	for (const auto& sign : tmpl.signs)
 	{

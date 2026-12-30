@@ -232,7 +232,9 @@ struct RoadSignPlacement
 enum class GuideSignKind : uint8
 {
 	DirectionDistance,   ///< 106: 矢印 + (地名, 距離km) × 1〜3
-	DirectionArrow,      ///< 108の2: (地名, 方向矢印) × 2〜3（交差点手前・Phase2）
+	DirectionArrow,      ///< 108の2: 交差点の方面・方向
+	JunctionDistance,    ///< 105: 方向別の地名・距離（既存の保存値 0, 1 を維持）
+	Advance,             ///< 108: 交差点までの距離を併記する予告
 };
 
 /// @brief 看板要素の種別
@@ -246,6 +248,7 @@ enum class SignElementKind : uint8
 	DestDistance, ///< 距離数字のみ表示、地名は参照保持
 	Panel,        ///< 角丸の板（地色 fill・縁/文字色 ink・文字 text）。番号枠・路線名・区分線に使う
 	Icon,         ///< 休憩施設のマーク。text は parking / fuel / meal / cup / info、scale は盤面高さに対する高さ、fill は抜きの色
+	PrefectureRouteNumber, ///< 都道府県道番号（六角形）。value に登録番号を格納
 };
 
 struct SignElement
@@ -262,7 +265,7 @@ struct SignElement
 	float arrowLength = 0.0f;  ///< 矢印全長 [px]（始点から矢頭先端まで）
 	float value       = 0.0f;  ///< DestDistance: km 値
 	// Panel 用（Text・Arrow も ink で色を変えられる）
-	float boxW = 0.0f;         ///< 板の幅（盤面幅に対する比）
+	float boxW = 0.0f;         ///< 板の幅（盤面幅に対する比）。Text / DestName では正のとき最大幅
 	float boxH = 0.0f;         ///< 板の高さ（盤面高さに対する比）。Text では読みの字高の比（0 なら 0.42）
 	ColorF ink{ 1, 1, 1, 1 };  ///< 文字・矢印・縁の色
 	ColorF fill{ 0, 0, 0, 0 }; ///< Panel の地色（alpha 0 なら塗らず ink の縁だけ）

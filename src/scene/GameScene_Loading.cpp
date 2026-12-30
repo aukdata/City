@@ -158,6 +158,8 @@ void GameScene::initNewGame()
 		RoadHierarchy::setSideStreetStops(m_network);
 		StationCrossings::install(m_network, m_trainNetwork.nodes());
 		m_network.recomputeAllAutoSigns();
+		// 完成した車線接続、信号柱、小型標識に合わせて一般道の案内を確定する。
+		registerGuideDestinations();
 		stage(U"final lane connections");
 		// 送電線は建物の配置後に、道路・建物・水面を避けて鉄塔を立てる。
 		setLoadingStatus(U"送電線を配置中...");

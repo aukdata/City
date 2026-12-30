@@ -312,10 +312,6 @@ void GameScene::postProcessRoads()
 		}
 		DBG_LOG(U"[RoadGroundAudit] elevated={} belowTwoMeters={} buried={}"_fmt(elevated,low,buried));
 	}
-	registerGuideDestinations();
-	DebugLog::print(U"[PostProcess] registerGuideDestinations: {:.0f}ms"_fmt(step.msF()));
-	step.restart();
-
 	// 初期生成された道路はすべて建設済み（供用中）とする
 	for (const auto& edge : m_network.edges())
 	{
@@ -333,14 +329,14 @@ void GameScene::generateExpressways()
 	setLoadingStatus(U"高速道路生成中");
 	const Stopwatch timer{ StartImmediately::Yes };
 	const auto summary = ExpresswayNetwork::generate(getData().seed, m_world, m_network, m_districts);
-	if (summary.lines > 0) { m_network.recomputeAllAutoGuideSigns(); }
 	DebugLog::print(U"[Phase4] 高速道路: 路線={} 延長={:.1f}km IC={} JCT={} ({:.0f}ms)"_fmt(
 		summary.lines, summary.lengthKm, summary.interchanges, summary.junctions, timer.msF()));
 }
 
 void GameScene::registerGuideDestinations()
 {
-	// 地区データを道路ノード上の目的地辞書へ写し替え、自動案内標識の再生成まで一気に行う。
+	// 高速生成または保存ファイルから登録された IC 等の行先は、地区の再構築後に戻す。
+	const auto terminals = m_network.namedDestinations();
 	m_network.clearNamedDestinations();
 
 	const auto tierOf = [](MapGenerator::SettlementKind t) -> uint8 {
@@ -356,32 +352,46 @@ void GameScene::registerGuideDestinations()
 	int registered = 0;
 	for (const auto& s : m_districts)
 	{
-		if (s.name.isEmpty()) continue;
+		if (s.name.isEmpty()) { continue; }
 
-		// 地区中心から最寄り RoadNode を線形検索
+		// 徒歩専用道や高速本線を地区の到着地にしない。
 		const Vec3 target{ s.center.x, 0.0, s.center.y };
-		int   bestNode = -1;
-		float bestDistSq = std::numeric_limits<float>::max();
+		constexpr float kDistrictAccessLimit_m = 1500.0f;
+		int bestNode = -1;
+		float bestDistSq = kDistrictAccessLimit_m * kDistrictAccessLimit_m;
 		for (const auto& n : m_network.nodes())
 		{
 			if (n.id < 0 || n.attachments.isEmpty()) { continue; }
 			const float dx = static_cast<float>(n.position.x - target.x);
 			const float dz = static_cast<float>(n.position.z - target.z);
 			const float d2 = dx * dx + dz * dz;
-			if (d2 < bestDistSq)
+			if (d2 > bestDistSq || (d2 == bestDistSq && n.id >= bestNode)) { continue; }
+			if (!n.attachments.any([&](const EdgeAttachment& arm)
 			{
-				bestDistSq = d2;
-				bestNode = n.id;
-			}
+				const auto* road = m_network.getEdge(arm.edgeId);
+				return road && !road->farmAccess && road->hasRoadLanes() && road->isRoadbedBuilt()
+					&& (road->roadType == RoadType::Arterial || road->roadType == RoadType::LocalRoad)
+					&& (road->edgeState == EdgeState::Open || road->edgeState == EdgeState::Existing);
+			})) { continue; }
+			bestDistSq = d2;
+			bestNode = n.id;
 		}
-		if (bestNode < 0) continue;
+		if (bestNode < 0) { continue; }
 
-		m_network.addNamedDestination(bestNode, s.name, s.reading, tierOf(s.kind));
+		m_network.addNamedDestination(bestNode, s.name, s.reading, tierOf(s.kind), true);
 		++registered;
 	}
 
+	for (const auto& terminal : terminals)
+	{
+		if (!terminal.fromDistrict && m_network.getNode(terminal.nodeId) && !m_network.getDestinationName(terminal.nodeId))
+		{
+			m_network.addNamedDestination(terminal.nodeId, terminal.name, terminal.reading, terminal.tier);
+		}
+	}
+	const Stopwatch timer{ StartImmediately::Yes };
 	m_network.recomputeAllAutoGuideSigns();
-	DebugLog::print(U"[GuideSign] {} 地区を登録, 案内標識自動生成完了"_fmt(registered));
+	DebugLog::print(U"[GuideSign] {} 地区を登録, 案内標識自動生成完了 ({:.0f}ms)"_fmt(registered, timer.msF()));
 }
 
 void GameScene::addDistricts(const Array<MapGenerator::Settlement>& newDistricts)

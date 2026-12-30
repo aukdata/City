@@ -229,6 +229,8 @@ public:
 	/// @brief 節点を起点とする自動案内標識を求める。登録はしない。
 	Array<GuideSignPlacement> inferAutoGuideSigns(const RoadNode& node, const GuideSign::AutoPlacementClearance& clearance, const GuideSign::DestinationRouter* router) const;
 	void recomputeAutoGuideSignsForNode(int nodeId, const GuideSign::AutoPlacementClearance* clearance = nullptr);
+	/// @brief 隣接する交差点の案内を、経路表と占有範囲を共有してまとめて更新する。
+	void recomputeAutoGuideSignsForNodes(const HashSet<int>& nodeIds, const GuideSign::AutoPlacementClearance* clearance = nullptr);
 
 	/// @brief 全エッジの自動生成 GuideSign を再構築する
 	void recomputeAllAutoGuideSigns();
@@ -277,11 +279,12 @@ public:
 		int    nodeId;
 		String name;
 		String reading;  ///< ローマ字（空なら非表示）
-		uint8  tier;     ///< 0=城下町 1=宿場町 2=農村（優先度）
+		uint8  tier;     ///< 0=都市 1=町・IC 2=集落（優先度）
+		bool fromDistrict = false; ///< 地区から再構築できる地名。独自登録の行先だけを保存する
 	};
 
 	/// @brief 名称付き目的地を登録する
-	void addNamedDestination(int nodeId, const String& name, const String& reading, uint8 tier);
+	void addNamedDestination(int nodeId, const String& name, const String& reading, uint8 tier, bool fromDistrict = false);
 
 	/// @brief 登録済み目的地をすべてクリアする
 	void clearNamedDestinations();

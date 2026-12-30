@@ -183,6 +183,7 @@
     <ClCompile Include="..\src\debug\CommandExecution.cpp" />
     <ClCompile Include="..\src\save\ChunkDevelopmentStorage.cpp" />
     <ClCompile Include="..\src\save\RoadBinary.cpp" />
+    <ClCompile Include="..\src\save\GuideSignStorage.cpp" />
     <ClCompile Include="..\src\road\RoadPlanDraft.cpp" />
     <ClCompile Include="..\src\road\RoadPlanConstruction.cpp" />
     <ClCompile Include="..\src\road\PierLayout.cpp" />
@@ -481,6 +482,7 @@
   <ItemGroup>
     <ClInclude Include="TestCases.hpp" />
     <ClInclude Include="TestRunner.hpp" />
+    <ClInclude Include="JunctionGuideTests.hpp" />
     <ClInclude Include="..\src\save\SaveResult.hpp" />
     <ClInclude Include="..\src\save\SaveTransaction.hpp" />
     <ClInclude Include="stdafx.h" />
