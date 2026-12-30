@@ -834,32 +834,35 @@ void PedestrianNetwork::rebuild(
 			const int gate=addNode(ground(yard.gate));
 			addLink({gate,sidewalk});
 			int bay=0;
-			for (const Vec2 spot : yard.spaces(piers))
+			const auto layout=yard.layout(piers);
+			const auto onGround=[&](Vec2 p) { return ground(layout.toStation(p)); };
+			for (const auto& stall : layout.spaces)
 			{
+				const Vec2 spot=stall.center;
 				ParkingSpace space;
 				space.key=(static_cast<int64>(station.id+1)<<32)+(lot<<16)+bay++;
 				space.station=station.id;
 				space.road={space.key,edge->id,lane,yard.arc,approach.xz(),BuildingType::Parking};
-				const double aisle=yard.aisle(spot.x);
+				const double aisle=stall.aisle;
 				// 出入口が同じ縦車路上にある区画は、横断車路まで行って折り返さない。
-				const bool straight=Abs(yard.gate.x-aisle)<.1;
-				const Vec2 turn{aisle,spot.y},cross{aisle,straight ? yard.gate.y : yard.crossLane(piers)};
+				const bool straight=Abs(layout.gate.x-aisle)<.1;
+				const Vec2 turn{aisle,spot.y},cross{aisle,straight ? layout.gate.y : layout.cross};
 				const double side=spot.x<aisle ? -1. : 1.;
 				Array<Vec3> controls{approach};
-				for (Vec2 point : {yard.gate,Vec2{yard.gate.x,cross.y},cross,turn,spot})
+				for (Vec2 point : {layout.gate,Vec2{layout.gate.x,cross.y},cross,turn,spot})
 				{
-					if (controls.back().distanceFrom(ground(point))>.05) { controls << ground(point); }
+					if (controls.back().distanceFrom(onGround(point))>.05) { controls << onGround(point); }
 				}
 				makeDrivePath(controls,space.path,space.length);
 				const double walkX=aisle+side*2.25;
 				const double walkZ=spot.y+(cross.y<spot.y ? -1.12 : 1.12);
-				space.node=addNode(ground({spot.x,walkZ}));
-				const int beside=addNode(ground({walkX,walkZ})),junction=addNode(ground({walkX,cross.y}));
+				space.node=addNode(onGround({spot.x,walkZ}));
+				const int beside=addNode(onGround({walkX,walkZ})),junction=addNode(onGround({walkX,cross.y}));
 				addLink({space.node,beside}); addLink({beside,junction});
 				// 入口の対岸からは駐車車両を横切らず、車路脇をコの字にたどる。
-				if (Abs(yard.gate.x-walkX)>3. && Abs(yard.gate.y-cross.y)>1.)
+				if (Abs(layout.gate.x-walkX)>3. && Abs(layout.gate.y-cross.y)>1.)
 				{
-					const int corner=addNode(ground({yard.gate.x,cross.y}));
+					const int corner=addNode(onGround({layout.gate.x,cross.y}));
 					addLink({junction,corner}); addLink({corner,gate});
 				}
 				else { addLink({junction,gate}); }

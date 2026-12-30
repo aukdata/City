@@ -52,41 +52,19 @@ struct StationYard
 		}
 		return nearGate;
 	}
-	/// @brief 左右の車室中心。広い用地では二つの車路を入口の横断通路で結ぶ。
-	Array<Vec2> spaces(const Array<Vec3>& piers) const
+	/// @brief 車路に合わせた座標。横向きのときだけ駅座標から90度回す。
+	struct Layout
 	{
-		Array<Vec2> result;
-		if (edgeId<0 || right-left<15.5 || end-start<10) { return result; }
-		constexpr double pitch=2.65;
-		const double cross=crossLane(piers);
-		const int rows=static_cast<int>((end-start-5.)/pitch);
-		for (int i=0;i<rows;++i)
-		{
-			const double z=(start+end)*.5+(i-(rows-1)*.5)*pitch;
-			for (int lane=0;lane<(twoAisles() ? 2 : 1);++lane)
-			{
-				const double x=aisle(lane ? right : left);
-				// 進入路・横断通路・縦車路に車幅と旋回の余裕を確保する。
-				const auto blocked=[&](Vec2 a,Vec2 b)
-				{
-					return piers.any([&](Vec3 p)
-					{
-						const double r=p.y+1.5;
-						return p.x>Min(a.x,b.x)-r && p.x<Max(a.x,b.x)+r && p.z>Min(a.y,b.y)-r && p.z<Max(a.y,b.y)+r;
-					});
-				};
-				if (blocked(curb,{gate.x,cross}) || blocked({gate.x,cross},{x,cross}) || blocked({x,cross},{x,z})) { continue; }
-				for (const double side : {-1.,1.})
-				{
-					if (Abs(cross-z)<4.6 && ((gate.x-x)*side>1 || (twoAisles() && (middle()-x)*side>1))) { continue; }
-					const double stall=x+side*5.3;
-					if (piers.any([&](Vec3 p) { return Abs(stall-p.x)<p.y+2.65 && Abs(z-p.z)<p.y+1.4; })) { continue; }
-					result << Vec2{stall,z};
-				}
-			}
-		}
-		return result;
-	}
+		struct Bay { Vec2 center; double aisle; };
+		Array<Bay> spaces;
+		Vec2 gate{};
+		double cross=0;
+		bool transverse=false;
+		Vec2 toStation(Vec2 p) const { return transverse ? Vec2{-p.y,p.x} : p; }
+	};
+	Layout layout(const Array<Vec3>& piers) const;
+private:
+	Layout rowsAlongTrack(const Array<Vec3>& piers) const;
 };
 
 /// @brief 高架下の駅ビル。改札・コンコース・店を線路の下に収める。位置は駅フレームの座標 [m]。

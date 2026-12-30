@@ -977,16 +977,19 @@ namespace RailFacilities
 				{
 					groundTile(geometry.parts[Asphalt],world,path,-2.65,2.65,z,Min(z+1,gate.distanceFrom(curb)),.09);
 				}
-				for (const Vec2 spot : yard.spaces(piers))
+				const auto layout=yard.layout(piers);
+				const RailwaySite::Frame row=layout.transverse ? RailwaySite::Frame{base.origin,-base.right,base.along} : base;
+				for (const auto& stall : layout.spaces)
 				{
-					const double side=spot.x<yard.aisle(spot.x) ? -1. : 1.;
+					const Vec2 spot=stall.center;
+					const double side=spot.x<stall.aisle ? -1. : 1.;
 					for (const double line : {spot.y-1.28,spot.y+1.28})
 					{
-						groundTile(geometry.parts[WhiteLine],world,base,spot.x-2.47,spot.x+2.47,line-.045,line+.045,.114);
+						groundTile(geometry.parts[WhiteLine],world,row,spot.x-2.47,spot.x+2.47,line-.045,line+.045,.114);
 					}
 					const double x=spot.x+side*1.78;
-					const double y=groundAt(world,base.point(x,0,spot.y))-base.origin.y;
-					box(geometry.parts[Concrete],base,{x,y+.17,spot.y},{.16,.16,1.58});
+					const double y=groundAt(world,row.point(x,0,spot.y))-base.origin.y;
+					box(geometry.parts[Concrete],row,{x,y+.17,spot.y},{.16,.16,1.58});
 				}
 			}
 		}

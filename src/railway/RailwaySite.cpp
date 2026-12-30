@@ -5,6 +5,62 @@
 #include "../gen/StationAccess.hpp"
 #include "../debug/DebugLog.hpp"
 
+/// @brief 側面に出入口がある横長の区画では、線路を横切る車路にすると橋脚の両側を使える。
+StationYard::Layout StationYard::layout(const Array<Vec3>& piers) const
+{
+	auto result=rowsAlongTrack(piers);
+	if (edgeId<0 || right-left<=end-start || (gate.x>left+.1 && gate.x<right-.1)) { return result; }
+	// 橋脚・道路端も同じ向きに回す。車室、出入りする車と歩行者のすべてが同じ配置を使う。
+	const StationYard rotated{start,end,-right,-left,{gate.y,-gate.x},{curb.y,-curb.x},edgeId,arc};
+	Array<Vec3> columns;
+	for (const Vec3 p : piers) { columns << Vec3{p.z,p.y,-p.x}; }
+	auto other=rotated.rowsAlongTrack(columns);
+	if (other.spaces.size()<=result.spaces.size()) { return result; }
+	other.transverse=true;
+	return other;
+}
+
+/// @brief 車路に沿って車室を並べる。狭い用地では入口の延長線から奥行きが取れる側だけに置く。
+StationYard::Layout StationYard::rowsAlongTrack(const Array<Vec3>& piers) const
+{
+	Layout result;
+	if (edgeId<0 || right-left<11. || end-start<10) { return result; }
+	const bool single=right-left<15.9;
+	if (single && gate.y>start+.1 && gate.y<end-.1) { return result; }
+	result.gate=gate;
+	result.cross=crossLane(piers);
+	constexpr double pitch=2.65;
+	const double cross=result.cross;
+	const int rows=static_cast<int>((end-start-5.)/pitch);
+	for (int i=0;i<rows;++i)
+	{
+		const double z=(start+end)*.5+(i-(rows-1)*.5)*pitch;
+		for (int lane=0;lane<(twoAisles() ? 2 : 1);++lane)
+		{
+			const double x=single ? Clamp(gate.x,left+3.,right-3.) : aisle(lane ? right : left);
+			// 進入路・横断通路・縦車路に車幅と旋回の余裕を確保する。
+			const auto blocked=[&](Vec2 a,Vec2 b)
+			{
+				return piers.any([&](Vec3 p)
+				{
+					const double r=p.y+1.5;
+					return p.x>Min(a.x,b.x)-r && p.x<Max(a.x,b.x)+r && p.z>Min(a.y,b.y)-r && p.z<Max(a.y,b.y)+r;
+				});
+			};
+			if (blocked(curb,{gate.x,cross}) || blocked({gate.x,cross},{x,cross}) || blocked({x,cross},{x,z})) { continue; }
+			for (const double side : {-1.,1.})
+			{
+				if (Abs(cross-z)<4.6 && ((gate.x-x)*side>1 || (twoAisles() && (middle()-x)*side>1))) { continue; }
+				const double stall=x+side*5.3;
+				if (stall<left+2.64 || stall>right-2.64) { continue; }
+				if (piers.any([&](Vec3 p) { return Abs(stall-p.x)<p.y+2.65 && Abs(z-p.z)<p.y+1.4; })) { continue; }
+				result.spaces << Layout::Bay{{stall,z},x};
+			}
+		}
+	}
+	return result;
+}
+
 namespace RailwaySite
 {
 	uint32 Arcade::tenant(int station,int index,double side) const
@@ -574,7 +630,7 @@ namespace RailwaySite
 						if (!clear) { continue; }
 						StationYard candidate=yard;
 						candidate.gate=gate; candidate.curb=curb; candidate.edgeId=edge.id; candidate.arc=arc;
-						const auto usable=candidate.spaces(piers).size();
+						const auto usable=candidate.layout(piers).spaces.size();
 						if (!usable) { continue; }
 						// 入口が橋脚の真横だと、横断通路を渡れず片側しか使えない。
 						const double score=cost+12./usable;
@@ -583,7 +639,7 @@ namespace RailwaySite
 				}
 				if (yard.edgeId<0) { trimApron(); }
 				DBG_LOG(U"[StationParking] station={} origin={} bounds=({:.1f},{:.1f},{:.1f},{:.1f}) gate={} edge={} spaces={}"_fmt(
-					record.id,base->origin,yard.left,yard.right,yard.start,yard.end,yard.gate,yard.edgeId,yard.spaces(piers).size()));
+					record.id,base->origin,yard.left,yard.right,yard.start,yard.end,yard.gate,yard.edgeId,yard.layout(piers).spaces.size()));
 			}
 		}
 	}
