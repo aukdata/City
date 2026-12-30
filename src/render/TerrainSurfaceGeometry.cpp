@@ -111,74 +111,12 @@ namespace TerrainSurfaceGeometry
 		else { polygon = std::move(unique); }
 	}
 
-	Array<TerrainClipVertex> clipPolygonByHeight(const Array<TerrainClipVertex>& polygon,
-	                                             float planeY, bool keepBelow)
+	/// @brief 境界をまたぐ辺だけ交点を作り、両側で同じ位置を共有する。許容幅を両側に足すと細い面が倍々に増える。
+	template<class Side>
+	static Array<TerrainClipVertex> clipPolygon(const Array<TerrainClipVertex>& polygon,const Side& side)
 	{
 		Array<TerrainClipVertex> out;
-		if (polygon.size() < 3) return out;
-
-		auto isInside = [&](const TerrainClipVertex& v)
-		{
-			return keepBelow
-				? (v.pos.y <= planeY + kTerrainClipEpsilon)
-				: (v.pos.y >= planeY - kTerrainClipEpsilon);
-		};
-
-		for (size_t i = 0; i < polygon.size(); ++i)
-		{
-			const TerrainClipVertex& curr = polygon[i];
-			const TerrainClipVertex& next = polygon[(i + 1) % polygon.size()];
-			const bool currInside = isInside(curr);
-			const bool nextInside = isInside(next);
-
-			if (currInside && nextInside)
-			{
-				out << next;
-				continue;
-			}
-
-			const float dy = static_cast<float>(next.pos.y - curr.pos.y);
-			if (Abs(dy) <= kTerrainClipEpsilon)
-			{
-				if (currInside && !nextInside)
-					out << curr;
-				continue;
-			}
-
-			const float t = Clamp(static_cast<float>((planeY - curr.pos.y) / dy), 0.0f, 1.0f);
-			const TerrainClipVertex hit = lerpClipVertex(curr, next, t);
-
-			if (currInside && !nextInside)
-			{
-				out << curr;
-				out << hit;
-			}
-			else if (!currInside && nextInside)
-			{
-				out << hit;
-				out << next;
-			}
-		}
-
-		removeDegenerateClip(out);
-		return out;
-	}
-
-	Array<TerrainClipVertex> clipPolygonByHalfPlaneXZ(const Array<TerrainClipVertex>& polygon,
-	                                                  const Vec2& edgeA, const Vec2& edgeB,
-	                                                  bool keepInside)
-	{
-		Array<TerrainClipVertex> out;
-		if (polygon.size() < 3) return out;
-
-		// 両側に許容幅を持たせると、細い断片が両方へ丸ごと複製され続ける。
-		// 判定と交点を同じ倍精度の外積で求め、境界上の頂点だけを共有する。
-		const Vec2 edge = edgeB - edgeA;
-		const auto side = [&](const TerrainClipVertex& v)
-		{
-			const double d = edge.x * (v.pos.z - edgeA.y) - edge.y * (v.pos.x - edgeA.x);
-			return keepInside ? d : -d;
-		};
+		if (polygon.size() < 3) { return out; }
 		const TerrainClipVertex* previous = &polygon.back();
 		double from = side(*previous);
 		out.reserve(polygon.size() + 1);
@@ -195,6 +133,27 @@ namespace TerrainSurfaceGeometry
 		}
 		removeDegenerateClip(out);
 		return out;
+	}
+
+	Array<TerrainClipVertex> clipPolygonByHeight(const Array<TerrainClipVertex>& polygon,
+	                                             float planeY, bool keepBelow)
+	{
+		return clipPolygon(polygon,[&](const TerrainClipVertex& v)
+		{
+			return keepBelow ? planeY - v.pos.y : v.pos.y - planeY;
+		});
+	}
+
+	Array<TerrainClipVertex> clipPolygonByHalfPlaneXZ(const Array<TerrainClipVertex>& polygon,
+	                                                  const Vec2& edgeA, const Vec2& edgeB,
+	                                                  bool keepInside)
+	{
+		const Vec2 edge = edgeB - edgeA;
+		return clipPolygon(polygon,[&](const TerrainClipVertex& v)
+		{
+			const double d = edge.x * (v.pos.z - edgeA.y) - edge.y * (v.pos.x - edgeA.x);
+			return keepInside ? d : -d;
+		});
 	}
 
 	Array<Array<TerrainClipVertex>> subtractConvexPolygonXZ(const Array<TerrainClipVertex>& subject,
