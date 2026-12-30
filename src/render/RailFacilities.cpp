@@ -388,9 +388,19 @@ namespace RailFacilities
 					parkedBicycle(geometry,world,surface,x+bike,cycleZ-.52,false);
 				}
 			}
-			for (const double x : {left + 1.2,walkLeft + .6,right - 1.0})
+			// 改札のひさしとバス上屋の下には既設の照明がある。広場灯は屋根と出入口を避けて建てる。
+			const auto lamp=[&](double x,double z)
 			{
-				for (const double z : {1.2,depth * .66,depth - 1.0}) { furniture(Steel,{x,2.75,z},{.12,5.5,.12}); furniture(Light,{x,5.5,z},{.9,.14,.4}); }
+				furniture(Steel,{x,2.75,z},{.12,5.5,.12});
+				furniture(Light,{x,5.5,z},{.9,.14,.4});
+			};
+			for (const double z : {1.2,depth * .66,depth - 1.0})
+			{
+				if (Abs(z-gateZ)>RailwaySite::kTransitApproachWidth*.5+.6) { lamp(left+1.2,z); }
+				bool covered=false;
+				for (int i=0;i<stops;++i) { covered |= Abs(z-rotary.bayZ(i))<3.85; }
+				if (!covered) { lamp(walkLeft+.6,z); }
+				if (z>5.) { lamp(right-2.,z); }
 			}
 			// 車道上の出入口を避け、外周歩道の縁石手前に乗り場の標柱を立てる。
 			if (taxi)
