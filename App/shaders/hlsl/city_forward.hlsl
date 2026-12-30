@@ -592,11 +592,15 @@ float4 Yard_PS(s3d::PSInput input) : SV_TARGET
 	float grain = dot(gravel, float3(.3, .6, .1)) / .22;
 	float3 paved = float3(.120, .118, .112) * lerp(1, clamp(grain, .7, 1.3), .6);
 	float3 lawn = float3(.066, .099, .033), shrub = float3(.045, .075, .025), soil = float3(.110, .092, .066);
-	// Mostly lawn with a few clipped shrubs; the lawn itself varies only slightly.
+	// Let the gravel along the facade give way to turf and soil behind the house.
+	float rear = smoothstep(8.4, 12.5, uv.y + grainEdge * 1.8);
+	gravelShare *= 1 - .93 * rear;
+	float soilMix = smoothstep(.32, .78, valueNoise(p / 3.7 + 13.6) + grainEdge*.42);
+	lawn = lerp(lawn, soil * .82, rear * soilMix * .48);
 	lawn *= .92 + valueNoise(p / 4.3 + 2.9) * .16;
 	float3 plants = lerp(lawn, shrub, smoothstep(.62, .82, valueNoise(p / 1.6 + 5.1)));
 	// Unresolved beds blend to the lot's average paving share instead of thresholding into large blotches.
-	float share = lerp(lerp(.62, .28, garden), max(max(drive,path), gravelShare * (1-1.8*garden)), resolved);
+	float share = lerp(lerp(.62, .28, garden)*(1-.87*rear), max(max(drive,path), gravelShare * (1-1.8*garden)), resolved);
 	float dapple=valueNoise(p*2.87+3.9);
 	plants *= lerp(1.,(.78+.42*dapple)*clamp(grain,.71,1.28),resolved);
 	float3 albedo = lerp(plants, paved, share);

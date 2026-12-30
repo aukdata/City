@@ -1401,7 +1401,12 @@ namespace
 			const int top=Clamp(static_cast<int>(Floor((bounds.y-chunkOrigin.y)/4)),0,kPatchCells-1),bottom=Clamp(static_cast<int>(Floor((bounds.y+bounds.h-chunkOrigin.y)/4)),0,kPatchCells-1);
 			for (int z=top;z<=bottom;++z) for (int x=left;x<=right;++x)
 			{
-				if (!covered[{x,z}] && shape.contains(chunkOrigin+Vec2{x*4+2.0,z*4+2.0})) { covered[{x,z}]=true; }
+				if (covered[{x,z}]) { continue; }
+				const Vec2 mid=chunkOrigin+Vec2{x*4+2.0,z*4+2.0};
+				const Point cell{x/4,z/4};
+				// 宅地脇では細い車路も避けるため、中心が外でも区画がかすめる格子は使わない。
+				const bool fringe=blocked[cell] && chunk.zoneMap[cell]==ZoneType::Agriculture;
+				if (fringe ? Circle{mid,2.84}.intersects(shape) : shape.contains(mid)) { covered[{x,z}]=true; }
 			}
 		}
 		const auto clearOfPatches=[&](Vec2 point,double radius)
@@ -1417,9 +1422,28 @@ namespace
 		int excludedByFacilities=0;
 		for (int row=0;row<ZONE_CELLS;++row) for (int col=0;col<ZONE_CELLS;++col)
 		{
-			if (blocked[{col,row}]) { continue; }
-			// 平地の木立は森の内部より密に植わり、樹冠がひとかたまりに見える。
 			const Vec2 cellCenter{chunk.coord.x*CHUNK_SIZE+(col+.5)*16,chunk.coord.y*CHUNK_SIZE+(row+.5)*16};
+			if (blocked[{col,row}])
+			{
+				// 住宅が迫った農地で、田畑にも庭にもならなかった奥に低い木立を残す。
+				// 区画の外周に沿って小さくまとまり、農道や宅地を越えて連続しないようにする。
+				if (chunk.zoneMap[{col,row}]!=ZoneType::Agriculture || chunk.buildingGrid[{col,row}].type!=BuildingType::None
+					|| col<1 || row<1 || col+1>=ZONE_CELLS || row+1>=ZONE_CELLS) { continue; }
+				for (uint32 n=0;n<6;++n)
+				{
+					const uint32 salt=cellVisualHash(chunk.coord,col,row,927u+n*311u);
+					const Vec2 p=cellCenter+Vec2{(n%3)*5.-7.+(salt%51)*.08,(n/3)*8.-7.+((salt>>8)%61)*.10};
+					const double width=4.1+((salt>>14)%32)*.104;
+					const double radius=width*.52+.68;
+					if (!clearOfPatches(p,radius) || nearbyRoads[{col,row}].any([&](size_t i)
+						{ return Circle{p,radius+1.5}.intersects(roadMasks[i].shape); })) { continue; }
+					const float y=world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y));
+					if (!rivers.vegetationAllowed(p,y,7) || std::isfinite(rivers.leveeRoadFloor(p))) { continue; }
+					appendLandscapeTree(groups,p,y,salt,width,width*(.83+((salt>>19)%12)*.063),false,true);
+				}
+				continue;
+			}
+			// 平地の木立は森の内部より密に植わり、樹冠がひとかたまりに見える。
 			// 木立を平地に限る判定はこのチャンクの高さだけで行い、隣接チャンクの編集に左右されない。
 			const auto& h=chunk.heightMap;
 			const double cellRelief=(Max({h[{col,row}],h[{col+1,row}],h[{col,row+1}],h[{col+1,row+1}]})-Min({h[{col,row}],h[{col+1,row}],h[{col,row+1}],h[{col+1,row+1}]}))/16;
@@ -1763,6 +1787,20 @@ namespace
 				}
 			}
 		}
+		// 畑の最初の辺は家の裏口に接する。畦の前に木戸一枚分の切れ目を残す。
+		Optional<Vec2> fieldGate;
+		if (building.type==BuildingType::Detached)
+		{
+			for (const auto& field : chunk.landPatches)
+			{
+				if (field.type!=LandPatchType::FarmField || field.materialVariant!=(patch.materialVariant&0x7fffffffu)
+					|| field.polygon.size()!=4) { continue; }
+				const auto& q=field.polygon;
+				if (q[3].distanceFromSq(q[0])<1.) { continue; }
+				const Vec2 gate=(q[0]+q[1])*.5-(q[3]-q[0]).normalized()*.85;
+				if (gate.distanceFromSq(center)<Square(42.)) { fieldGate=gate; break; }
+			}
+		}
 		// Side and rear boundaries leave the original model's street entrance unobstructed.
 		const auto appendBoundary = [&](int materialKey, float height, float thickness)
 		{
@@ -1772,14 +1810,17 @@ namespace
 				const Vec2 midpoint = (a + b) * 0.5;
 				if ((midpoint - center).dot(inward) < -half + 0.4) { continue; }
 				const double length = a.distanceFrom(b);
-				const int pieces = Max(1, static_cast<int>(Ceil(length / 3.0)));
+				const bool gate=fieldGate && fieldGate->distanceFromSq(midpoint)<.01;
+				const double run=gate ? length-1.26 : length;
+				const int pieces=gate ? 2*Max(1,static_cast<int>(Ceil(run/6.))) : Max(1,static_cast<int>(Ceil(run/3.)));
 				for (int segment = 0; segment < pieces; ++segment)
 				{
-					const Vec2 position = a.lerp(b, (segment + 0.5) / pieces);
-					if (!clearOfRoad(position, length / pieces * 0.5 + 0.18)) { continue; }
+					const double alongEdge=run*(segment+.5)/pieces+(gate && segment>=pieces/2 ? 1.26 : 0.);
+					const Vec2 position = a.lerp(b,alongEdge/Max(.001,length));
+					if (!clearOfRoad(position, run / pieces * 0.5 + 0.18)) { continue; }
 					appendRotatedBox(groups[materialKey], static_cast<float>(position.x),
 						world.sampleHeight(static_cast<float>(position.x), static_cast<float>(position.y)) + height * 0.5f,
-						static_cast<float>(position.y), static_cast<float>(length / pieces), height, thickness,
+						static_cast<float>(position.y), static_cast<float>(run / pieces), height, thickness,
 						static_cast<float>(Atan2(b.y - a.y, b.x - a.x)));
 				}
 			}
@@ -1796,6 +1837,13 @@ namespace
 			const bool hedge = patch.type == LandPatchType::GardenSoil || seed % 4u == 0;
 			if (hedge) { appendBoundary(106, .92f, .42f); }
 			else { appendBoundary(123, .60f, .12f); }
+			const auto inPassage=[&](Vec2 point,double radius)
+			{
+				if (!fieldGate) { return false; }
+				const Vec2 span=*fieldGate-center;
+				const double t=Clamp((point-center).dot(span)/Max(span.lengthSq(),.001),0.,1.);
+				return point.distanceFromSq(center+span*t)<Square(radius);
+			};
 			Array<Vec2> gardens;
 			double rear=0;
 			for (const Vec2 p : patch.polygon) { rear=Max(rear,(p-center).dot(inward)); }
@@ -1810,6 +1858,7 @@ namespace
 					for (double z=start;z>=half+2.6;z-=.65)
 					{
 						const Vec2 c=center+along*x+inward*z;
+						if (inPassage(c,2.18)) { continue; }
 						if (!fits(c,2.23) || gardens.any([&](Vec2 q){return q.distanceFromSq(c)<Square(4.6);})) { continue; }
 						if (Abs(world.sampleHeight(static_cast<float>(c.x),static_cast<float>(c.y))
 							-world.sampleHeight(static_cast<float>(c.x+inward.x*1.8),static_cast<float>(c.y+inward.y*1.8)))>.14) { continue; }
@@ -1818,6 +1867,20 @@ namespace
 						break;
 					}
 					if (gardens.size()>=2 || (!gardens.isEmpty() && seed%4!=0)) { break; }
+				}
+			}
+			// 裏庭の深い家には、軒先から畑や物置へ続く踏み石を並べる。
+			if (groups.surfaces && rear-half>6. && (fieldGate || seed%3==0))
+			{
+				const Vec2 start=center+inward*(half+.64);
+				const Vec2 end=fieldGate.value_or(center+inward*(rear-2.8));
+				const int count=Max(1,static_cast<int>(Ceil(start.distanceFrom(end)/.71)));
+				for (int i=0;i<count;++i)
+				{
+					const Vec2 pos=start.lerp(end,static_cast<double>(i)/count);
+					if (!fits(pos,.46) || gardens.any([&](Vec2 q){return q.distanceFromSq(pos)<Square(2.25);})) { break; }
+					const float x=static_cast<float>(pos.x),z=static_cast<float>(pos.y);
+					appendRotatedBox(groups[117],x,world.sampleHeight(x,z)+patch.elevationOffset+.018f,z,.69f,.08f,.46f,building.angle);
 				}
 			}
 			if (!groups.planting || (seed % 7u == 0 && rear-half<6.)) { return; }
@@ -1839,7 +1902,7 @@ namespace
 					const Vec2 position = i>=6 ? center+inward*z+along*(side*sideBias*(i<8 ? 2.06 : 1.4))
 						: i < 2 ? center + inward * (half + margin) + along * (side * offset)
 						: center + along * (side * (half + margin)) + inward * (i < 4 ? offset : -offset);
-					if (!fits(position, margin)) { continue; }
+					if (!fits(position, margin) || inPassage(position,margin+.48)) { continue; }
 					if (drive && Abs((position-drive->center).dot(along))<margin+1.5
 						&& (position-drive->center).dot(inward)<margin+2.67) { continue; }
 					bool crowded=gardens.any([&](Vec2 p){return p.distanceFromSq(position)<Square(margin+2.23);});
@@ -1848,6 +1911,22 @@ namespace
 					const double height = width * (1.04 + .065 * ((variation >> 8) % 10u));
 					appendLandscapeTree(groups, position, world.sampleHeight(static_cast<float>(position.x),static_cast<float>(position.y)),
 						variation, width, height, variation % 9u == 0);
+					// 庭木の根元は数株の常緑低木を寄せる。踏み石と塀には枝を出さない。
+					if (width>2.6 && (variation>>7)%5)
+					{
+						for (uint32 j=0;j<3;++j)
+						{
+							const uint32 salt=variation+j*131u;
+							const float angle=(variation%17)*.37f+j*1.64f;
+							const Vec2 pos=position+Vec2{Cos(angle),Sin(angle)}*(.74+(salt%7)*.075);
+							const float size=.86f+((salt>>2)%9)*.113f;
+							if (Abs((pos-center).dot(along))<size*.5+.47 || inPassage(pos,size*.5+.55) || !fits(pos,size*.55+.15)) { continue; }
+							const float x=static_cast<float>(pos.x),z2=static_cast<float>(pos.y);
+							groups.trees << TreeInstance{{Float4{x,world.sampleHeight(x,z2),z2,size},
+								Float4{size*(.48f+(salt%5)*.086f),Cos(angle),Sin(angle),0}},
+								TreeInstanceRenderer::kShrubModel,static_cast<uint8>(salt%2)};
+						}
+					}
 					planted[count++] = position;
 					if (count == limit) { return; }
 				}

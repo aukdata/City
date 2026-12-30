@@ -2523,6 +2523,65 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 
 namespace
 {
+	/// @brief 住宅の裏に取り残された農地に、庭から直接手入れできる小さな畑を切る。
+	template<class DryLot>
+	int plantBackyardFields(Chunk& chunk,ParcelRoadIndex& occupied,const DryLot& dryLot)
+	{
+		Array<LandPatch> fields;
+		int nextId=0;
+		for (const auto& patch : chunk.landPatches)
+		{
+			nextId=Max(nextId,patch.id+1);
+			if (patch.sourceParcelKey<0) { continue; }
+			const Point cell{static_cast<int>(patch.sourceParcelKey&255),static_cast<int>((patch.sourceParcelKey>>8)&255)};
+			const auto& house=chunk.buildingGrid[cell];
+			if (house.type!=BuildingType::Detached) { continue; }
+			const Vec2 center=cellCenterXZ(chunk.coord,cell.x,cell.y)+Vec2{house.offsetX,house.offsetZ};
+			const Vec2 inward{-Sin(house.angle),Cos(house.angle)};
+			const auto farmland=[&](Vec2 p)
+			{
+				Point coord; int x,z;
+				worldToZoneCell(static_cast<float>(p.x),static_cast<float>(p.y),coord,x,z);
+				return coord==chunk.coord && chunk.zoneMap[{x,z}]==ZoneType::Agriculture;
+			};
+			const auto& p=patch.polygon;
+			for (size_t i=0;i<p.size();++i)
+			{
+				const Vec2 a=p[i],b=p[(i+1)%p.size()],mid=(a+b)*.5;
+				if (a.distanceFromSq(b)<Square(6.) || (mid-center).dot(inward)<house.depth()*.5+.5) { continue; }
+				const Vec2 axis=(a-b).normalized(),out{-axis.y,axis.x};
+				if (out.dot(inward)<.94 || !farmland(mid+out*4.)) { continue; }
+				// 畦と裏木戸の間は狭い作業路。入口から奥の畝まで他の用地をまたがない。
+				const Vec2 half=axis*Min(5.8,a.distanceFrom(b)*.5-.65);
+				double reach=0;
+				for (double depth=6.;depth<=26.;depth+=2.)
+				{
+					const Vec2 end=mid+out*depth;
+					if (!farmland(end) || occupied.overlaps({mid-half+out*.01,mid+half+out*.01,end+half,end-half})
+						|| !dryLot({mid-half,mid+half,end+half,end-half},.72)) { break; }
+					reach=depth;
+				}
+				if (!reach) { continue; }
+				const Vec2 front=mid+out*.85,end=mid+out*reach;
+				LandPatch field;
+				field.type=LandPatchType::FarmField;
+				field.polygon={front-half,front+half,end+half,end-half};
+				field.materialVariant=patch.materialVariant & 0x7fffffffu;
+				field.elevationOffset=GenerationSettings::get().development_fieldSurfaceLift;
+				fields << std::move(field);
+				occupied.add({mid-half,mid+half,end+half,end-half});
+				break;
+			}
+		}
+		for (auto& field : fields)
+		{
+			field.id=nextId++;
+			chunk.landPatches << std::move(field);
+		}
+		if (!fields.isEmpty()) { chunk.markMeshDirty(); }
+		return static_cast<int>(fields.size());
+	}
+
 	/// @brief 車路と駐車場の確定後、道路から入れない隙間を接する家の裏庭に取り込む。
 	template<class DryLot>
 	void extendBackyards(World& world,ParcelRoadIndex& occupied,const DryLot& dryLot)
@@ -2612,7 +2671,9 @@ namespace
 			area+=bestArea;
 			++count;
 		}
-		DBG_LOG(U"[Backyards] homes={} areaM2={:.0f} elapsedMs={:.0f}"_fmt(count,area,timer.msF()));
+		int smallFields=0;
+		for (auto* chunk : chunks) { smallFields+=plantBackyardFields(*chunk,occupied,dryLot); }
+		DBG_LOG(U"[Backyards] homes={} areaM2={:.0f} fields={} elapsedMs={:.0f}"_fmt(count,area,smallFields,timer.msF()));
 	}
 }
 
