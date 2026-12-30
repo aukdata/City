@@ -1623,6 +1623,54 @@ namespace DistrictRoads
 			return false;
 		}
 
+		/// @brief 学校の予定地を街路に沿う連続した街区に収め、敷地の外まで生活道路が消えるのを防ぐ。
+		Optional<RectF> schoolBlock(const RectF& site, const Array<float>& x, const Array<float>& z,
+			const MapGenerator::Settlement& town, const World& world)
+		{
+			const auto& settings = GenerationSettings::get();
+			const double inset = Max(.5, settings.landmarks_setback);
+			const double half = settings.landmarks_footprint_School * .5;
+			const double minimum = 2 * (half + settings.urbanFabric_newTownGreenHalfWidth + inset);
+			// 校地を囲む道路の中心線は予定地に含めない。緑道に接する側にも校舎の奥行きを確保する。
+			const auto span = [&](const Array<float>& streets, double start, double end)
+			{
+				std::pair<double, double> best{start, end};
+				double error = Math::Inf;
+				for (size_t i = 0; i + 1 < streets.size(); ++i)
+				{
+					for (size_t j = i + 1; j < streets.size(); ++j)
+					{
+						if (streets[j] - streets[i] < minimum) { continue; }
+						const double score = Square(streets[i] - start) + Square(streets[j] - end);
+						if (score >= error) { continue; }
+						error = score;
+						best = {streets[i] + inset, streets[j] - inset};
+					}
+				}
+				return best;
+			};
+			const auto [left, right] = span(x, site.x, site.x + site.w);
+			const auto [top, bottom] = span(z, site.y, site.y + site.h);
+			// 敷地のどこでも校舎が収まらない斜面なら街路を残し、施設配置時に別の平坦な沿道を探す。
+			if (right - left < 2 * half || bottom - top < 2 * half) { return none; }
+			for (const double cx : {left + half, (left + right) * .5, right - half})
+			{
+				for (const double cz : {top + half, (top + bottom) * .5, bottom - half})
+				{
+					double low = Math::Inf, high = -Math::Inf;
+					for (const double dx : {-half, 0., half}) for (const double dz : {-half, 0., half})
+					{
+						const Vec2 p = town.center + town.gridAxisX * (cx + dx) + town.gridAxisZ * (cz + dz);
+						const double h = world.sampleHeight(static_cast<float>(p.x), static_cast<float>(p.y));
+						low = Min(low, h);
+						high = Max(high, h);
+					}
+					if (high - low <= settings.landmarks_maximumRelief) { return RectF{left, top, right - left, bottom - top}; }
+				}
+			}
+			return none;
+		}
+
 		/// @brief 計画住宅地は外形を設計で決めるため、全体が造成できる大きさまで縮める。
 		bool fitPlannedTownToTerrain(MapGenerator::Settlement& settlement, const World& world)
 		{
@@ -1630,6 +1678,8 @@ namespace DistrictRoads
 			{
 				const auto x=UrbanMorphology::streetCoordinates(settlement.plan,false);
 				const auto z=UrbanMorphology::streetCoordinates(settlement.plan,true);
+				const auto civic = settlement.plan.civic;
+				if (civic) { settlement.plan.civic = schoolBlock(*civic, x, z, settlement, world); }
 				const auto position=[&](float localX,float localZ)
 				{
 					const Vec2 p=settlement.center+settlement.gridAxisX*localX+settlement.gridAxisZ*localZ;
@@ -1664,6 +1714,7 @@ namespace DistrictRoads
 					alignTownCenters(settlement.plan);
 					return true;
 				}
+				settlement.plan.civic = civic;
 				if (Min(settlement.plan.halfExtent.x,settlement.plan.halfExtent.y)*GenerationSettings::get().districtRoads_townShrinkRatio<GenerationSettings::get().districtRoads_minimumTownHalfExtent) { return false; }
 				UrbanMorphology::rescale(settlement.plan,GenerationSettings::get().districtRoads_townShrinkRatio);
 			}

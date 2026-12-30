@@ -159,13 +159,18 @@ namespace UrbanFacilities
 					}
 					// 丁字路の向かいや直線の分割点では、接道する1辺より広い敷地を取れる。
 					// 間口が短い場合も道路の中央を候補にし、交差道路・線路との重なりは敷地全体で調べる。
-					double start = edge.cutoffA + half + settings.landmarks_setback;
-					double end = edge.length - edge.cutoffB - half - settings.landmarks_setback;
+					// ニュータウンの校地では、緑道や丁字路で分割された通りにも校門を取れる。
+					// 交差点の手前には門の幅だけ残し、隣の区間にまたがる校舎は敷地全体で道路との干渉を判定する。
+					const bool schoolGate = satelliteTown && type == BuildingType::School;
+					const double inset = schoolGate ? 3.0 : half + settings.landmarks_setback;
+					const double spacing = schoolGate ? Min(8., settings.landmarks_siteSampleSpacing) : settings.landmarks_siteSampleSpacing;
+					double start = edge.cutoffA + inset;
+					double end = edge.length - edge.cutoffB - inset;
 					if (urban && start > end && edge.length > edge.cutoffA + edge.cutoffB)
 					{
 						start = end = (edge.length + edge.cutoffA - edge.cutoffB) * .5;
 					}
-					for (double arc = start; arc <= end; arc += settings.landmarks_siteSampleSpacing)
+					for (double arc = start; arc <= end; arc += spacing)
 					{
 						const Vec3 point = curve->positionAt(static_cast<float>(arc));
 						const Vec3 right3 = tangentToRight(curve->tangentAt(static_cast<float>(arc)));

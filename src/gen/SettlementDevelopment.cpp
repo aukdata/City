@@ -107,8 +107,9 @@ namespace
 		case ZoneType::Residential: return 4;
 		case ZoneType::LowResidential: return 3;
 		case ZoneType::Industrial: return 2;
-		case ZoneType::Agriculture: return 1;
-		case ZoneType::UrbanControl: return 0;
+		// 隣町の農業帯が重なっても、緑道や公園、学校の予定地は菜園に変えない。
+		case ZoneType::UrbanControl: return 1;
+		case ZoneType::Agriculture: return 0;
 		default: return -1;
 		}
 	}
@@ -454,8 +455,10 @@ namespace
 				if (use.district==UrbanMorphology::District::Housing) { building.type=roll<GenerationSettings::get().urbanFabric_newTownDetachedPercent ? BuildingType::Detached : BuildingType::LowApartment; }
 			}
 			UrbanStructure::adaptBuilding(building,settlement.plan,local,roll);
-			// Small local towns have only occasional mid-rise buildings near the station.
-			if (settlement.plan.scale==1)
+			// ニュータウンの住区では、上で選んだ中心側の集合住宅と外周の戸建ての配分を保つ。
+			const bool newTownHousing = settlement.plan.origin == UrbanMorphology::Origin::Planned
+				&& (use.district == UrbanMorphology::District::PlannedHousing || use.district == UrbanMorphology::District::Housing);
+			if (settlement.plan.scale == 1 && !newTownHousing)
 			{
 				const bool stationLandmark=use.district==UrbanMorphology::District::Station && (hash&7u)==0;
 				if (building.type==BuildingType::MidApartment && !stationLandmark) { building.type=BuildingType::LowApartment; }

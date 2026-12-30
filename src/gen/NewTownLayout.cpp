@@ -195,7 +195,8 @@ void NewTownLayout::finish(MapGenerator::Settlement& settlement, RoadNetwork& ne
 			&& (!plan.civic || !plan.civic->contains(center))
 			&& !UrbanMorphology::isReservedGreen(plan,center))
 		{
-			constexpr double kGreenwayParkDistance = 50;
+			// 細長い街区でも、短辺が緑道に面していれば住区公園の候補にする。
+			const bool alongGreenway = block.edges.any([&](int id) { return greenwayEdges.contains(id); });
 			const int quarter = (center.x >= 0 ? 1 : 0) + (center.y >= 0 ? 2 : 0);
 			double greenDistance = Math::Inf;
 			for (const auto& path : plan.greenways)
@@ -205,7 +206,7 @@ void NewTownLayout::finish(MapGenerator::Settlement& settlement, RoadNetwork& ne
 				greenDistance = Min(greenDistance,center.distanceFrom(path.begin + span * t));
 			}
 			const double score = greenDistance + center.distanceFrom(plan.civic ? plan.civic->center() : Vec2{0,0});
-			if (greenDistance <= kGreenwayParkDistance && score < parkScores[quarter])
+			if (alongGreenway && score < parkScores[quarter])
 			{
 				parkScores[quarter] = score; plannedParks[quarter] = Polygon{boundary};
 			}
