@@ -547,39 +547,16 @@ namespace
 			appendRotatedBox(groups[material],static_cast<float>(point.x),static_cast<float>(y),static_cast<float>(point.y),
 				static_cast<float>(w),static_cast<float>(h),static_cast<float>(d),angle);
 		};
-		// 横から見える細いフレームと車輪は両面の帯でまとめる。
 		const auto bike=[&](Vec2 center,double side,uint32 seed)
 		{
-			const double base=ground(center)+.055;
-			const Vec2 axis=across*side;
-			const Float3 normal{static_cast<float>(along.x),0,static_cast<float>(along.y)};
-			const auto band=[&](int material,Vec2 a,Vec2 b,double width)
-			{
-				const Vec2 delta=b-a, offset=Vec2{-delta.y,delta.x}.normalized()*(width*.5);
-				auto& mesh=groups[material];
-				const uint32 i=static_cast<uint32>(mesh.vertices.size());
-				for (const Vec2 q : {a-offset,b-offset,b+offset,a+offset})
-				{
-					const Vec2 at=center+axis*q.x;
-					mesh.vertices << Vertex3D{Float3{static_cast<float>(at.x),static_cast<float>(base+q.y),static_cast<float>(at.y)},normal,Float2{0,0}};
-				}
-				mesh.indices << TriangleIndex32{i,i+1,i+2} << TriangleIndex32{i,i+2,i+3}
-					<< TriangleIndex32{i+2,i+1,i} << TriangleIndex32{i+3,i+2,i};
-			};
-			for (const double axle : {-.52,.52})
-			{
-				const auto rim=[&](int k){return Vec2{axle+.32*Cos(k*Math::TwoPi/12),.34+.32*Sin(k*Math::TwoPi/12)};};
-				for (int k=0;k<12;++k) { band(115,rim(k),rim(k+1),.048); }
-			}
 			const int paint=(seed&4) ? 108 : ((seed&8) ? 112 : 107);
-			band(paint,{-.52,.34},{-.15,.8},.04);
-			band(paint,{-.52,.34},{-.06,.32},.045);
-			band(paint,{-.06,.32},{-.17,.91},.055);
-			band(paint,{-.06,.32},{.38,.75},.06);
-			band(123,{.52,.34},{.34,1.08},.05);
-			box(115,center-axis*.17,base+.93,.26,.07,.15);
-			box(115,center+axis*.34,base+1.08,.055,.055,.47);
-			if (seed%3) { box(123,center+axis*.59,base+.87,.25,.21,.31); }
+			// 材質追加による再配置が終わってからメッシュを参照する。
+			for (const int key : {115,paint,123}) { groups.meshes.try_emplace(key); }
+			auto& tires=groups[115];
+			auto& frame=groups[paint];
+			auto& chrome=groups[123];
+			FrontageGeometry::bicycle(tires,frame,chrome,center,across*side,ground(center)+.055,seed,
+				[&](bool metal,Vec2 point,double y,double w,double h,double d){ box(metal ? 123 : 115,point,y,w,h,d); });
 		};
 		const int spans=Max(1,static_cast<int>(Round((length-2.)/3.6)));
 		const double pitch=(length-2.)/spans;

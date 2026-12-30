@@ -567,6 +567,13 @@ void PedestrianNetwork::rebuild(
 				const double aisle=left+RailwaySite::kTransitCircleWidth+4.65;
 				const int branch=waypoint(aisle,3.);
 				addLink({shelter,branch});
+				const auto circle=RailwaySite::transitCircle(surface,forecourt);
+				const double stopZ=circle.bayZ(circle.stops/2)-3.91;
+				const int turn=waypoint(aisle,stopZ);
+				busNode=waypoint(circle.pavement.x+circle.pavement.w+1.,stopZ);
+				addLink({turn,busNode});
+				int busSide=branch, streetSide=gate;
+				double lastCross=3.;
 				if (width>=26.)
 				{
 					// 点字ブロックの通路から植栽の間へ。案内板・時計・駐輪場には抜け道を通さない。
@@ -586,14 +593,27 @@ void PedestrianNetwork::rebuild(
 							addLink({middle,seat});
 							benches << PedestrianStation::Place{seat,static_cast<float>(Atan2(side*surface.right.x,side*surface.right.z))};
 						}
+						// 植栽の切れ目でバス乗り場側と街路側を結び、ベンチを横切らずに広場を抜けられるようにする。
+						const double crossZ=z+RailwaySite::kTreeSpacing*.5;
+						if (crossZ>forecourt.size.y-6.5) { continue; }
+						const int crossing=waypoint(centerX,crossZ);
+						addLink({middle,crossing});
+						middle=crossing;
+						if (lastCross<stopZ && stopZ<crossZ && busSide!=turn)
+						{
+							addLink({busSide,turn});
+							busSide=turn;
+						}
+						const int atBus=Abs(crossZ-stopZ)<.01 ? turn : waypoint(aisle,crossZ);
+						const int atStreet=waypoint(.35,crossZ);
+						if (busSide!=atBus) { addLink({busSide,atBus}); }
+						addLink({streetSide,atStreet});
+						addLink({atBus,crossing}); addLink({crossing,atStreet});
+						busSide=atBus; streetSide=atStreet; lastCross=crossZ;
 					}
 				}
 				else { addLink({branch,gate}); }
-				const auto circle=RailwaySite::transitCircle(surface,forecourt);
-				const double stopZ=circle.bayZ(circle.stops/2)-3.91;
-				const int turn=waypoint(aisle,stopZ);
-				busNode=waypoint(circle.pavement.x+circle.pavement.w+1.,stopZ);
-				addLink({branch,turn}); addLink({turn,busNode});
+				if (lastCross<stopZ && busSide!=turn) { addLink({busSide,turn}); busSide=turn; }
 				if (width>=26.)
 				{
 					const auto port=[&](double x,bool far)
@@ -626,9 +646,8 @@ void PedestrianNetwork::rebuild(
 						{
 							const int outside=port(x,far);
 							if (outside<0) { continue; }
-							const bool viaStop=x==aisle && far;
-							const double startZ=viaStop ? stopZ : 3.;
-							int previous=viaStop ? turn : x==aisle ? branch : gate;
+							const double startZ=far ? (x==aisle ? Max(lastCross,stopZ) : lastCross) : 3.;
+							int previous=far ? (x==aisle ? busSide : streetSide) : (x==aisle ? branch : gate);
 							const double end=far ? forecourt.size.y-.55 : .55;
 							const int n=Max(1,static_cast<int>(Ceil(Abs(end-startZ)/5.)));
 							for (int i=1;i<=n;++i)

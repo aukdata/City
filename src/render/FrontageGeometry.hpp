@@ -16,6 +16,39 @@ namespace FrontageGeometry
 		const double width=(footprint-kPairedGap)*.5;
 		return {{-(width+kPairedGap)*.5+width*.26,-footprint*.5+.02},{(width+kPairedGap)*.5-width*.26,-footprint*.5+.02}};
 	}
+	/// @brief 屋根付き駐輪場のシティサイクル。車輪とフレームは両面の帯、ハンドルと籠は立体。
+	template<class Box>
+	inline void bicycle(MeshData& tires, MeshData& paint, MeshData& chrome, Vec2 center, Vec2 axis, double base, uint32 seed, const Box& box)
+	{
+		const Vec2 along{-axis.y,axis.x};
+		const Float3 normal{static_cast<float>(along.x),0,static_cast<float>(along.y)};
+		const auto band=[&](MeshData& material,Vec2 a,Vec2 b,double width)
+		{
+			const Vec2 delta=b-a, offset=Vec2{-delta.y,delta.x}.normalized()*(width*.5);
+			auto& mesh=material;
+			const uint32 i=static_cast<uint32>(mesh.vertices.size());
+			for (const Vec2 q : {a-offset,b-offset,b+offset,a+offset})
+			{
+				const Vec2 at=center+axis*q.x;
+				mesh.vertices << Vertex3D{Float3{static_cast<float>(at.x),static_cast<float>(base+q.y),static_cast<float>(at.y)},normal,Float2{0,0}};
+			}
+			mesh.indices << TriangleIndex32{i,i+1,i+2} << TriangleIndex32{i,i+2,i+3}
+				<< TriangleIndex32{i+2,i+1,i} << TriangleIndex32{i+3,i+2,i};
+		};
+		for (const double axle : {-.52,.52})
+		{
+			const auto rim=[&](int k){return Vec2{axle+.32*Cos(k*Math::TwoPi/12),.34+.32*Sin(k*Math::TwoPi/12)};};
+			for (int k=0;k<12;++k) { band(tires,rim(k),rim(k+1),.048); }
+		}
+		band(paint,{-.52,.34},{-.15,.8},.04);
+		band(paint,{-.52,.34},{-.06,.32},.045);
+		band(paint,{-.06,.32},{-.17,.91},.055);
+		band(paint,{-.06,.32},{.38,.75},.06);
+		band(chrome,{.52,.34},{.34,1.08},.05);
+		box(false,center-axis*.17,base+.93,.26,.07,.15);
+		box(false,center+axis*.34,base+1.08,.055,.055,.47);
+		if (seed%3) { box(true,center+axis*.59,base+.87,.25,.21,.31); }
+	}
 	struct Part { int material; MeshData mesh; };
 	/// @param entrance 汎用の扉・店名板を付ける。模型に玄関がある建物では付けず、鉢植えや品書きだけを置く。
 	inline Array<Part> build(double width, double front, bool commercial, uint32 seed, bool entrance = true)

@@ -1,4 +1,5 @@
 ﻿#include "RailFacilities.hpp"
+#include "FrontageGeometry.hpp"
 #include "RailStructure.hpp"
 #include "BuildingSignage.hpp"
 #include "../gen/GenerationSettings.hpp"
@@ -68,6 +69,25 @@ namespace RailFacilities
 			const float width=h*(shrub ? 1.55f : .88f);
 			const uint8 model=shrub ? TreeInstanceRenderer::kShrubModel : static_cast<uint8>((seed/7)%4);
 			geometry.trees << TreeInstance{{Float4{static_cast<float>(base.x),static_cast<float>(base.y),static_cast<float>(base.z),width},Float4{h,Cos(angle),Sin(angle),0}},model,static_cast<uint8>(seed%2)};
+		}
+
+		/// @brief 広場のラックごとに空き枠、塗装と前籠の有無を決める。
+		void parkedBicycle(Geometry& geometry,const World& world,const RailwaySite::Frame& surface,
+			double x,double z,bool sideways)
+		{
+			const Vec3 center=surface.point(x,0,z);
+			const uint32 seed=static_cast<uint32>(Abs(center.x)*100)*2654435761u ^ static_cast<uint32>(Abs(center.z)*100)*2246822519u;
+			if ((seed>>16)%10<3) { return; }
+			const Vec3 axis=sideways ? surface.right : surface.along;
+			const auto paint=(seed&4) ? Sash : ((seed&8) ? Glass : Timber);
+			FrontageGeometry::bicycle(geometry.parts[Recess],geometry.parts[paint],geometry.parts[Steel],
+				center.xz(),axis.xz(),groundAt(world,center)+.14,seed,
+				[&](bool metal,Vec2 point,double y,double w,double h,double d)
+				{
+					const auto delta=Vec3{point.x,0,point.y}-surface.origin;
+					box(geometry.parts[metal ? Steel : Recess],surface,{delta.dot(surface.right),y-surface.origin.y,delta.dot(surface.along)},
+						sideways ? Vec3{w,h,d} : Vec3{d,h,w});
+				});
 		}
 
 		/// @brief 主要駅の駅前広場。街路側にバス・タクシーの回転広場、駅側に植栽のある歩行者の広場を置く。
@@ -305,8 +325,41 @@ namespace RailFacilities
 			}
 			// 歩行者の広場。植え込みと高木、腰掛け、駐輪場、時計、照明。
 			const double middle = (walkLeft + 5.0 + right) * .5;
-			// 広い広場では、木と腰掛けの列を2列にする。
-			for (const double row : RailwaySite::treeRows(site))
+			const auto rows=RailwaySite::treeRows(site);
+			if (rows.size()==2)
+			{
+				// 幅の広い駅前は、植栽の間を抜ける横断路と中央の通り道を御影石の帯で縁取る。
+				const double axis=(rows.front()+rows.back())*.5;
+				for (const double side : {-1.,1.})
+				{
+					region(Concrete,{axis+side*2.8-.23,4.6,.46,depth-10.8},.135);
+				}
+				int index=0;
+				for (double z=RailwaySite::kFirstTree; z<depth-RailwaySite::kCycleSetback; z+=RailwaySite::kTreeSpacing,++index)
+				{
+					const double through=z+RailwaySite::kTreeSpacing*.5;
+					if (through<=depth-6.5)
+					{
+						region(Concrete,{aisle+.42,through-.26,right-aisle-1.64,.52},.138);
+					}
+					if (index%3==0) { continue; }
+					// 片側ずつ交互に日陰を作る。支柱はベンチの両端に寄せ、通り抜ける幅を残す。
+					const double side=(index%2) ? 1. : -1.;
+					const double x=(side>0 ? rows.front() : rows.back())+side*RailwaySite::kBenchOffset;
+					for (const double end : {-1.,1.})
+					{
+						furniture(Steel,{x,1.44,z+end*1.69},{.13,2.65,.13});
+						furniture(Concrete,{x,.28,z+end*1.69},{.38,.34,.38});
+						furniture(Steel,{x+side*1.12,2.71,z+end*1.69},{3.04,.17,.12});
+					}
+					for (int rail=0;rail<10;++rail)
+					{
+						furniture(Timber,{x+side*(-.27+rail*.32),2.88,z},{.19,.17,3.94});
+					}
+					furniture(Light,{x+side*.36,2.69,z},{.11,.1,1.48});
+				}
+			}
+			for (const double row : rows)
 			for (double z = RailwaySite::kFirstTree; z < depth - RailwaySite::kCycleSetback; z += RailwaySite::kTreeSpacing)
 			{
 				furniture(Concrete,{row,.30,z},{3.0,.60,3.6}); furniture(Greenery,{row,.68,z},{2.6,.28,3.2}); plant(row,z,6.0,.8);
@@ -332,6 +385,7 @@ namespace RailFacilities
 					furniture(Steel,{x+bike,.31,cycleZ+.11},{.05,.37,.07});
 					furniture(Steel,{x+bike,.31,cycleZ-1.15},{.05,.37,.07});
 					furniture(Steel,{x+bike,2.36,cycleZ},{.04,.05,4.2});
+					parkedBicycle(geometry,world,surface,x+bike,cycleZ-.52,false);
 				}
 			}
 			for (const double x : {left + 1.2,walkLeft + .6,right - 1.0})
@@ -451,6 +505,7 @@ namespace RailFacilities
 				for (int i = 0; i < 5; ++i)
 				{
 					const double z = cycleZ - 1.4 + i * .7;
+					parkedBicycle(geometry,world,surface,1.4,z,true);
 					furniture(Steel,{1.4,.35,z},{1.5,.05,.05}); furniture(Steel,{2.1,.2,z},{.05,.4,.05});
 				}
 			}
