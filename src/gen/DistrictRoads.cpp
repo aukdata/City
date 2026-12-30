@@ -78,7 +78,8 @@ namespace DistrictRoads
 			ParcelRoadIndex& occupied,const World& world,const RoadNetwork& network,double snap)
 		{
 			constexpr double kSpan=74.,kReach=210.,kDepth=28.;
-			constexpr double kRadius=320.;
+			// 駅前通りの先で住宅と商店が混在する一周り外の街区も対象にする。
+			constexpr double kInnerRadius=320., kRadius=485.;
 			// 細かく分割された道路でも、既存の交差点を生かして反対側へ接続する。
 			const auto endpoint=[&](Vec2 point,Vec2 into,int id) -> Optional<Vec2>
 			{
@@ -153,7 +154,14 @@ namespace DistrictRoads
 				const double length=lane.from.distanceFrom(lane.to);
 				if (length<(reconnect ? 46. : kSpan) || length>kReach || center.distanceFromSq(station)>Square(kRadius)) { return; }
 				const double inset=Min(28.,length*.36);
-				const double minimum=reconnect ? 16. : kDepth;
+				// 外側では両側にもう一列ずつ宅地が収まり、市街地の中にある大街区だけを割る。
+				const bool outer=center.distanceFromSq(station)>Square(kInnerRadius);
+				if (outer)
+				{
+					const Vec2 delta=center-town.center;
+					if (!UrbanMorphology::inCore(town.plan,{delta.dot(town.gridAxisX),delta.dot(town.gridAxisZ)})) { return; }
+				}
+				const double minimum=reconnect ? 16. : (outer ? 36. : kDepth);
 				if (!room(lane,11.,4.) || !room(lane,inset,minimum)) { return; }
 				double depth=minimum;
 				while (depth<54. && room(lane,inset,depth+4.)) { depth+=4.; }
@@ -2560,10 +2568,9 @@ namespace DistrictRoads
 		Array<Vec2> stations;
 		for (const auto& station : railway.nodes())
 		{
-			if (station.isPassengerStation() && station.entrance && station.forecourt && RailwaySite::hasTransitCircle(*station.forecourt))
-			{
-				stations << station.entrance->xz();
-			}
+			// ロータリーがない駅や、まだ改札口が確定していない駅にも商業街区はできる。
+			if (!station.isValid() || !station.isPassengerStation()) { continue; }
+			stations << station.entrance.value_or(station.position).xz();
 		}
 		// 端点の接続先を探すため、道路の制御点の外接矩形を64m格子へ登録する。分割・追加した道路はその都度登録する。
 		constexpr double kEdgeBucket = 64, kSearchMargin = 40;
