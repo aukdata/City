@@ -351,7 +351,10 @@ void PedestrianManager::updateGarages(VehicleManager& vehicles)
 			car.type=resident.id%5<2 ? VehicleType::KeiCar : VehicleType::PassengerCar;
 			car.distance=spot->length;
 		}
-		DBG_LOG(U"[HomeGarage] connected={} households={} monthly={} time={:.1f}"_fmt(garages.size(),m_homeCars.size(),m_leasedSpaces.size(),m_now));
+		size_t stationLeases=0;
+		for (const int64 key : m_leasedSpaces) { if (m_walk.spaces().at(key).station>=0) { ++stationLeases; } }
+		DBG_LOG(U"[HomeGarage] connected={} households={} monthly={} stationLeases={} time={:.1f}"_fmt(
+			garages.size(),m_homeCars.size(),m_leasedSpaces.size(),stationLeases,m_now));
 	}
 	for (auto& [key,car] : m_homeCars)
 	{
@@ -379,7 +382,7 @@ void PedestrianManager::updateGarages(VehicleManager& vehicles)
 		if (car.state==GarageState::Returning)
 		{
 			startFinalWalk(rider,spot.node);
-			if (car.driver<1000)
+			if (car.driver<1000 || spot.station>=0)
 			{
 				DBG_LOG(U"[HomeGarage] parked person={} car={} home={} lease={} position={} time={:.1f}"_fmt(
 					car.driver,car.id,car.residence,car.lease,spot.path.back(),m_now));
@@ -418,7 +421,7 @@ Optional<int> PedestrianManager::departHome(Pedestrian& person,const BuildingAcc
 	{
 		car.state=GarageState::Away;
 		person.parkedType=car.type;
-		if (person.id<1000)
+		if (person.id<1000 || spot.station>=0)
 		{
 			DBG_LOG(U"[HomeGarage] depart person={} car={} home={} lease={} position={} destination={} time={:.1f}"_fmt(
 				person.id,*id,from.buildingKey,car.lease,spot.path.back(),to.buildingKey,m_now));
@@ -624,7 +627,7 @@ void PedestrianManager::transfers(
 			for (size_t i=0;i<keys.size();++i)
 			{
 				const int64 key=keys[(start+i)%keys.size()];
-				if (m_spaceOwners.contains(key)) { continue; }
+				if (m_spaceOwners.contains(key) || m_leasedSpaces.contains(key)) { continue; }
 				const auto& spot=m_walk.spaces().at(key);
 				const auto car=departHome(person,m_walk.sites()[*origin].vehicle,spot.road,VehicleType::PassengerCar,vehicles,graph,roads);
 				if (!car) { break; }
@@ -753,9 +756,15 @@ void PedestrianManager::updateParking(VehicleManager& vehicles,const SimGraph& g
 	for (const auto& [home,car] : m_homeCars)
 	{
 		if (car.lease<0 || car.state==GarageState::Away) { continue; }
-		if (car.state==GarageState::Parked) { ++m_stats.lotParked; continue; }
 		const auto* space=homeSpace(home);
-		if (space && !space->direct) { m_movingLots.insert(space->lot); }
+		if (!space) { continue; }
+		if (car.state==GarageState::Parked)
+		{
+			if (space->station>=0) { ++m_stats.parked; }
+			else { ++m_stats.lotParked; }
+			continue;
+		}
+		if (space->lot>=0 && !space->direct) { m_movingLots.insert(space->lot); }
 	}
 	// 場内のすれ違いができない車路では、進行中の車が出入りし終わるまで次の出庫を待つ。
 	vehicles.clearBusyParking();
@@ -916,7 +925,7 @@ void PedestrianManager::appendParkingCars(Array<Vehicle>& visible) const
 		const auto* spot=homeSpace(key);
 		if (!spot) { continue; }
 		append(*spot,home.id,home.type,home.distance,home.state==GarageState::Parked ? 0.f : 1.65f,
-			home.state==GarageState::Leaving,spot->lot<0 || spot->direct);
+			home.state==GarageState::Leaving,(spot->lot<0 && spot->station<0) || spot->direct);
 	}
 	for (const auto& [key,owner] : m_spaceOwners)
 	{

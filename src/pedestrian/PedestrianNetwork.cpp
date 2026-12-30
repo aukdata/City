@@ -840,6 +840,8 @@ void PedestrianNetwork::rebuild(
 			{
 				const Vec2 spot=stall.center;
 				ParkingSpace space;
+				// 大きな高架下では乗換用を十分に残し、近隣世帯が借りられる区画を分散する。
+				space.leaseable=layout.spaces.size()>=15 && bay%5==2;
 				space.key=(static_cast<int64>(station.id+1)<<32)+(lot<<16)+bay++;
 				space.station=station.id;
 				space.road={space.key,edge->id,lane,yard.arc,approach.xz(),BuildingType::Parking};

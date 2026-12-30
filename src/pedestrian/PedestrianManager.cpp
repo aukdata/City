@@ -323,13 +323,13 @@ void PedestrianManager::indexStreetParking()
 	const auto bucket = [](Vec3 p) { return Point{static_cast<int>(p.x/200),static_cast<int>(p.z/200)}; };
 	int count = 0, shared = 0;
 	// 駅の車室キーは下位16ビットだけが場内の番号。同じ出入口ごとにまとめる。
-	// 5台に2台を共用し、残りは乗り継ぎ専用。どちらも同じ車室キーで予約する。
+	// 5台に2台と未契約の月極区画は買物客も使える。乗り継ぎとは同じ車室キーで排他する。
 	for (const auto& [station,keys] : m_stationSpaces)
 	{
 		for (const int64 key : keys)
 		{
 			const int64 bay=key&0xffff;
-			if (bay%5!=1 && bay%5!=4) { continue; }
+			if (bay%5!=1 && bay%5!=4 && !m_walk.spaces().at(key).leaseable) { continue; }
 			m_lotSpaces[key-bay] << key;
 			++shared;
 		}
@@ -370,6 +370,8 @@ void PedestrianManager::indexStreetParking()
 				if (space.station>=0)
 				{
 					if (shop && distance<stationDistance) { stationDistance=distance; stationLot=lot; }
+					// 駅に複数の入口があるときは、実際に家から歩ける車室を契約時に選ぶ。
+					if (isResidentialBuildingType(type) && distance<Square(150.)) { candidates.emplace_back(distance,lot); }
 				}
 				else if (distance<Square(190.)) { candidates.emplace_back(distance,lot); }
 			}
@@ -424,7 +426,7 @@ bool PedestrianManager::chooseRailTrip(Pedestrian& person,size_t source,bool dri
 		if (parking<0 || m_driveStation[parking]<0) { return false; }
 		station=m_driveStation[parking];
 		if (m_parking[m_walk.sites()[parking].key].available<=0 || m_stationSpaces.at(station).none(
-			[&](int64 key) { return !m_spaceOwners.contains(key); })) { return false; }
+			[&](int64 key) { return !m_spaceOwners.contains(key) && !m_leasedSpaces.contains(key); })) { return false; }
 	}
 	const auto service=m_railDestinations.find(station);
 	if (service==m_railDestinations.end()) { return false; }
