@@ -117,7 +117,7 @@ namespace DistrictRoads
 			struct Segment { int edgeId; Vec2 a,b; };
 			Array<Segment> sides;
 			Array<int> junctions;
-			struct Opening { Vec2 point,dir; };
+			struct Opening { Vec2 point,dir; int node; };
 			Array<Opening> openings;
 			for (const auto& edge : network.edges())
 			{
@@ -132,7 +132,7 @@ namespace DistrictRoads
 					const auto& arms=end->attachments;
 					if (arms.isEmpty() || arms.size()>3 || arms.front().edgeId!=id) { continue; }
 					const Vec2 point=end->position.xz();
-					if (closeCorner && point.distanceFromSq(station)<Square(350.))
+					if (point.distanceFromSq(station)<Square(350.))
 					{
 						// 交差点に足りない一辺の向き。既存の通りをまっすぐ伸ばす。
 						for (const auto& arm : arms)
@@ -143,7 +143,7 @@ namespace DistrictRoads
 							if (!path) { continue; }
 							const bool start=street->nodeA==end->id;
 							const Vec2 dir=path->tangent(start ? 0.f : 1.f).xz().normalized()*(start ? -1. : 1.);
-							if (endpoint(point,dir,id)) { openings << Opening{point,dir}; }
+							if (endpoint(point,dir,id)) { openings << Opening{point,dir,end->id}; }
 						}
 					}
 					if (arms.size()>2 || point.distanceFromSq(station)>Square(145.)) { continue; }
@@ -286,6 +286,25 @@ namespace DistrictRoads
 				}
 				return false;
 			};
+			// 線路沿いでは両側の宅地が揃わなくても、既存の通りが向かい合えば片側だけで間口を確保できる。
+			for (const auto& a : openings)
+			{
+				if (a.point.distanceFromSq(station) > Square(155.) || used(a.point)) { continue; }
+				for (const auto& b : openings)
+				{
+					const Vec2 delta = b.point - a.point;
+					if (!InRange(delta.lengthSq(), Square(kSpan), Square(kReach))) { continue; }
+					const Vec2 dir = delta.normalized();
+					if (a.dir.dot(dir) < .98 || b.dir.dot(-dir) < .98 || used(b.point)) { continue; }
+					if (!availableArm(network, a.node, dir) || !availableArm(network, b.node, -dir)
+						|| !canExtend(a.point, b.point)) { continue; }
+					const Lane link{a.point, b.point};
+					reserve(link);
+					lanes << link;
+					break;
+				}
+			}
+			if (!closeCorner) { return; }
 			Optional<Lane> best;
 			double area=0;
 			openings.remove_if([&](const Opening& opening){ return used(opening.point); });
