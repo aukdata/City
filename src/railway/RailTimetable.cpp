@@ -33,24 +33,64 @@ namespace RailTimetable
 		if (!hour || !minute || !InRange(*hour, 0, 23) || !InRange(*minute, 0, 59)) { return none; }
 		return *hour * 60 + *minute;
 	}
+	namespace
+	{
+		/// @brief 路線の端でだけ向きを初期化する。停車しない駅・分岐・停車駅の継ぎ目も同じ規則で調べる。
+		String trace(const TrainNetwork& network, const TrainSchedule& schedule, bool reverse, Array<int>* routeEdges)
+		{
+			HashSet<int> visited;
+			Vec2 arrival{0, 0};
+			for (size_t index = 1; index < schedule.stops.size(); ++index)
+			{
+				const size_t from = reverse ? schedule.stops.size() - index : index - 1;
+				const size_t to = reverse ? from - 1 : index;
+				int cursor = schedule.stops[from].stationNodeId;
+				const auto leg = network.findRoute(cursor, schedule.stops[to].stationNodeId);
+				if (leg.isEmpty()) { return reverse ? U"復路に使える向きの軌道がありません" : U"停車駅の間が線路でつながっていません"; }
+				double length = 0;
+				if (index == 1) { visited.insert(cursor); }
+				for (const int id : leg)
+				{
+					const auto* edge = network.getEdge(id);
+					if (!edge || !edge->electrified || edge->speedLimit <= 0 || !std::isfinite(edge->speedLimit))
+					{
+						return U"全区間を電化し、制限速度を設定してください";
+					}
+					const bool forward = edge->nodeA == cursor;
+					const int next = forward ? edge->nodeB : edge->nodeA;
+					const Vec3 a = network.getNode(cursor)->position, b = network.getNode(next)->position;
+					const Vec3 out = (forward ? edge->ctrlA : edge->ctrlB) - a;
+					const Vec3 in = b - (forward ? edge->ctrlB : edge->ctrlA);
+					const Vec2 chord{b.x - a.x, b.z - a.z};
+					const auto heading = [&](Vec3 handle)
+					{
+						const Vec2 flat{handle.x, handle.z};
+						return flat.isZero() ? chord : flat;
+					};
+					if (!visited.insert(next).second || arrival.dot(heading(out)) < 0)
+					{
+						return U"途中で折り返さない順序に停車駅を並べてください";
+					}
+					arrival = heading(in);
+					length += edge->length;
+					cursor = next;
+				}
+				if (length <= TrainConsist::length(schedule.type) + 2) { return U"駅間が編成長より短いため発車できません"; }
+				if (routeEdges) { routeEdges->append(leg); }
+			}
+			return U"";
+		}
+	}
 	Array<int> route(const TrainNetwork& network, const TrainSchedule& schedule, bool reverse)
 	{
 		Array<int> result;
-		for (size_t index = 1; index < schedule.stops.size(); ++index)
-		{
-			// 復路は駅順と探索方向を反転する。一方通行の軌道では往路と別の区間を使える。
-			const size_t from = reverse ? schedule.stops.size()-index : index-1;
-			const size_t to = reverse ? from-1 : index;
-			const auto leg = network.findRoute(schedule.stops[from].stationNodeId,schedule.stops[to].stationNodeId);
-			if (leg.isEmpty()) { return {}; }
-			result.append(leg);
-		}
+		if (!trace(network, schedule, reverse, &result).isEmpty()) { return {}; }
 		return result;
 	}
 	String validateSettings(const TrainSchedule& schedule)
 	{
 		if (!validTimes(schedule)) { return U"始発・終発は00:00〜23:59、間隔は1〜1440分です"; }
-		if (schedule.stops.size() < 2 || schedule.stops.size() > 12) { return U"停車駅を2〜12駅選んでください"; }
+		if (schedule.stops.size() < 2 || schedule.stops.size() > kMaximumStops) { return U"停車駅を2〜12駅選んでください"; }
 		HashSet<int> stations;
 		for (const auto& stop : schedule.stops)
 		{
@@ -65,25 +105,15 @@ namespace RailTimetable
 	{
 		const String settingsError = validateSettings(schedule);
 		if (!settingsError.isEmpty()) { return settingsError; }
-		HashSet<int> usedEdges;
-		for (size_t index = 0; index < schedule.stops.size(); ++index)
+		for (const auto& stop : schedule.stops)
 		{
-			const auto& stop = schedule.stops[index];
 			const auto* station = network.getNode(stop.stationNodeId);
 			if (!station || station->type != TrackNodeType::Station) { return U"存在する駅を選んでください"; }
-			if (index == 0) { continue; }
-			const auto leg = network.findRoute(schedule.stops[index - 1].stationNodeId, stop.stationNodeId);
-			if (leg.isEmpty()) { return U"停車駅の間が線路でつながっていません"; }
-			if (network.findRoute(stop.stationNodeId,schedule.stops[index-1].stationNodeId).isEmpty()) { return U"復路に使える向きの軌道がありません"; }
-			double length = 0;
-			for (const int id : leg)
-			{
-				const auto* edge = network.getEdge(id);
-				if (!edge->electrified || edge->speedLimit <= 0 || !std::isfinite(edge->speedLimit)) { return U"全区間を電化し、制限速度を設定してください"; }
-				if (usedEdges.contains(id)) { return U"途中で折り返さない順序に停車駅を並べてください"; }
-				usedEdges.insert(id); length += edge->length;
-			}
-			if (length <= TrainConsist::length(schedule.type) + 2) { return U"駅間が編成長より短いため発車できません"; }
+		}
+		for (const bool reverse : {false, true})
+		{
+			const String error = trace(network, schedule, reverse, nullptr);
+			if (!error.isEmpty()) { return error; }
 		}
 		return U"";
 	}
@@ -136,6 +166,34 @@ namespace RailTimetable
 			if (next <= start + duration(schedule) + kEpsilon) { return simulationAt(next); }
 		}
 		return none;
+	}
+	Optional<TrainSchedule> makeOutside(const TrainNetwork& network, const Array<int>& stations)
+	{
+		if (stations.size() < 2) { return none; }
+		const auto* first = network.getNode(stations.front());
+		const auto* last = network.getNode(stations.back());
+		if (!first || !first->isPortal() || !last || (last->isPortal() && stations.size() == 2)) { return none; }
+		TrainSchedule schedule;
+		schedule.outside = true;
+		schedule.name = U"{}・{}直通"_fmt(first->name, last->name);
+		constexpr double kExpressDistance = 12000;
+		if (first->position.distanceFromSq(last->position) > Square(kExpressDistance)) { schedule.type = TrainType::Express; }
+		schedule.headwaySec = outsideHeadwayMinutes(0);
+		schedule.firstDepartureMinute = 5 * 60;
+		schedule.lastDepartureMinute = 23 * 60 + 30;
+		const size_t count = Min(stations.size(), kMaximumStops);
+		for (size_t i = 0; i < count; ++i)
+		{
+			// 編集上限を超えるときも両側の最初の旅客駅を通過させない。
+			size_t index = i;
+			if (i + 1 == count) { index = stations.size() - 1; }
+			else if (i > 0 && stations.size() > count) { index = 1 + (i - 1) * (stations.size() - 3) / (count - 3); }
+			const auto* station = network.getNode(stations[index]);
+			if (!station || (i > 0 && i + 1 < count && !station->isPassengerStation())) { return none; }
+			schedule.stops << StopEntry{station->id, station->isPortal() ? 0.0f : 1.0f};
+		}
+		if (!validate(network, schedule).isEmpty()) { return none; }
+		return schedule;
 	}
 	float outsideHeadwayMinutes(int population)
 	{

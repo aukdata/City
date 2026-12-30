@@ -13,6 +13,7 @@
 #include "../src/road/RoadSign.hpp"
 #include "../src/road/GuideSign.hpp"
 #include "../src/railway/RailDepotBuilder.hpp"
+#include "../src/railway/TrainManager.hpp"
 #include "../src/gen/RailwayAlignment.hpp"
 #include "../src/gen/ExpresswayNetwork.hpp"
 #include "../src/gen/ExpresswayCrossSection.hpp"
@@ -474,22 +475,104 @@ void registerMapTransportTests(TestRunner& runner)
 		TrainNetwork network; RailwayAlignment::generate(network, world, { a, b });
 		Array<int> portals;
 		for (const auto& node : network.nodes()) { if (node.isPortal()) { portals << node.id; context.expect(OutsideConnections::borderDistance(node.position) < GenerationSettings::get().railway_outsideBorderInset + 60, U"The portal sits at the map edge"); } }
-		context.expect(!portals.isEmpty(), U"The line is extended to the map edge");
-		int outside = 0;
+		context.expectEqual(portals.size(), 2, U"東西の両方に発着点を建てる");
+		context.expectEqual(network.schedules().count_if([](const TrainSchedule& s) { return !s.outside; }), 1, U"町同士の区間ダイヤも残す");
+		context.expectEqual(network.schedules().count_if([](const TrainSchedule& s) { return s.outside; }), 1, U"片側ずつの直通を通しの路線にまとめる");
+		if (portals.size() != 2) { return; }
+		TrainManager manager;
+		manager.init(&network);
+		manager.enablePassengerEvents();
+		for (auto& schedule : network.schedules()) { schedule.enabled = false; }
 		for (auto& schedule : network.schedules())
 		{
 			if (!schedule.outside) { continue; }
-			++outside;
-			context.expect(RailTimetable::validate(network, schedule).isEmpty(), U"The through service is a valid editable timetable");
-			context.expect(portals.contains(schedule.stops.front().stationNodeId) && schedule.stops.size() >= 3, U"The through service starts outside the map and calls at the stations");
+			context.expect(RailTimetable::validate(network, schedule).isEmpty(), U"直通ダイヤを編集・運行できる");
+			context.expectEqual(schedule.stops.size(), 4, U"両端と町の2駅をダイヤに含める");
+			if (schedule.stops.size() != 4) { return; }
+			const auto& first = schedule.stops.front();
+			const auto& last = schedule.stops.back();
+			context.expect(portals.contains(first.stationNodeId) && portals.contains(last.stationNodeId)
+				&& first.stationNodeId != last.stationNodeId && first.dwellSec == 0 && last.dwellSec == 0, U"別々の地図端を発着しホーム停車を設けない");
+			Array<int> expected;
+			for (const auto& stop : schedule.stops) { expected << stop.stationNodeId; }
+			for (const bool reverse : {false, true})
+			{
+				const auto route = RailTimetable::route(network, schedule, reverse);
+				context.expect(route.size() == network.edges().size() && !route.isEmpty(), U"上下とも幹線全区間を通る");
+				schedule.enabled = true;
+				manager.update(.1, reverse ? schedule.headwaySec : 0);
+				schedule.enabled = false;
+				context.expect(manager.trains().size() == 1 && manager.trains().front().reverseService == reverse, U"終端でのみ次便の向きが変わる");
+				constexpr double kTripTimeLimit = 6000;
+				manager.update(kTripTimeLimit, kTripTimeLimit);
+				Array<int> reached;
+				for (const auto& event : manager.drainStopEvents()) { if (!event.ended) { reached << event.stationId; } }
+				if (reverse) { reached.reverse(); }
+				context.expect(manager.trains().isEmpty() && reached == expected, U"列車が発着点から反対の発着点まで全駅を順に走る");
+			}
 		}
-		context.expect(outside >= 1, U"Trains run from outside the map");
+		if (!network.schedules().any([](const auto& s) { return s.outside; })) { return; }
 		RailTimetable::applyOutsideDemand(network, 0);
 		const float quiet = network.schedules().filter([](const TrainSchedule& s) { return s.outside; }).front().headwaySec;
 		RailTimetable::applyOutsideDemand(network, 60000);
 		const float busy = network.schedules().filter([](const TrainSchedule& s) { return s.outside; }).front().headwaySec;
 		context.expect(busy < quiet, U"A larger population runs through trains more often ({} -> {} minutes)"_fmt(quiet, busy));
 		context.expect(!network.getNode(portals.front())->forecourt, U"The portal has no station forecourt");
+	});
+	runner.add(U"Railway.OutsideSingleTownAndCoast", [=](TestContext& context)
+	{
+		// 西端が海でも、駅の西向きの端から出て北または南の陸地へ抜けられる。
+		World world; flatWorld(world, [](Vec2 point) { return point.x < 2000 ? -20.0f : 20.0f; });
+		const auto center = town({26000, 32000}, MapGenerator::SettlementKind::RegionalCity, U"中央");
+		TrainNetwork network;
+		RailwayAlignment::generate(network, world, {center});
+		context.expectEqual(network.schedules().size(), 1, U"1駅でも両側の出口を探す");
+		if (network.schedules().isEmpty()) { return; }
+		const auto& line = network.schedules().front();
+		context.expect(line.outside && line.stops.size() == 3 && RailTimetable::validate(network, line).isEmpty(), U"旅客駅の両側を使い地図外へ直通する");
+		if (line.stops.size() != 3) { return; }
+		const auto* a = network.getNode(line.stops.front().stationNodeId);
+		const auto* b = network.getNode(line.stops.back().stationNodeId);
+		context.expect(a->isPortal() && b->isPortal() && a->name != b->name && Min(a->position.x, b->position.x) > 2000,
+			U"同じ辺や海上に発着点を置かない");
+	});
+	runner.add(U"Railway.OutsideRetry", [=](TestContext& context)
+	{
+		// 西の延長線上は陸地だが取付直線が深い入江を横切る。3 km ずらした候補には通せる。
+		World world; flatWorld(world, [](Vec2 p)
+		{
+			return InRange(p.x, 200.0, 480.0) && Abs(p.y - 32000) < 1000 ? -200.0f : 20.0f;
+		});
+		const auto a = town({26000, 32000}, MapGenerator::SettlementKind::RegionalCity, U"西");
+		const auto b = town({36000, 32000}, MapGenerator::SettlementKind::RegionalCity, U"東");
+		TrainNetwork network;
+		RailwayAlignment::Audit audit;
+		RailwayAlignment::generate(network, world, {a, b}, nullptr, &audit);
+		context.expect(audit.outsideAttempts > 2 && audit.outsideAttempts <= 10, U"候補を変えて予算内で再試行する");
+		context.expect(audit.underWater == 0 && audit.roadConflicts == 0 && audit.maximumGrade <= GenerationSettings::get().railway_maximumGrade,
+			U"延長線も水域・道路・勾配の制約を守る");
+		context.expectEqual(network.nodes().count_if([](const auto& n) { return n.isPortal(); }), 2, U"失敗した発着点を残さない");
+		context.expect(network.schedules().any([&](const auto& s)
+		{
+			return s.outside && s.stops.size() == 4 && RailTimetable::validate(network, s).isEmpty();
+		}), U"別の発着点まで往復できる");
+	});
+	runner.add(U"Railway.OutsideOneSideOnly", [=](TestContext& context)
+	{
+		World world; flatWorld(world, [](Vec2 p)
+		{
+			return p.x < 2000 || p.y < 2000 || p.y > WORLD_SIZE - 2000 ? -20.0f : 20.0f;
+		});
+		const auto west = town({26000, 32000}, MapGenerator::SettlementKind::RegionalCity, U"西");
+		const auto east = town({36000, 32000}, MapGenerator::SettlementKind::RegionalCity, U"東");
+		TrainNetwork network; RailwayAlignment::generate(network, world, {west, east});
+		context.expectEqual(network.nodes().count_if([](const auto& node) { return node.isPortal(); }), 1, U"陸のある辺にだけ発着点を建てる");
+		context.expectEqual(network.schedules().size(), 2, U"片側からの外部直通と町同士の運行を維持する");
+		for (const auto& line : network.schedules())
+		{
+			context.expect(RailTimetable::validate(network, line).isEmpty(), U"片側だけの接続も往復できる");
+			if (line.outside) { context.expectEqual(line.stops.size(), 3, U"発着点から両町へ運行する"); }
+		}
 	});
 	/// 反対側の端が空いているのに、駅から同じ向きに出ていく線路の組の数。通り抜ける列車はその駅で折り返す。
 	/// 3 方向以上へ線路が出る分岐駅で、両端とも使ったうえで同じ端を共用するものは数えない。
@@ -565,7 +648,18 @@ void registerMapTransportTests(TestRunner& runner)
 				geometry << line;
 			}
 			for (const auto& node : network.nodes()) { if (node.type == TrackNodeType::Station) { geometry << U"S {:.0f},{:.0f} {}"_fmt(node.position.x, node.position.z, node.isPortal() ? 1 : 0); } }
-			report << U"seed={} towns={} stations={} edges={} sharedPairs={} sharedStationEnds={} turnarounds={} seconds={:.1f}"_fmt(seed, towns.size(), stations, network.edges().size(), shared, audit.sharedStationEnds, audit.turnarounds, timer.sF());
+			const auto portals = network.nodes().count_if([](const auto& node) { return node.isPortal(); });
+			int through = 0;
+			for (const auto& schedule : network.schedules())
+			{
+				if (!schedule.outside) { continue; }
+				context.expect(RailTimetable::validate(network, schedule).isEmpty(), U"外部直通の往復経路が成立する");
+				through += network.getNode(schedule.stops.front().stationNodeId)->isPortal() && network.getNode(schedule.stops.back().stationNodeId)->isPortal();
+			}
+			if (portals == 2) { context.expectEqual(through, 1, U"両端があるときは通しのダイヤを作る"); }
+			report << U"seed={} towns={} stations={} edges={} sharedPairs={} sharedStationEnds={} turnarounds={} reversingJunctions={} portals={} through={} trials={} grade={} conflicts={} water={} seconds={:.1f}"_fmt(
+				seed, towns.size(), stations, network.edges().size(), shared, audit.sharedStationEnds, audit.turnarounds, audit.reversingJunctions,
+				portals, through, audit.outsideAttempts, audit.maximumGrade, audit.roadConflicts, audit.underWater, timer.sF());
 			context.expect(shared <= 1, U"seed {}: tracks rarely leave a station on the same side ({})"_fmt(seed, shared));
 		}
 	});

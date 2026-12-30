@@ -87,6 +87,81 @@ void registerRailwayTimetableTests(TestRunner& runner)
 		const int remote = network.addStation({2000,20,200}, U"未接続"); backtrack.stops = {{0,1},{remote,1}};
 		context.expect(!RailTimetable::validate(network, backtrack).isEmpty(), U"Disconnected stations provide an error before applying");
 	});
+	runner.add(U"Railway.ThroughJunctionDirection", [](TestContext& context)
+	{
+		TrainNetwork network;
+		const int a = network.addStation({0, 20, 0}, U"西"), hub = network.addStation({500, 20, 0}, U"分岐");
+		const int b = network.addStation({1000, 20, 0}, U"東"), c = network.addStation({900, 20, 300}, U"支線");
+		network.addEdge(a, hub, {150, 20, 0}, {350, 20, 0});
+		network.addEdge(b, hub, {850, 20, 0}, {650, 20, 0});
+		network.addEdge(hub, c, {650, 20, 0}, {750, 20, 300});
+		auto schedule = RailTimetable::makeDefault(network, b, c);
+		context.expect(!RailTimetable::validate(network, schedule).isEmpty(), U"通過駅の同一端で別の線に折り返さない");
+		schedule.stops = {{b, 0}, {hub, 1}, {c, 0}};
+		context.expect(RailTimetable::route(network, schedule).isEmpty() && !RailTimetable::validate(network, schedule).isEmpty(),
+			U"停車を挟んでも同じ側への折り返しを検出する");
+		schedule.stops.front().stationNodeId = a;
+		context.expect(RailTimetable::validate(network, schedule).isEmpty(), U"反対端から支線へ進入して終点で折り返せる");
+		network.getNode(hub)->type = TrackNodeType::Joint;
+		context.expect(!RailTimetable::validate(network, RailTimetable::makeDefault(network, b, c)).isEmpty(), U"駅間の分岐でも折り返さない");
+	});
+	runner.add(U"Railway.ReturnOnlyReversal", [](TestContext& context)
+	{
+		TrainNetwork network;
+		const int a = network.addStation({0, 20, 0}, U"西"), b = network.addStation({800, 20, 0}, U"東");
+		const int joint = network.addNode({1200, 20, 0});
+		const int outward = network.addEdge(a, b, {200, 20, 0}, {600, 20, 0});
+		network.getEdge(outward)->lanes.front().bidirectional = false;
+		network.addEdge(b, joint, {920, 20, 0}, {1050, 20, 0});
+		network.addEdge(joint, a, {950, 20, 0}, {250, 20, 0});
+		const auto schedule = RailTimetable::makeDefault(network, a, b);
+		context.expect(!network.findRoute(b, a).isEmpty() && !RailTimetable::route(network, schedule).isEmpty(),
+			U"往路は直進、復路は接続だけなら成立する");
+		context.expect(RailTimetable::route(network, schedule, true).isEmpty() && !RailTimetable::validate(network, schedule).isEmpty(),
+			U"復路だけが折り返すダイヤも拒否する");
+	});
+	runner.add(U"Railway.LongOutsideService", [](TestContext& context)
+	{
+		TrainNetwork network;
+		Array<int> stations;
+		constexpr int kStations = 16, kSpacing = 1000;
+		for (int i = 0; i < kStations; ++i)
+		{
+			const double x = i * kSpacing;
+			stations << network.addStation({x, 20, 0}, Format(i));
+			if (i > 0) { network.addEdge(stations[i - 1], stations[i], {x - 700, 20, 0}, {x - 300, 20, 0}, 80, true); }
+		}
+		network.getNode(stations.front())->stationKind = network.getNode(stations.back())->stationKind = StationKind::Portal;
+		const auto schedule = RailTimetable::makeOutside(network, stations);
+		context.expect(schedule && schedule->stops.size() == RailTimetable::kMaximumStops, U"編集上限内で直通する");
+		if (!schedule || schedule->stops.size() < 4) { return; }
+		const auto& stops = schedule->stops;
+		context.expect(stops.front().stationNodeId == stations.front() && stops.back().stationNodeId == stations.back()
+			&& stops[1].stationNodeId == stations[1] && stops[stops.size() - 2].stationNodeId == stations[stations.size() - 2],
+			U"両方の発着点と最初・最後の旅客駅を保持する");
+		for (const bool reverse : {false, true})
+		{
+			context.expectEqual(RailTimetable::route(network, *schedule, reverse).size(), stations.size() - 1, U"通過駅の線路も含め全区間を走る");
+		}
+	});
+	runner.add(U"Railway.ThroughTrunkAtBranch", [](TestContext& context)
+	{
+		// 最遠の1と2は、分岐駅0の同じ端へ入る。3だけが反対端、4は別地域。
+		RailThroughService::Connections links(5);
+		links[0][0] << RailThroughService::End{1, 1} << RailThroughService::End{2, 0};
+		links[0][1] << RailThroughService::End{3, 0};
+		links[1][1] << RailThroughService::End{0, 0};
+		links[2][0] << RailThroughService::End{0, 0};
+		links[3][0] << RailThroughService::End{0, 1};
+		const auto candidates = RailThroughService::trunks(links, {{0, 0}, {10000, 0}, {-9000, 0}, {0, 3000}, {50000, 0}});
+		context.expect(!candidates.isEmpty() && candidates.front().stations.size() == 3 && candidates.front().stations.contains(3),
+			U"分岐駅から反対端へ通り抜ける最長の幹線を優先する");
+		for (const auto& path : candidates)
+		{
+			context.expect(!path.stations.contains(4) && !(path.stations.contains(1) && path.stations.contains(2)),
+				U"別地域や分岐の同じ側へ直通しない");
+		}
+	});
 	runner.add(U"Railway.TrackAndTimetableSaveRestore", [](TestContext& context)
 	{
 		auto network = sampleNetwork(); TrainTimetableEditor editor; editor.select(network.schedules().front());

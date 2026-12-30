@@ -5,6 +5,7 @@
 namespace RailTimetable
 {
 	inline constexpr int kMinutesPerDay = 24 * 60;
+	inline constexpr size_t kMaximumStops = 12; ///< ダイヤ編集で保持できる発着点を含む停車数
 	String formatTime(int minute);
 	Optional<int> parseTime(const String& text);
 	Array<int> route(const TrainNetwork& network, const TrainSchedule& schedule, bool reverse = false);
@@ -18,6 +19,8 @@ namespace RailTimetable
 	/// @brief now 以後の発車予定。遅れている場合は、その発車予定時刻を返す。
 	Optional<GameTime> nextDeparture(const TrainSchedule& schedule, GameTime now);
 	Array<GameTime> departures(const TrainSchedule& schedule, GameTime now, int count = 5);
+	/// @brief 実際の線路上の順で外部直通ダイヤを作る。両端とその隣の旅客駅を残す。
+	Optional<TrainSchedule> makeOutside(const TrainNetwork& network, const Array<int>& stations);
 	/// @brief 地図外と直通する路線の運行間隔 [分]。人口に比例した毎時本数を上下限で抑える。
 	float outsideHeadwayMinutes(int population);
 	/// @brief 外部直通路線の運行間隔を需要に合わせる。変わった路線数を返す。

@@ -4,6 +4,7 @@
 #include "RoadPathfinder.hpp"
 #include "TransportClearance.hpp"
 #include "RailCostProfile.hpp"
+#include "RailThroughService.hpp"
 #include "../road/PierLayout.hpp"
 #include "UrbanFacilities.hpp"
 #include "RoadAlignment.hpp"
@@ -17,10 +18,38 @@ namespace RailwayAlignment
 {
 	struct CandidateAudit { int variant; bool profile; double radius; double grade; };
 	/// @brief turnarounds は駅の反対端から回り込んだ接続数、sharedStationEnds は反対端が空いているのに 2 本以上の線路が出る駅端の数（通り抜けると折り返す）。
-	struct Audit { Array<CandidateAudit> candidates; int turnarounds=0; int sharedStationEnds=0; };
+	struct Audit
+	{
+		Array<CandidateAudit> candidates;
+		int turnarounds = 0, sharedStationEnds = 0, reversingJunctions = 0;
+		int outsideAttempts = 0; ///< 地図端への実際の線形探索回数
+		int roadConflicts = 0, underWater = 0;
+		double maximumGrade = 0;
+	};
 	inline void generate(TrainNetwork& network,World& world,const Array<MapGenerator::Settlement>& towns,RoadNetwork* roads=nullptr, Audit* audit=nullptr)
 	{
+		if (audit) { *audit = {}; }
 		const TransportClearance crossings{roads,world};
+		// 縦断の標本間も完成曲線を監査と同じ間隔で調べ、道路や水面を横切る案は敷設前に除外する。
+		constexpr double kClearanceStep = 6, kRoadTolerance = .1, kSubmergedCover = 8;
+		const auto conflictsAt = [&](Vec3 point)
+		{
+			const auto crossing = crossings.interval({point.x, point.z});
+			const double ground = world.sampleHeight(static_cast<float>(point.x), static_cast<float>(point.z));
+			const double water = world.waterPlanningHeight(point.x, point.z);
+			return std::pair{point.y < crossing.second - kRoadTolerance && point.y > crossing.first + kRoadTolerance,
+				ground < water + 1 && point.y < water && point.y > ground - kSubmergedCover};
+		};
+		const auto clearOfCrossings = [&](const CubicBezier& curve)
+		{
+			const int count = Max(2, static_cast<int>(std::ceil(curve.totalLength / kClearanceStep)));
+			for (int i = 0; i <= count; ++i)
+			{
+				const auto [road, water] = conflictsAt(curve.evaluate(static_cast<float>(i) / count));
+				if (road || water) { return false; }
+			}
+			return true;
+		};
 		network=TrainNetwork{};
 		network.bind(roads);
 		struct StationCandidate { Vec3 position; String name; StationKind kind; };
@@ -123,9 +152,9 @@ namespace RailwayAlignment
 				stations << id; axes[id]={town.gridAxisX.x,0,town.gridAxisX.y}; townOf[id]=static_cast<int>(townStations.size()-1); townStations.back() << id;
 			}
 		}
-		if (stations.size()<2) { UrbanFacilities::generateSubways(world,network,towns); return; }
+		if (stations.isEmpty()) { UrbanFacilities::generateSubways(world,network,towns); return; }
 		HashSet<int> connected; HashSet<uint64> rejected,strictRejected;
-		constexpr int kMaximumStrictAttempts=3; int strictFailures=0; int lines=0,failures=0;
+		constexpr int kMaximumStrictAttempts=4; int strictFailures=0; int lines=0,failures=0;
 		// 近い順に3駅から通せない駅は、山や海で隔てられた別の地域とみなす。遠い駅からの探索を繰り返して生成を長引かせない。
 		constexpr int kMaximumTargetAttempts=3;
 		HashTable<int,int> targetFailures;
@@ -160,7 +189,11 @@ namespace RailwayAlignment
 				const auto profile=RailCostProfile::solve(plan.samples,plan.from==station ? height : plan.points.front().y,plan.to==station ? height : plan.points.back().y,GenerationSettings::get().railway_maximumGrade*.97);
 				if (!profile.feasible) { return none; }
 				for (size_t i=0;i<plan.points.size();++i) { plan.points[i].y=profile.heights[i]; }
-				if (!RoadAlignment::fit(plan.points).all([](const CubicBezier& curve) { return RoadAlignment::respectsLimits(curve,RoadType::LocalRoad,TransportMode::Rail); })) { return none; }
+				const auto curves = RoadAlignment::fit(plan.points);
+				if (curves.isEmpty() || !curves.all([&](const CubicBezier& curve)
+				{
+					return RoadAlignment::respectsLimits(curve, RoadType::LocalRoad, TransportMode::Rail) && clearOfCrossings(curve);
+				})) { return none; }
 				plan.cost=profile.cost; changed << std::pair{k,std::move(plan)};
 			}
 			return changed;
@@ -194,7 +227,9 @@ namespace RailwayAlignment
 					constexpr double kStep=10;
 					const double turn=side*kStep/kTurnaroundRadius,sampleLength=GenerationSettings::get().railway_profileSampleLength;
 					double travelled=0,turned=0;
-					while (heading.dot((goal-position).normalized())<std::cos(Math::ToRadians(30.0)) && turned<Math::ToRadians(210.0))
+					constexpr double kRetryAngle = 5, kInitialAngle = 30;
+					const double alignment = std::cos(Math::ToRadians(turnToTarget ? kRetryAngle : kInitialAngle));
+					while (heading.dot((goal-position).normalized()) < alignment && turned < Math::ToRadians(210.0))
 					{
 						heading=Vec2{heading.x*std::cos(turn)-heading.y*std::sin(turn),heading.x*std::sin(turn)+heading.y*std::cos(turn)};
 						position+=heading*kStep; travelled+=kStep; turned+=Abs(turn);
@@ -231,12 +266,13 @@ namespace RailwayAlignment
 				};
 				Array<Vec3> bestPoints; Array<double> bestHeights; Array<RailCostProfile::Sample> bestSamples; double bestCost=Math::Inf; int chosen=-1;
 				lastProfileFeasible=false;
-				// 5通りの線形は互いに独立しているので並列に求め、採否はこれまでどおり順に決める。
-				constexpr int kAlternatives=5;
+				// 広い曲線で通せない場合にだけ、取り付け付近で曲げる候補も比較する。
+				constexpr int kAlternatives = 5;
+				const int alternativeCount = kAlternatives + (turnToTarget ? 1 : 0);
 				struct Alternative { Array<Vec3> points; RailCostProfile::Result profile; bool planned=false; Array<RailCostProfile::Sample> samples; };
-				Array<Alternative> planned(kAlternatives);
+				Array<Alternative> planned(alternativeCount);
 				const auto onPlatform=[&](Vec2 position,Vec3 station) { return position.distanceFrom({station.x,station.z})<=kPlatformLevel; };
-				ParallelJobs::run(kAlternatives,[&](int alternative)
+				ParallelJobs::run(alternativeCount,[&](int alternative)
 				{
 					auto& [points,profile,finished,samples]=planned[alternative];
 					points=startLead;
@@ -293,7 +329,8 @@ namespace RailwayAlignment
 						{
 							const Vec2 heading=Vec2{axis.x,axis.z}.normalized(),direction=Vec2{next.x-gate.x,next.z-gate.z};
 							const double angle=std::acos(Clamp(heading.dot(direction.normalized()),-1.0,1.0));
-							return direction.length()>=2*kTurnRadius*std::sin(angle*.5)*1.5;
+							constexpr double kInitialMargin = 1.5, kRetryMargin = 5;
+							return direction.length() >= 2 * kTurnRadius * std::sin(angle * .5) * (turnToTarget ? kRetryMargin : kInitialMargin);
 						};
 						while (coarse.size()>2 && !required(coarse.front(),routeStartAxis,coarse[1])) { coarse.erase(coarse.begin()+1); }
 						while (coarse.size()>2 && !required(coarse.back(),-routeEndAxis,coarse[coarse.size()-2])) { coarse.erase(coarse.end()-2); }
@@ -315,10 +352,13 @@ namespace RailwayAlignment
 							}
 						}
 					}
-					if (alternative == 4)
+					if (alternative >= 4)
 					{
 						// 駅の接線を固定した大きな曲線も、地形追従候補と同じ費用・制約で比較する。
-						const double arm = Vec2{routeEnd.x-routeStart.x,routeEnd.z-routeStart.z}.length()/3;
+						// 再試行では駅の向きの影響を取付部に限定する。長距離の大回りで別の山や海へ入るのを避ける。
+						constexpr double kArmRadii = 3;
+						const double span = Vec2{routeEnd.x-routeStart.x,routeEnd.z-routeStart.z}.length();
+						const double arm = alternative == kAlternatives ? Min(span / 3, kArmRadii * GenerationSettings::get().railway_minimumRadius) : span / 3;
 						const CubicBezier curve{routeStart,routeStart+routeStartAxis*arm,routeEnd-routeEndAxis*arm,routeEnd};
 						const int count = Max(1,static_cast<int>(Ceil(curve.totalLength/GenerationSettings::get().railway_profileSampleLength)));
 						for (int i=0;i<count;++i) { points << curve.positionAt(curve.totalLength*i/count); }
@@ -343,6 +383,28 @@ namespace RailwayAlignment
 							points = std::move(softened);
 						}
 					}
+					// ほぼ一直線の往復は曲率だけでは尖点を見落とす。標本間で進む向きが逆転した候補は捨てる。
+					for (size_t i = 1; i + 1 < points.size(); ++i)
+					{
+						const Vec3 before = points[i] - points[i - 1], after = points[i + 1] - points[i];
+						if (before.x * after.x + before.z * after.z <= 0) { return; }
+					}
+					// 地図端は縦断の高さ候補が多い。平面で既に不成立なら高さの探索を省く。
+					if (portalEnd)
+					{
+						// 途中の地形に沿う小さな蛇行は許し、目的地の反対へ半径以上引き返す経路を除く。
+						const Vec2 direction = delta.normalized();
+						double furthest = 0;
+						for (const auto& point : points)
+						{
+							const double progress = direction.dot({point.x - start.x, point.z - start.z});
+							if (furthest - progress > GenerationSettings::get().railway_minimumRadius) { return; }
+							furthest = Max(furthest, progress);
+						}
+						const auto curves = RoadAlignment::fit(points);
+						const double radius = GenerationSettings::get().railway_minimumRadius + TransportCrossSection::kTrackSpacing * .5;
+						if (curves.isEmpty() || curves.any([&](const auto& curve) { return curve.minimumHorizontalRadius() < radius; })) { return; }
+					}
 					if (points.any([&](Vec3 point)
 					{
 						return point.x<0 || point.z<0 || point.x>=WORLD_SIZE || point.z>=WORLD_SIZE
@@ -364,8 +426,17 @@ namespace RailwayAlignment
 					if (portalEnd)
 					{
 						const auto& last=samples.back();
-						for (int k=0;k<=8;++k) { endHeights << Math::Lerp(Max(last.minimum,last.roadClearance),Min(last.maximum,last.underpass),k/8.0); }
-						endHeights << Clamp(start.y,last.minimum,last.maximum);
+						constexpr int kHeightDivisions = 8;
+						for (int k = 0; k <= kHeightDivisions; ++k)
+						{
+							endHeights << Math::Lerp(last.minimum, last.maximum, static_cast<double>(k) / kHeightDivisions);
+						}
+						endHeights << Clamp(start.y, last.minimum, last.maximum);
+						endHeights.remove_if([&](double height)
+						{
+							return !InRange(height, last.minimum, last.maximum) || (height < last.roadClearance && height > last.underpass);
+						});
+						endHeights.stable_unique();
 					}
 					const auto attempt=[&](double startHeight,double endHeight)
 					{
@@ -386,7 +457,7 @@ namespace RailwayAlignment
 					for (const bool atEnd : {true,false})
 					{
 						const int station=atEnd ? to : from;
-						if (profile.feasible || (atEnd && portalEnd) || builtStations.contains(station)) { continue; }
+						if (profile.feasible || portalEnd || builtStations.contains(station)) { continue; }
 						auto levels=stationLevels[station]; levels.sort_by([](const auto& a,const auto& b) { return a.total<b.total; });
 						for (size_t k=0;k<levels.size() && k<kMaximumHeights*kHeightStride && !profile.feasible;k+=kHeightStride)
 						{
@@ -395,7 +466,7 @@ namespace RailwayAlignment
 					}
 					finished=true;
 				});
-				for (int alternative=0;alternative<kAlternatives;++alternative)
+				for (int alternative=0;alternative<alternativeCount;++alternative)
 				{
 					auto& [points,profile,finished,samples]=planned[alternative];
 					if (!finished) { continue; }
@@ -431,6 +502,11 @@ namespace RailwayAlignment
 						}
 						// 線路中心だけでなく、内側軌道にも最小半径の余裕を確保する。
 						for (const auto& curve : curves) { legal &= curve.minimumHorizontalRadius()+.001 >= GenerationSettings::get().railway_minimumRadius+TransportCrossSection::kTrackSpacing*.5; }
+						if (legal && !curves.all(clearOfCrossings))
+						{
+							DBG_LOG(U"[RailAlignmentRejected] variant={} reason=road-or-water"_fmt(alternative));
+							continue;
+						}
 						if (legal) { bestCost=profile.cost; bestPoints=std::move(points); bestSamples=std::move(samples); bestHeights=profile.heights; chosen=alternative; }
 						else
 						{
@@ -500,7 +576,6 @@ namespace RailwayAlignment
 		const auto insertionCandidates=[&](int station,int end,int target)
 		{
 			Array<size_t> result;
-			if (candidates[target].kind==StationKind::Portal) { return result; }
 			const Vec2 x=flatPosition(station),t=flatPosition(target);
 			for (size_t k=0;k<plans.size();++k)
 			{
@@ -509,7 +584,6 @@ namespace RailwayAlignment
 				const bool atFrom=plan.from==station && plan.fromEnd==end,atTo=plan.to==station && plan.toEnd==end;
 				if (!atFrom && !atTo) { continue; }
 				const int other=atFrom ? plan.to : plan.from;
-				if (candidates[other].kind==StationKind::Portal) { continue; }
 				const Vec2 y=flatPosition(other);
 				if (x.distanceFrom(t)+t.distanceFrom(y)<=x.distanceFrom(y)*1.35 && facingEnd(target,x)!=facingEnd(target,y)) { result << k; }
 			}
@@ -517,13 +591,18 @@ namespace RailwayAlignment
 		};
 		// 駅で折り返さない端を選んで計画する。面した端が使用済みなら、その端の線の途中駅として挿入するか、反対端からループで回り込む。
 		// 成立しなければ到着駅の反対端へ回り込み、最後に相手に面した端を共用する分岐駅にする。成立した計画を plans に加える。
-		// Avoid は駅で折り返さない接続だけ、Only は Avoid で試し終えた後に折り返す接続だけを試す。
+		// 先に通常の駅端を試し、近くに別候補がある大回りと同一端への折り返しは後回しにする。
+		HashSet<uint64> postponedTurns;
 		enum class Reversal { Avoid, Allow, Only };
 		const auto connect=[&](int from,int to,Reversal reversal) -> bool
 		{
+			for (const int station : {from, to})
+			{
+				if (usedEnd(station, 0) + usedEnd(station, 1) >= RoadNetwork::kMaxEdgesPerNode) { return false; }
+			}
 			const Vec2 start=flatPosition(from),end=flatPosition(to);
 			const int fromFacing=facingEnd(from,end),toFacing=facingEnd(to,start);
-			if (usedEnd(from,fromFacing)>0 && reversal!=Reversal::Only)
+			if (usedEnd(from,fromFacing)>0 && usedEnd(to,0)+usedEnd(to,1)==0 && reversal!=Reversal::Only)
 			{
 				for (const size_t k : insertionCandidates(from,fromFacing,to))
 				{
@@ -542,32 +621,59 @@ namespace RailwayAlignment
 				}
 			}
 			// 両駅の端の組を、共用する駅端（折り返し）が少なく、回り込みが少ない順に試す。
-			Array<std::tuple<int,int,int>> options;
-			for (const int first : {0,1}) for (const int second : {0,1})
+			// 同じ数の回り込みなら、駅の直後に進路を大きく戻す組を避ける。
+			const Vec2 direction = (end - start).normalized();
+			const auto against = [&](int station, int side, Vec2 toward)
 			{
-				if (candidates[to].kind==StationKind::Portal && second!=toFacing) { continue; }
-				const int shared=(usedEnd(from,first)>0)+(usedEnd(to,second)>0),turns=(first!=fromFacing)+(second!=toFacing);
-				// 反対端が空いているのに同じ端を共用すると、通り抜ける列車が駅で折り返す。許可されたときだけ試す。
-				const bool reverses=(usedEnd(from,first)>0 && usedEnd(from,1-first)==0) || (candidates[to].kind!=StationKind::Portal && usedEnd(to,second)>0 && usedEnd(to,1-second)==0);
-				if (reverses && reversal==Reversal::Avoid) { continue; }
-				options << std::tuple{shared*10+turns+(reverses ? 100 : 0),first,second};
+				const Vec2 axis{axes[station].x, axes[station].z};
+				return Max(0.0, axis.dot(toward) * (side == 0 ? -1 : 1));
+			};
+			const double reach = start.distanceFrom(end) + kReversalPenalty;
+			const uint64 key = pairKey(from, to);
+			if (reversal == Reversal::Avoid && stations.any([&](int next)
+			{
+				return next != to && !connected.contains(next) && !strictRejected.contains(pairKey(from, next))
+					&& !rejected.contains(pairKey(from, next)) && flatPosition(next).distanceFrom(start) <= reach;
+			}))
+			{
+				postponedTurns.insert(key);
 			}
-			options.sort();
-			int attempts=0;
-			for (const auto& [score,first,second] : options)
+			// 近隣の駅が別経路で接続されても、再試行時には最初に保留した組だけを調べる。
+			struct Option
 			{
-				if (++attempts>3) { break; }
-				// Only では、Avoid で試し終えた折り返さない組を数えるだけで計画し直さない。
-				if (reversal==Reversal::Only && score<100) { continue; }
+				int first, second;
+				bool reverses, deferred;
+				int shared, turns;
+				double backtrack;
+				auto priority() const { return std::tuple{reverses, deferred, shared, turns, backtrack}; }
+			};
+			Array<Option> options;
+			for (const int first : {0, 1}) for (const int second : {0, 1})
+			{
+				const int shared = (usedEnd(from, first) > 0) + (usedEnd(to, second) > 0);
+				const int turns = (first != fromFacing) + (second != toFacing);
+				const bool reverses = (usedEnd(from, first) > 0 && usedEnd(from, 1 - first) == 0)
+					|| (usedEnd(to, second) > 0 && usedEnd(to, 1 - second) == 0);
+				const double backtrack = Max(against(from, first, direction), against(to, second, -direction));
+				constexpr double kSharpTurn = .5; // 目標方向から120度を超えて離れる
+				const bool deferred = reverses || (postponedTurns.contains(key) && backtrack > kSharpTurn);
+				options << Option{first, second, reverses, deferred, shared, turns, backtrack};
+			}
+			options.stable_sort_by([](const auto& a, const auto& b) { return a.priority() < b.priority(); });
+			constexpr size_t kMaximumEndPairs = 3;
+			for (size_t i = 0; i < Min(options.size(), kMaximumEndPairs); ++i)
+			{
+				const auto& option = options[i];
+				if ((reversal == Reversal::Avoid && option.deferred) || (reversal == Reversal::Only && !option.deferred)) { continue; }
+				const int first = option.first, second = option.second;
 				auto plan=planEnds(from,to,first,second);
-				// 地形・高さで縦断が成立しない区間は、駅端や円弧を変えても通せないので打ち切る。
+				// 縦断が全滅した組では、この回の再探索を打ち切る。
 				if (!plan && !lastProfileFeasible) { break; }
-				// 地図端への延長線は長く探索が重いので、円弧で向き直る再計画を省く。
-				if (!plan && candidates[to].kind!=StationKind::Portal) { plan=planEnds(from,to,first,second,true); }
+				if (!plan) { plan=planEnds(from,to,first,second,true); }
 				if (plan)
 				{
 					add(std::move(*plan));
-					if ((usedEnd(from,first)>1 && usedEnd(from,1-first)==0) || (candidates[to].kind!=StationKind::Portal && usedEnd(to,second)>1 && usedEnd(to,1-second)==0))
+					if (option.reverses)
 					{
 						++reversingJunctions;
 						DBG_LOG(U"[RailReversingJunction] from={} to={} reason=no-feasible-loop"_fmt(candidates[from].name,candidates[to].name));
@@ -609,7 +715,7 @@ namespace RailwayAlignment
 				if (rejected.contains(pairKey(a,b)) || strictRejected.contains(pairKey(a,b)) || parallelLine(a,b)) { continue; }
 				const Vec2 flatA=flatPosition(a),flatB=flatPosition(b);
 				const int facing=facingEnd(a,flatB);
-				const bool reverses=(usedEnd(a,facing)>0 && insertionCandidates(a,facing,b).isEmpty()) || usedEnd(b,facingEnd(b,flatA))>0;
+				const bool reverses=(usedEnd(a,facing)>0 && usedEnd(a,1-facing)==0 && insertionCandidates(a,facing,b).isEmpty()) || usedEnd(b,facingEnd(b,flatA))>0;
 				const double distance=flatA.distanceFrom(flatB)+(reverses ? kReversalPenalty : 0.0);
 				if (distance<nearest) { nearest=distance; from=a; to=b; }
 			}
@@ -697,131 +803,135 @@ namespace RailwayAlignment
 			network.addSchedule(RailTimetable::makeDefault(network,built.first,built.second));
 			++lines;
 		}
-		// ---- 外部接続: 路線網の両端から地図端へ線路を延ばし、地図外と直通する列車を走らせる ----
-		// 端点は駅施設を持たない発着点（StationKind::Portal）。運行間隔は街の人口から決める（RailTimetable::applyOutsideDemand）。
-		if (GenerationSettings::get().railway_outsideConnections>0 && !builtStations.empty())
+		// 町同士を結ぶ駅間ダイヤを残し、両側の延長線が決まってから通しのダイヤを一度だけ作る。
+		const int outsideLimit = GenerationSettings::get().railway_outsideConnections;
+		if (outsideLimit > 0 && (!builtStations.empty() || stations.size() == 1))
 		{
-			const auto& settings=GenerationSettings::get();
-			Array<int> built;
-			for (const auto& entry : builtStations) { if (network.getNode(entry.second)->stationKind!=StationKind::Underground) { built << entry.first; } }
-			built.sort();
-			const auto flatOf=[&](int candidate) { return Vec2{candidates[candidate].position.x,candidates[candidate].position.z}; };
-			int first=built.isEmpty() ? -1 : built.front(),second=first; double longest=-1;
-			for (const int a : built) for (const int b : built)
+			using namespace RailThroughService;
+			Connections links(stations.size());
+			Array<Vec2> positions;
+			for (const int station : stations) { positions << flatPosition(station); }
+			for (size_t k = 0; k < plans.size(); ++k)
 			{
-				const double distance=flatOf(a).distanceFromSq(flatOf(b));
-				if (distance>longest) { longest=distance; first=a; second=b; }
+				if (!livePlans[k]) { continue; }
+				const auto& plan = plans[k];
+				links[plan.from][plan.fromEnd] << End{plan.to, plan.toEnd};
+				links[plan.to][plan.toEnd] << End{plan.from, plan.fromEnd};
 			}
-			// 地図端の陸地で、駅との高低差が小さい点を延長線の近くから探す。
-			const auto borderPoint=[&](Vec2 from,Vec2 direction) -> Optional<Vec2>
+			const auto routes = trunks(links, positions);
+			// 失敗時に別の駅端を試せるよう、候補のまま保持する。同じ延長線を経路ごとに引き直さない。
+			struct Extension { End exit; Border border; Plan plan; };
+			Array<Extension> extensions;
+			Array<std::array<Array<Vec2>, 2>> attempted(stations.size());
+			constexpr size_t kAttemptsPerEnd = 4;
+			constexpr int kTotalAttempts = 10;
+			constexpr double kMinimumSpan = WORLD_SIZE * .35;
+			int trials = 0;
+			const auto extend = [&](End exit, End other, Optional<size_t> opposite, size_t limit) -> Optional<size_t>
 			{
-				const double inset=settings.railway_outsideBorderInset;
-				double reach=Math::Inf;
-				if (Abs(direction.x)>1e-6) { reach=Min(reach,((direction.x>0 ? WORLD_SIZE-inset : inset)-from.x)/direction.x); }
-				if (Abs(direction.y)>1e-6) { reach=Min(reach,((direction.y>0 ? WORLD_SIZE-inset : inset)-from.y)/direction.y); }
-				if (!std::isfinite(reach) || reach<=0) { return none; }
-				const Vec2 hit=from+direction*reach;
-				const bool vertical=Abs(hit.x-inset)<1 || Abs(hit.x-(WORLD_SIZE-inset))<1;
-				const Vec2 along=vertical ? Vec2{0,1} : Vec2{1,0};
-				const double origin=world.sampleHeight(static_cast<float>(from.x),static_cast<float>(from.y));
-				const auto land=[&](Vec2 p) { return world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y))>world.waterPlanningHeight(p.x,p.y)+2; };
-				Optional<Vec2> best; double bestScore=Math::Inf;
-				for (const double limit : {300.0,Math::Inf})
+				const int station = exit.station;
+				if (usedEnd(station, 0) + usedEnd(station, 1) >= RoadNetwork::kMaxEdgesPerNode) { return none; }
+				const auto compatible = [&](const Border& border)
 				{
-					for (double offset=0;offset<=12000;offset+=250) for (const double sign : {1.0,-1.0})
+					if (!opposite) { return true; }
+					const auto& first = extensions[*opposite].border;
+					return first.normal != border.normal && first.point.distanceFromSq(border.point) >= Square(kMinimumSpan);
+				};
+				for (size_t i = 0; i < extensions.size(); ++i)
+				{
+					if (extensions[i].exit == exit && compatible(extensions[i].border)) { return i; }
+				}
+				auto& tried = attempted[station][exit.side];
+				if (tried.size() >= limit || trials >= kTotalAttempts) { return none; }
+				const Vec2 from = positions[station];
+				const Vec2 axis = Vec2{axes[station].x, axes[station].z} * (exit.side == 0 ? 1 : -1);
+				const Vec2 outward = station == other.station ? axis : (from - positions[other.station]).normalized();
+				const auto points = borders(world, from, axis, outward);
+				const int id = static_cast<int>(candidates.size());
+				for (const auto& border : points)
+				{
+					if (!compatible(border) || tried.contains(border.point)) { continue; }
+					if (tried.size() >= limit || trials >= kTotalAttempts) { break; }
+					tried << border.point;
+					++trials;
+					const Vec2 point = border.point, direction = (point - from).normalized();
+					const double ground = world.sampleHeight(static_cast<float>(point.x), static_cast<float>(point.y));
+					candidates << StationCandidate{{point.x, ground, point.y}, String{border.name}, StationKind::Portal};
+					axes[id] = Vec3{direction.x, 0, direction.y};
+					if (auto plan = planEnds(station, id, exit.side, 1))
 					{
-						const Vec2 point=hit+along*offset*sign;
-						if (point.x<inset-1 || point.y<inset-1 || point.x>WORLD_SIZE-inset+1 || point.y>WORLD_SIZE-inset+1 || !land(point) || !land(point-direction*400)) { continue; }
-						const double rise=Abs(world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.y))-origin);
-						const double score=offset+rise*30;
-						if (rise<limit && score<bestScore) { bestScore=score; best=point; }
+						extensions << Extension{exit, border, std::move(*plan)};
+						return extensions.size() - 1;
 					}
-					if (best) { break; }
+					candidates.pop_back();
+					axes.erase(id);
+					DBG_LOG(U"[RailwayOutside] retry station={} side={} point={} reason=no-feasible-corridor"_fmt(candidates[station].name, exit.side, point));
 				}
-				return best;
+				return none;
 			};
-			Array<std::pair<int,Vec2>> ends;
-			if (first>=0 && first!=second)
+			Optional<size_t> first, last;
+			Array<int> path;
+			// 一つの駅端で予算を使い切らず、別の幹線候補も調べてから探索を広げる。
+			const auto done = [&] { return last || (first && outsideLimit == 1) || trials >= kTotalAttempts; };
+			for (const size_t limit : {kAttemptsPerEnd / 2, kAttemptsPerEnd})
 			{
-				ends << std::pair{second,(flatOf(second)-flatOf(first)).normalized()} << std::pair{first,(flatOf(first)-flatOf(second)).normalized()};
+				for (const auto& route : routes)
+				{
+					// 一方の最安候補がもう一方の出口を塞いだときは、先に決める側も入れ替える。
+					for (const bool reverse : {false, true})
+					{
+						const End a = reverse ? route.last : route.first, b = reverse ? route.first : route.last;
+						const auto start = extend(a, b, none, limit);
+						if (!start) { continue; }
+						const auto finish = outsideLimit > 1 ? extend(b, a, start, limit) : none;
+						if (!first || finish)
+						{
+							first = start;
+							last = finish;
+							path = route.stations;
+							if (reverse) { path.reverse(); }
+						}
+						if (done()) { break; }
+					}
+					if (done()) { break; }
+				}
+				if (done()) { break; }
 			}
-			else if (first>=0)
+			if (audit) { audit->outsideAttempts = trials; }
+			const auto buildExit = [&](size_t index)
 			{
-				Vec2 outward=flatOf(first)-Vec2{WORLD_SIZE*.5,WORLD_SIZE*.5};
-				if (outward.lengthSq()<1) { outward={1,0}; }
-				ends << std::pair{first,outward.normalized()};
-			}
-			int portals=0;
-			for (const auto& [from,direction] : ends)
+				const auto& plan = extensions[index].plan;
+				recordPlan(plan, 1);
+				const auto [station, portal] = commit(plan);
+				++lines;
+				DBG_LOG(U"[RailwayOutside] portal={} station={} side={} position={}"_fmt(portal, station, plan.fromEnd, candidates[plan.to].position));
+				return portal;
+			};
+			if (first)
 			{
-				if (portals>=settings.railway_outsideConnections) { break; }
-				// 延長方向とその左右 30°・60° の方向から地図端の候補を集め、3km 以上離れたものを順に試す。
-				Array<std::pair<Vec2,Vec2>> points;
-				for (const double degrees : {0.0,30.0,-30.0,60.0,-60.0})
+				Array<int> stops{buildExit(*first)};
+				for (const int station : path) { stops << builtStations.at(station); }
+				if (last) { stops << buildExit(*last); }
+				if (const auto schedule = RailTimetable::makeOutside(network, stops))
 				{
-					const double angle=Math::ToRadians(degrees);
-					const Vec2 turned{direction.x*std::cos(angle)-direction.y*std::sin(angle),direction.x*std::sin(angle)+direction.y*std::cos(angle)};
-					const auto point=borderPoint(flatOf(from),turned);
-					if (!point || points.any([&](const auto& p) { return p.first.distanceFrom(*point)<3000; })) { continue; }
-					points << std::pair{*point,turned};
+					network.addSchedule(*schedule);
+					DBG_LOG(U"[RailThrough] name={} through={} stops={} path={} trials={} headwayMinutes={}"_fmt(
+						schedule->name, last.has_value(), schedule->stops.size(), stops, trials, schedule->headwaySec));
 				}
-				// 駅で折り返さないよう、空いている端の側にある候補を先に試す。
-				const int freeEnd=usedEnd(from,0)>0 && usedEnd(from,1)==0 ? 1 : usedEnd(from,1)>0 && usedEnd(from,0)==0 ? 0 : -1;
-				if (freeEnd>=0) { points.stable_sort_by([&](const auto& a,const auto& b) { return (facingEnd(from,a.first)==freeEnd)>(facingEnd(from,b.first)==freeEnd); }); }
-				if (points.isEmpty()) { DBG_LOG(U"[RailwayOutside] skipped station={} reason=no-border-land"_fmt(candidates[from].name)); continue; }
-				const int id=static_cast<int>(candidates.size());
-				candidates << StationCandidate{};
-				Optional<std::pair<int,int>> link;
-				// 折り返さない接続は空いている端の側の 2 地点まで試し、成立しなければ全地点で折り返しを許す。
-				for (const bool allowReversal : {false,true}) for (size_t index=0;index<points.size();++index)
+				else
 				{
-					if (link || (!allowReversal && index>=2)) { break; }
-					const auto& [point,turned]=points[index];
-					// 方面名は線路が抜ける地図端の向き。
-					const double toWest=point.x,toEast=WORLD_SIZE-point.x,toNorth=point.y,toSouth=WORLD_SIZE-point.y,nearest=Min({toWest,toEast,toNorth,toSouth});
-					const String compass=nearest==toEast ? U"東" : nearest==toWest ? U"西" : nearest==toSouth ? U"南" : U"北";
-					const double ground=world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.y));
-					candidates[id]=StationCandidate{{point.x,ground,point.y},U"{}方面"_fmt(compass),StationKind::Portal};
-					axes[id]=Vec3{turned.x,0,turned.y};
-					if (connect(from,id,!allowReversal ? Reversal::Avoid : index<2 ? Reversal::Only : Reversal::Allow)) { link=commit(plans.back()); }
-					if (link) { break; }
-					DBG_LOG(U"[RailwayOutside] retry station={} point={} reason=no-feasible-corridor"_fmt(candidates[from].name,point));
+					// 例外的に実軌道を往復できなければ、成立する各側の駅までに限って運行する。
+					DBG_LOG(U"[RailThrough] rejected path={} reason=no-round-trip"_fmt(stops));
+					for (const auto exit : {first, last})
+					{
+						if (!exit) { continue; }
+						const auto& plan = extensions[*exit].plan;
+						const Array<int> local{builtStations.at(plan.to), builtStations.at(plan.from)};
+						if (const auto service = RailTimetable::makeOutside(network, local)) { network.addSchedule(*service); }
+					}
 				}
-				if (!link) { DBG_LOG(U"[RailwayOutside] skipped station={} reason=no-feasible-corridor tried={}"_fmt(candidates[from].name,points.size())); continue; }
-				++portals; ++lines;
-				// 地図外から路線網の反対側の端まで、途中の駅にすべて停車する直通列車。
-				const int portalNode=link->second,farNode=builtStations[from==first ? second : first];
-				TrainSchedule schedule;
-				schedule.outside=true;
-				const auto routeEdges=network.findRoute(portalNode,farNode);
-				Array<int> stops{portalNode};
-				int cursor=portalNode;
-				for (const int edgeId : routeEdges)
-				{
-					const auto* edge=network.getEdge(edgeId);
-					cursor=edge->nodeA==cursor ? edge->nodeB : edge->nodeA;
-					const auto* node=network.getNode(cursor);
-					if (node && node->isPassengerStation() && !stops.contains(cursor)) { stops << cursor; }
-				}
-				if (stops.size()<2) { stops << builtStations[from]; }
-				// ダイヤの停車駅は 12 駅まで。多い場合は両端を残して間引く。
-				if (stops.size()>12)
-				{
-					Array<int> thinned;
-					for (int i=0;i<12;++i) { thinned << stops[static_cast<size_t>(Math::Round(i*(stops.size()-1)/11.0))]; }
-					stops=std::move(thinned);
-				}
-				for (const int stop : stops) { schedule.stops << StopEntry{stop,stop==portalNode ? 0.0f : 1.0f}; }
-				const auto* last=network.getNode(stops.back());
-				schedule.name=U"{}直通 {}行"_fmt(candidates[id].name,last ? last->name : String{});
-				if (network.getNode(portalNode)->position.distanceFromSq(last->position)>Square(12000.0)) { schedule.type=TrainType::Express; }
-				schedule.headwaySec=RailTimetable::outsideHeadwayMinutes(0);
-				schedule.firstDepartureMinute=5*60; schedule.lastDepartureMinute=23*60+30;
-				const String error=RailTimetable::validate(network,schedule);
-				if (!error.isEmpty()) { DBG_LOG(U"[RailwayOutside] schedule rejected name={} reason={}"_fmt(schedule.name,error)); continue; }
-				network.addSchedule(schedule);
-				DBG_LOG(U"[RailwayOutside] portal={} station={} position={} stops={} headwayMinutes={}"_fmt(candidates[id].name,candidates[from].name,candidates[id].position,stops.size(),schedule.headwaySec));
 			}
+			else { DBG_LOG(U"[RailwayOutside] skipped routes={} trials={} reason=no-feasible-border"_fmt(routes.size(), trials)); }
 		}
 		// Shallow cuts are physical earthworks, not track meshes hidden inside the original terrain.
 		HashTable<int64,float> cutting;
@@ -845,13 +955,15 @@ namespace RailwayAlignment
 		Array<double> clearances; double maximumGrade=0; int conflicts=0,underWater=0;
 		for (const auto& edge : network.edges())
 		{
-			const auto curve=network.getBezier(edge.id); const int count=Max(2,static_cast<int>(std::ceil(curve->totalLength/6)));
+			const auto curve=network.getBezier(edge.id); const int count=Max(2,static_cast<int>(std::ceil(curve->totalLength/kClearanceStep)));
 			for (int i=0;i<=count;++i)
 			{
 				const Vec3 point=curve->evaluate(static_cast<float>(i)/count),tangent=curve->tangent(static_cast<float>(i)/count);
 				clearances << point.y-world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.z));
 				maximumGrade=Max(maximumGrade,Abs(tangent.y)/Max(.001,Vec2{tangent.x,tangent.z}.length()));
-				const auto crossing=crossings.interval({point.x,point.z}); conflicts+=point.y<crossing.second-.1 && point.y>crossing.first+.1; underWater+=world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.z))<world.waterPlanningHeight(point.x,point.z)+1 && point.y<world.waterPlanningHeight(point.x,point.z) && point.y>world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.z))-8;
+				const auto [road, water] = conflictsAt(point);
+				conflicts += road;
+				underWater += water;
 			}
 		}
 		clearances.sort();
@@ -876,7 +988,15 @@ namespace RailwayAlignment
 		UrbanFacilities::generateSubways(world,network,towns);
 		int sharedEnds=0;
 		for (const auto& entry : endUse) { sharedEnds+=(entry.second[0]>1 && entry.second[1]==0)+(entry.second[1]>1 && entry.second[0]==0); }
-		if (audit) { audit->turnarounds=turnarounds; audit->sharedStationEnds=sharedEnds; }
+		if (audit)
+		{
+			audit->turnarounds = turnarounds;
+			audit->sharedStationEnds = sharedEnds;
+			audit->reversingJunctions = reversingJunctions;
+			audit->roadConflicts = conflicts;
+			audit->underWater = underWater;
+			audit->maximumGrade = maximumGrade;
+		}
 		DBG_LOG(U"[RailwayAlignment] stations={} lines={} sections={} rejectedCorridors={} turnarounds={} insertions={} sharedStationEnds={} reversingJunctions={}"_fmt(builtStations.size(),lines,network.edges().size(),failures,turnarounds,insertions,sharedEnds,reversingJunctions));
 	}
 }
