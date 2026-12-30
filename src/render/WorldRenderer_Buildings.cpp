@@ -190,6 +190,18 @@ namespace
 		bool facility=false;
 	};
 
+	/// @brief 区画ごとに一度だけ輪郭を作り、外接矩形が重なる道路とのみ交差を調べる。
+	bool occupiedByRoad(const Array<Vec2>& outline, const Array<LandRoadMask>& roads)
+	{
+		const Polygon shape{outline};
+		if (!shape) { return true; }
+		const RectF bounds = shape.boundingRect();
+		return roads.any([&](const LandRoadMask& road)
+		{
+			return rectIntersects(bounds,road.bounds) && shape.intersects(road.shape);
+		});
+	}
+
 	/// @brief 道路を除いた岸を水際からの距離で分割し、粗い地形格子の間にも天端の両肩を通す。
 	void appendBankSection(MeshData& mesh, const RiverNetwork& rivers, Array<TerrainClipVertex>& piece)
 	{
@@ -523,7 +535,7 @@ namespace
 		const Array<LandRoadMask>& roads)
 	{
 		const auto& p=patch.polygon;
-		if (p.size()!=4 || roads.any([&](const auto& road){return Polygon{p}.intersects(road.shape);})) { return; }
+		if (p.size()!=4 || occupiedByRoad(p,roads)) { return; }
 		const double length=p[3].distanceFrom(p[0]);
 		const double frontage=p[0].distanceFrom(p[1]);
 		if (length<7. || frontage<4.5) { return; }
@@ -1093,7 +1105,7 @@ namespace
 		const Array<LandRoadMask>& roadMasks)
 	{
 		const auto& p=patch.polygon;
-		if (p.size()!=4 || roadMasks.any([&](const auto& road){ return Polygon{p}.intersects(road.shape); })) { return; }
+		if (p.size()!=4 || occupiedByRoad(p,roadMasks)) { return; }
 		const double width=p[0].distanceFrom(p[1]),depth=p[0].distanceFrom(p[3]);
 		if (width<4.3 || depth<5.5) { return; }
 		const uint32 seed=patch.materialVariant;
