@@ -642,6 +642,65 @@ namespace RailFacilities
 			for (double z : {yard.start,yard.end}) { edge({yard.left,z},{yard.right,z}); }
 		}
 
+		/// @brief 高架下の車路を街路から見分けられるよう、門の脇に両面看板と精算機を置く。
+		void parkingEntrance(Geometry& geometry,const World& world,const RailwaySite::Frame& base,
+			const StationYard& yard,const StationYard::Layout& layout,const Array<Vec3>& piers,int station)
+		{
+			if (layout.spaces.isEmpty()) { return; }
+			const Vec2 out=Abs(yard.gate.y-yard.start)<.01 ? Vec2{0,-1} : Abs(yard.gate.y-yard.end)<.01 ? Vec2{0,1}
+				: Vec2{yard.gate.x<yard.middle() ? -1. : 1.,0};
+			const Vec2 right{out.y,-out.x};
+			const Vec3 along=base.right*out.x+base.along*out.y;
+			const Vec3 gate=base.point(yard.gate.x,0,yard.gate.y);
+			const RailwaySite::Frame entrance{gate,along,{along.z,0,-along.x}};
+			// 歩道を横切る部分は空け、構内に入った所だけに左側通行の矢印を描く。
+			for (const double side : {-1.,1.})
+			{
+				const auto paint=[&](double x,double z)
+				{
+					Vec3 p=entrance.point(1.25*side+x,0,-1.37-z*side);
+					p.y=groundAt(world,p)+.117;
+					return p;
+				};
+				const auto stripe=[&](double z0,double z1,double w0,double w1)
+				{
+					BridgeStructure::quad(geometry.parts[WhiteLine],paint(side*w0,z0),paint(side*w1,z1),
+						paint(-side*w1,z1),paint(-side*w0,z0));
+				};
+				stripe(-.95,.16,.085,.085);
+				stripe(.16,.94,.46,.018);
+			}
+			for (const double side : {-1.,1.})
+			{
+				const Vec2 centre=yard.gate+right*(side*2.94)-out*.9;
+				if (!InRange(centre.x,yard.left+.65,yard.right-.65) || !InRange(centre.y,yard.start+.65,yard.end-.65)
+					|| piers.any([&](Vec3 p){ return centre.distanceFrom(p.xz())<p.y+1.1; })) { continue; }
+				const Vec2 point=layout.transverse ? Vec2{centre.y,-centre.x} : centre;
+				if (layout.spaces.any([&](const auto& stall)
+					{ return Abs(stall.center.x-point.x)<3.16 && Abs(stall.center.y-point.y)<1.99; })) { continue; }
+				Vec3 foot=base.point(centre.x,0,centre.y);
+				foot.y=groundAt(world,foot)+.085;
+				if (foot.y+4.55>base.origin.y) { continue; }
+				const RailwaySite::Frame stand{foot,along,entrance.right};
+				box(geometry.parts[Concrete],stand,{0,.075,0},{.83,.15,1.32});
+				box(geometry.parts[Steel],stand,{0,1.54,0},{.15,3.08,.15});
+				box(geometry.parts[Sash],stand,{0,2.94,0},{.22,1.23,1.23});
+				BuildingSignage::Builder panel{geometry.parts[ShopSign]};
+				const auto plate=BuildingSignage::Atlas::plate(BuildingSignage::Atlas::ParkingYellow+station%3);
+				for (double face : {-1.,1.})
+				{
+					panel.face(Float3{stand.point(.122*face,2.94,0)},Float3{stand.right*face},1.18f,1.18f,plate);
+				}
+				box(geometry.parts[Tactile],stand,{0,.91,0},{.55,1.54,.77});
+				box(geometry.parts[Recess],stand,{-.286*side,1.22,0},{.035,.57,.66});
+				box(geometry.parts[Glass],stand,{-.308*side,1.30,0},{.025,.23,.37});
+				box(geometry.parts[Sash],stand,{-.32*side,.83,0},{.09,.067,.36});
+				box(geometry.parts[Roof],stand,{-.12*side,1.91,0},{1.02,.084,1.16});
+				fixture(geometry,Light,stand,{-.43*side,1.85,0},{.1,.055,.76});
+				break;
+			}
+		}
+
 		/// @brief 高架下店舗の奥行きは躯体から切り欠いた寸法。引き戸の内側に通路を残す。
 		void shopInterior(Geometry& geometry,const RailwaySite::Frame& frame,double side,double wall,
 			double baseY,double z,double bay,double depth,uint32 tenant)
@@ -1035,6 +1094,7 @@ namespace RailFacilities
 					groundTile(geometry.parts[Asphalt],world,path,-2.65,2.65,z,Min(z+1,gate.distanceFrom(curb)),.09);
 				}
 				const auto layout=yard.layout(piers);
+				parkingEntrance(geometry,world,base,yard,layout,piers,node.id);
 				const RailwaySite::Frame row=layout.transverse ? RailwaySite::Frame{base.origin,-base.right,base.along} : base;
 				for (const auto& stall : layout.spaces)
 				{
