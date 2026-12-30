@@ -69,7 +69,10 @@ public:
 		int leveeRoadCount=0;
 		for (const RoadEdge& edge:network.edges())
 		{
-			if (!edge.leveeRoad) { continue; }
+			if (edge.id<0 || !edge.leveeRoad) { continue; }
+			++leveeRoadCount;
+			// 河岸地形が路面の輪郭まで法面を描く場合、粗い盛土を重ねると草地が路面に突き抜ける。
+			if (world.sourceWater()) { continue; }
 			const auto curve=network.getBezier(edge.id);
 			if (!curve) { continue; }
 			const Vec3 middle=curve->positionAt(curve->totalLength*.5f);
@@ -93,7 +96,6 @@ public:
 					else { BridgeStructure::quad(roadBerms[key],innerB,innerA,outerA,outerB); }
 				}
 			}
-			++leveeRoadCount;
 		}
 		for (auto& [key,data]:roadBerms)
 		{

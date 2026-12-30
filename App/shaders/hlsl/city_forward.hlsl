@@ -847,9 +847,12 @@ float4 RiverBank_PS(s3d::PSInput input) : SV_TARGET
 	float3 bench = lerp(meadow,gravel*.21 + float3(.162,.144,.113) * (.80+.32*fine+.30*tracks),trail);
 	float3 works = lerp(armour,bench,smoothstep(12.7-aa,13.2+aa,bankDistance + .53*(fine-.5)));
 	works = lerp(works,grassSlope,smoothstep(23.6-aa,25.9+aa,bankDistance));
-	float crest = abs(bankDistance-38);
-	float3 pavement = lerp(float3(.095,.095,.088)+gravel*.045,float3(.32,.31,.284),smoothstep(2.1-aa,2.1+aa,crest));
-	works = lerp(works,pavement,1-smoothstep(2.55-aa,2.55+aa,crest));
+	// 道路網にない天端には草の残る管理用の轍だけを描く。舗装と路肩は実際の道路に任せる。
+	float crest = abs(bankDistance-38 + (shoal-.5)*.68 + (fine-.5)*.12);
+	float tread = 1-smoothstep(.12-aa,.29+aa,abs(crest-.74));
+	float wear = (1-smoothstep(1.2-aa,1.8+aa,crest))*(.18+.62*tread)*(.56+.44*patch);
+	float3 packed = gravel*.22 + float3(.177,.146,.099)*(.76+.39*fine);
+	works = lerp(works,packed,wear);
 	return shadeCity(input,float4(lerp(shore,works,managed*smoothstep(1,4,bankDistance)),coverage));
 }
 
