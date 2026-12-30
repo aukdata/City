@@ -72,6 +72,22 @@ namespace DistrictRoads
 
 		struct Lane { Vec2 from, to; Array<Vec2> bends{}; };
 
+		/// @brief 三叉路や折れ点で新たな通りが既存の道と鋭角に重ならないかを調べる。
+		bool availableArm(const RoadNetwork& network,int end,Vec2 into)
+		{
+			const auto* node=network.getNode(end);
+			if (node->attachments.size()>=4) { return false; }
+			for (const auto& arm : node->attachments)
+			{
+				const auto path=network.getBezier(arm.edgeId);
+				if (!path) { return false; }
+				const bool start=network.getEdge(arm.edgeId)->nodeA==end;
+				const Vec2 outward=path->tangent(start ? 0.f : 1.f).xz().normalized()*(start ? 1. : -1.);
+				if (outward.dot(into)>.57) { return false; }
+			}
+			return true;
+		}
+
 		/// @brief 駅近くで街路の向きが変わる大街区を、既存街路と直交する路地で分ける。
 		/// @details 街区の外接矩形には広場・線路も含まれる。道路を引ける連続した奥行きを両側で測る。
 		void stationBackstreets(Array<Lane>& lanes,Vec2 station,const MapGenerator::Settlement& town,
@@ -89,15 +105,7 @@ namespace DistrictRoads
 				{
 					const auto* node=network.getNode(end);
 					if (node->position.xz().distanceFromSq(point)>=Square(snap)) { continue; }
-					if (node->attachments.size()>=4) { return none; }
-					for (const auto& arm : node->attachments)
-					{
-						const auto path=network.getBezier(arm.edgeId);
-						if (!path) { return none; }
-						const bool start=network.getEdge(arm.edgeId)->nodeA==end;
-						const Vec2 outward=path->tangent(start ? 0.f : 1.f).xz().normalized()*(start ? 1. : -1.);
-						if (outward.dot(into)>.57) { return none; }
-					}
+					if (!availableArm(network,end,into)) { return none; }
 					return node->position.xz();
 				}
 				return point;
@@ -2873,15 +2881,18 @@ namespace DistrictRoads
 	{
 		constexpr double kReach = 170, kSearchRadius = 320, kGap = .6, kMaximumGrade = .10, kEndpointSnap = 10, kMinimumCrossing = .35;
 		const auto profile = GeneratedStreet::describe(GeneratedStreet::Role::ResidentialWalkways);
-		const double halfWidth = profile.lanes * profile.laneWidth * .5 + Max(profile.walkwayLeft, profile.walkwayRight) + profile.shoulder;
+		// 側溝と縁石を含む実際の道路断面で、広場から歩道端までの余白を測る。
+		RoadEdge street;
+		GeneratedStreet::apply(street,profile);
+		const double halfWidth = street.totalWidth() * .5;
 		HashSet<int> added;
 		Array<int> stations;
 		for (const auto& node : railway.nodes())
 		{
-			if (node.isPassengerStation() && node.forecourt && RailwaySite::hasTransitCircle(*node.forecourt)) { stations << node.id; }
+			if (node.isPassengerStation() && node.forecourt) { stations << node.id; }
 		}
 		if (stations.isEmpty()) { return added; }
-		const ParcelRoadIndex occupied{network, true, false};
+		ParcelRoadIndex occupied{network, true, true, &world};
 		for (const int id : stations)
 		{
 			const auto frame = RailwaySite::stationFrame(railway, id); if (!frame) { continue; }
@@ -2889,10 +2900,20 @@ namespace DistrictRoads
 			const auto footprint = RailwaySite::forecourtFootprint(*frame, site);
 			// 広場の線路と反対側の辺に平行な、通りの中心線。
 			const Vec2 along{frame->along.x, frame->along.z}, right{frame->right.x, frame->right.z};
+			const Vec2 frontage = (footprint[0] + footprint[3]) * .5;
+			const bool rotary = RailwaySite::hasTransitCircle(site);
+			if (!rotary)
+			{
+				// 歩行者広場が街路から通り一本分も離れていなければ、今の接続を残す。
+				const Vec2 toCurb = site.streetAccess.xz() - frontage;
+				const double x = toCurb.dot(right), z = toCurb.dot(along);
+				if (Square(x - Clamp(x,0.,site.size.x)) + Square(z - Clamp(z,-site.size.y*.5,site.size.y*.5)) < Square(2*halfWidth)) { continue; }
+			}
 			// 広場のすぐ脇を別の道が横切るときは、店1軒ぶんまで離して試す。
 			for (const double shift : {0.0, 8.0, 16.0, 24.0})
 			{
-				const Vec2 middle = (footprint[0] + footprint[3]) * .5 - right * (halfWidth + kGap + shift);
+				if (!rotary && shift > 8.) { break; }
+				const Vec2 middle = frontage - right * (halfWidth + kGap + shift);
 				struct End { int edgeId = -1; float parameter = 0; Vec2 point{}; double distance = Math::Inf; };
 				std::array<End, 2> ends;
 				double accessDistance=Math::Inf;
@@ -2931,7 +2952,6 @@ namespace DistrictRoads
 				}
 				if (accessDistance<Math::Inf)
 				{
-					const Vec2 frontage=(footprint[0]+footprint[3])*.5;
 					const auto ground=[&](Vec2 p){ return world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y)); };
 					bool clear=true;
 					Vec2 previous=frontage;
@@ -2962,35 +2982,65 @@ namespace DistrictRoads
 					if (Abs(delta.dot(right) + 7) > 9 || delta.dot(along) < -ends[0].distance + 16 || delta.dot(along) > ends[1].distance - 16) { continue; }
 					spur = node.id; spurOffset = ends[0].distance + delta.dot(along);
 				}
-				const double length = ends[0].point.distanceFrom(ends[1].point);
-				bool clear = true, gentle = true;
-				for (double distance = 12; distance + 16 < length && clear; distance += 4)
-				{
-					const Vec2 a = ends[0].point + along * distance, b = a + along * 4;
-					const ParcelGeometry::Quad ribbon{a - right * halfWidth, b - right * halfWidth, b + right * halfWidth, a + right * halfWidth};
-					clear = (spur && Abs(distance + 2 - spurOffset) < 14) || !occupied.overlaps(ribbon);
-				}
-				double previous = world.sampleHeight(static_cast<float>(ends[0].point.x), static_cast<float>(ends[0].point.y));
-				for (double distance = 8; distance <= length && gentle; distance += 8)
-				{
-					const Vec2 point = ends[0].point + along * distance;
-					const double height = world.sampleHeight(static_cast<float>(point.x), static_cast<float>(point.y));
-					gentle = Abs(height - previous) / 8 <= kMaximumGrade && height > world.waterPlanningHeight(point.x, point.y) + 1;
-					previous = height;
-				}
-				if (!clear || !gentle) { reject(clear ? U"terrain" : U"occupied"); continue; }
+				// 既存の交差点へ寄せてから、実際の中心線と両側の歩道で広場・鉄道・堤防との間隔を調べる。
 				std::array<int, 2> nodes{-1, -1};
-				for (size_t side = 0; side < 2; ++side)
+				bool clear = true;
+				for (size_t side = 0; side < ends.size(); ++side)
 				{
-					const auto& end = ends[side]; const auto* edge = network.getEdge(end.edgeId);
+					auto& end = ends[side];
+					const auto* edge = network.getEdge(end.edgeId);
+					if (!StationAccess::isStreet(*edge)) { clear = false; break; }
+					double nearest = Square(kEndpointSnap);
 					for (const int nodeId : {edge->nodeA, edge->nodeB})
 					{
-						const Vec3 node = network.getNode(nodeId)->position;
-						if (Vec2{node.x, node.z}.distanceFrom(end.point) < kEndpointSnap) { nodes[side] = nodeId; }
+						const double distance = network.getNode(nodeId)->position.xz().distanceFromSq(end.point);
+						if (distance < nearest) { nodes[side] = nodeId; nearest = distance; }
 					}
-					if (nodes[side] < 0) { nodes[side] = network.splitEdgeAtParameter(end.edgeId, end.parameter); }
+					if (nodes[side] >= 0) { end.point = network.getNode(nodes[side])->position.xz(); }
+				}
+				const Vec2 span = ends[1].point - ends[0].point;
+				const double length = span.length();
+				if (!clear || span.dot(along) < site.size.y + 8.) { reject(U"short-or-restricted"); continue; }
+				const Vec2 axis = span / length, normal{axis.y,-axis.x};
+				if (!rotary)
+				{
+					if (spur || (ends[0].point - frontage).dot(along) > -site.size.y * .5
+						|| (ends[1].point - frontage).dot(along) < site.size.y * .5) { reject(U"partial-frontage"); continue; }
+					for (size_t side = 0; side < nodes.size(); ++side)
+					{
+						if (nodes[side] >= 0 && !availableArm(network,nodes[side],side == 0 ? axis : -axis)) { clear = false; }
+					}
+					if (!clear) { reject(U"junction"); continue; }
+				}
+				const Vec2 shoulder = normal * halfWidth;
+				const auto ribbon = [&](Vec2 a, Vec2 b) { return ParcelGeometry::Quad{a - shoulder,b - shoulder,b + shoulder,a + shoulder}; };
+				if (ParcelGeometry::overlaps(footprint,ribbon(ends[0].point,ends[1].point))) { reject(U"plaza"); continue; }
+				for (double distance = 12; distance + 12 < length && clear; distance += 4)
+				{
+					const Vec2 a = ends[0].point + axis * distance, b = ends[0].point + axis * Min(length - 12.,distance + 4.);
+					clear = (spur && Abs(distance + 2 - spurOffset) < 14) || !occupied.overlaps(ribbon(a,b));
+				}
+				if (!clear) { reject(U"occupied"); continue; }
+				const int steps = static_cast<int>(Ceil(length / 5.));
+				for (const double offset : {-halfWidth,0.,halfWidth})
+				{
+					double previous = 0;
+					for (int step = 0; step <= steps && clear; ++step)
+					{
+						const Vec2 point = ends[0].point + axis * (length * step / steps) + normal * offset;
+						const double height = world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.y));
+						clear = (step == 0 || Abs(height - previous) <= kMaximumGrade * length / steps)
+							&& height > world.waterPlanningHeight(point.x,point.y) + 1 && !std::isfinite(world.rivers().leveeRoadFloor(point));
+						previous = height;
+					}
+				}
+				if (!clear) { reject(U"terrain"); continue; }
+				for (size_t side = 0; side < nodes.size(); ++side)
+				{
+					if (nodes[side] < 0) { nodes[side] = network.splitEdgeAtParameter(ends[side].edgeId, ends[side].parameter); }
 				}
 				if (nodes[0] < 0 || nodes[1] < 0 || nodes[0] == nodes[1]) { reject(U"attach"); continue; }
+				const size_t beforeCount = added.size();
 				Array<int> stops{nodes[0]};
 				if (spur) { stops << *spur; }
 				stops << nodes[1];
@@ -3002,9 +3052,13 @@ namespace DistrictRoads
 					GeneratedStreet::apply(*network.getEdge(*lane), profile);
 					network.getEdge(*lane)->edgeState = EdgeState::Open;
 					added.insert(*lane);
+					const auto path = network.getBezier(*lane);
+					if (path) { ParcelRoadGeometry::forEachRibbon(*network.getEdge(*lane),*path,[&](const auto& quad) { occupied.add(quad); }); }
 				}
-				// 回転広場の出入口を、新しい通りの側へ付け替える。
-				const Vec2 access = (footprint[0] + footprint[3]) * .5 - right * (kGap + shift + .5);
+				if (added.size() - beforeCount != stops.size() - 1) { reject(U"connect"); continue; }
+				// 新しい道路の歩道内に着地させる。交差点へ寄せた結果、通りが斜めになる場合もある。
+				const Vec2 access = !spur ? frontage - normal * ((frontage - ends[0].point).dot(normal) - halfWidth + .5)
+					: frontage - right * (kGap + shift + .5);
 				site.streetAccess = Vec3{access.x, world.sampleHeight(static_cast<float>(access.x), static_cast<float>(access.y)), access.y};
 				DBG_LOG(U"[PlazaStreet] station={} shift={} spur={} length={:.0f}"_fmt(railway.getNode(id)->name, shift, spur.has_value(), length));
 				break;
