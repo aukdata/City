@@ -54,6 +54,12 @@ namespace RailwaySite
 	inline constexpr double kTransitApproachWidth = 7;
 	/// @brief 車の回転広場と歩行者の広場を並べて置ける駅前広場か。
 	inline bool hasTransitCircle(const StationForecourt& site) { return site.size.x >= 44 && site.size.y >= 36; }
+	/// @brief 歩行者広場の待合は駅舎の向かいで、街路からの進入方向を避けた端へ寄せる。
+	[[nodiscard]] inline Vec2 waitingBench(const Frame& surface,const StationForecourt& site)
+	{
+		const bool far=(site.streetAccess-site.origin).dot(surface.along)<site.size.y*.5;
+		return {4.-site.size.x+2.15,far ? site.size.y-3.8 : 3.8};
+	}
 	/// @brief 駅前の植え込みと腰掛け。歩行グラフと模型で同じ位置を参照する。
 	inline constexpr double kBenchOffset = 1.95;
 	inline constexpr double kFirstTree = 11.;

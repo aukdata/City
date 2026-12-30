@@ -680,6 +680,16 @@ void PedestrianNetwork::rebuild(
 				const int plaza=waypoint(4.-forecourt.size.x*.5,forecourt.size.y*.5);
 				const int curb=addNode(forecourt.streetAccess+Vec3{0,.13,0});
 				addLink({*street,curb}); addLink({curb,plaza}); addLink({plaza,doorway});
+				// 待合の通路側から着席し、駅舎を向く。腰掛けの列を通り抜ける経路にはしない。
+				const auto bench=RailwaySite::waitingBench(surface,forecourt);
+				const int aisle=waypoint(bench.x+1.2,bench.y);
+				addLink({plaza,aisle});
+				for (const double dz : {-.9,0.,.9})
+				{
+					const int seat=waypoint(bench.x,bench.y+dz);
+					addLink({aisle,seat});
+					benches << PedestrianStation::Place{seat,static_cast<float>(Atan2(surface.right.x,surface.right.z))};
+				}
 			}
 		}
 		else { addLink({*street, doorway}); }
