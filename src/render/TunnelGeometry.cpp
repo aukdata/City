@@ -10,13 +10,13 @@ namespace
 	constexpr double kMaintenanceWidth = .7;
 
 	/// @brief Float3メッシュから平面を逆算せず、倍精度の断面と縦断勾配から切削平面を作る。
-	Array<MeshBoolean::HalfSpace> excavationPlanes(Vec3 start,Vec3 end,double half,double crown,bool covered)
+	Array<MeshBoolean::HalfSpace> excavationPlanes(Vec3 start,Vec3 end,double half,double crown,bool covered, double floorDepth)
 	{
 		const Vec3 delta=end-start;
 		const double length=Vec2{delta.x,delta.z}.length();
 		const Vec3 along{delta.x/length,0,delta.z/length},right{along.z,0,-along.x};
 		const double grade=delta.y/length;
-		Array<Vec2> section{{-half,-.5},{half,-.5}};
+		Array<Vec2> section{{-half,-floorDepth},{half,-floorDepth}};
 		if (covered)
 		{
 			for (int i=0;i<=TunnelGeometry::kArchSegments;++i)
@@ -36,25 +36,62 @@ namespace
 		}
 		return result;
 	}
+
+	/// @brief 路面の横移動と拡幅に追随する断面。基準線と構造幅の中央は一致しない場合がある。
+	struct Profile
+	{
+		Vec3 center;
+		double half;
+	};
+
+	Profile roadProfile(const RoadEdge& edge, const CubicBezier& curve, float arc)
+	{
+		const auto [left, right] = edge.structuralSpanAt(arc / curve.totalLength);
+		return { curve.positionAt(arc) + tangentToRight(curve.tangentAt(arc)) * ((left + right) * .5),
+			(right - left) * .5 + kMaintenanceWidth };
+	}
+
+	/// @brief 地形の切削と隣接する覆工の開口に同じ勾配付きの断面を使う。
+	TunnelGeometry::Opening passage(Vec3 a, Vec3 b, double half, double crown, bool enclosed, double floorDepth = .5)
+	{
+		TunnelGeometry::Opening opening;
+		const Vec3 along = (b - a).normalized(), right = tangentToRight(along);
+		const Vec3 from = a - along * kCutOverlap, to = b + along * kCutOverlap;
+		Vec2 low{ Math::Inf, Math::Inf }, high{ -Math::Inf, -Math::Inf };
+		for (const Vec3 point : { from - right * half, to - right * half, to + right * half, from + right * half })
+		{
+			opening.footprint << point.xz();
+			low.x = Min(low.x, point.x); low.y = Min(low.y, point.z);
+			high.x = Max(high.x, point.x); high.y = Max(high.y, point.z);
+		}
+		opening.bounds = RectF{ low, high - low };
+		opening.floor = static_cast<float>(Min(a.y, b.y) - floorDepth);
+		opening.planes = excavationPlanes(from, to, half, crown, enclosed, floorDepth);
+		return opening;
+	}
 }
 
-TunnelGeometry::Geometry TunnelGeometry::build(const CubicBezier& curve,const World& world,double width,bool railwayTrack,bool stationA,bool stationB)
+/// @brief 鉄道のホーム拡幅と道路の非対称断面を共通の測点列で処理する。
+static TunnelGeometry::Geometry buildSection(const CubicBezier& curve, const World& world, double width,
+	bool railwayTrack, bool stationA, bool stationB, const RoadEdge* road)
 {
+	using namespace TunnelGeometry;
 	Geometry result;
 	if (curve.totalLength<.01f) { return result; }
 	const double crown=railwayTrack ? RoadEnvironment::kRailTunnelCrown : RoadEnvironment::kRoadTunnelCrown;
 	const double normalHalf=width*.5+kMaintenanceWidth;
 	// 地下ホーム部分だけを広げ、一般部へ滑らかに戻す。同じ端点断面を隣接面で共有する。
-	const auto halfAt=[&](double arc)
+	const auto profileAt = [&](float arc) -> Profile
 	{
+		if (road) { return roadProfile(*road, curve, arc); }
 		const double distance=Min(stationA ? arc : Math::Inf,stationB ? curve.totalLength-arc : Math::Inf);
 		const double blend=Clamp((150-distance)/50,0.0,1.0);
-		return Math::Lerp(normalHalf,Max(normalHalf,9.5),blend*blend*(3-2*blend));
+		return { curve.positionAt(arc), Math::Lerp(normalHalf,Max(normalHalf,9.5),blend*blend*(3-2*blend)) };
 	};
 	const double surfaceLift=railwayTrack ? .15 : kRoadSurfaceLift;
 	const int count=Max(2,static_cast<int>(Ceil(curve.totalLength/RoadEnvironment::kSectionStep)));
 	Array<float> cuts;
-	const auto covered=[&](float arc) { return RoadEnvironment::coveredAt(world,curve.positionAt(arc),true,crown); };
+	const auto covered=[&](float arc) { return RoadEnvironment::coveredAt(world,profileAt(arc).center,true,crown); };
 	for (int i=0;i<=count;++i) { cuts<<curve.totalLength*i/count; }
 	for (int i=0;i<count;++i)
 	{
@@ -67,20 +104,23 @@ TunnelGeometry::Geometry TunnelGeometry::build(const CubicBezier& curve,const Wo
 			if (covered(middle)==before) { low=middle; } else { high=middle; }
 		}
 		const float arc=(low+high)*.5f;cuts<<arc;
-		BridgeStructure::append(result.lining,portal(curve.positionAt(arc)+Vec3{0,surfaceLift,0},curve.tangentAt(arc),halfAt(arc),crown));
+		const auto profile = profileAt(arc);
+		BridgeStructure::append(result.lining,portal(profile.center+Vec3{0,surfaceLift,0},curve.tangentAt(arc),profile.half,crown));
 	}
 	cuts.sort();
 	for (size_t i=0;i+1<cuts.size();++i)
 	{
 		const float start=cuts[i],end=cuts[i+1],middle=(start+end)*.5f;
 		if (end-start<.01f) { continue; }
-		const Vec3 center=curve.positionAt(middle);
-		const double depth=world.sampleHeight(static_cast<float>(center.x),static_cast<float>(center.z))-center.y;
-		if (depth<.1) { continue; }
-		const double halfA=halfAt(start),halfB=halfAt(end),half=Max(halfA,halfB);
-		const Vec3 a=curve.positionAt(start)+Vec3{0,surfaceLift,0},b=curve.positionAt(end)+Vec3{0,surfaceLift,0};
+		const auto mid = profileAt(middle);
+		const Vec3 offset = tangentToRight(curve.tangentAt(middle)) * mid.half;
+		const auto depth = [&](Vec3 p) { return world.sampleHeight(static_cast<float>(p.x), static_cast<float>(p.z)) - p.y; };
+		if (depth(mid.center) < .1 && (!road || Max(depth(mid.center - offset), depth(mid.center + offset)) < .1)) { continue; }
+		const auto first = profileAt(start), last = profileAt(end);
+		const double halfA = first.half, halfB = last.half, half = Max(halfA, halfB);
+		const Vec3 a = first.center + Vec3{0,surfaceLift,0}, b = last.center + Vec3{0,surfaceLift,0};
+		if (a.xz().distanceFromSq(b.xz()) < 1e-8) { continue; }
 		const Vec3 rightA=tangentToRight(curve.tangentAt(start)),rightB=tangentToRight(curve.tangentAt(end));
-		const Vec3 along=(b-a).normalized(),right=tangentToRight(along);
 		const bool enclosed=covered(middle);
 		if (enclosed)
 		{
@@ -88,8 +128,10 @@ TunnelGeometry::Geometry TunnelGeometry::build(const CubicBezier& curve,const Wo
 			// 舗装端と壁を連続した点検路で結び、下には閉じたインバートを残す。
 			for (const int side : {-1,1})
 			{
-				const double inner=(width*.5-.04)*side,outerA=halfA*side,outerB=halfB*side;
-				const Vec3 p=a+rightA*inner,q=b+rightB*inner,r=b+rightB*outerB,s=a+rightA*outerA;
+				const double innerA = road ? halfA - kMaintenanceWidth : width * .5;
+				const double innerB = road ? halfB - kMaintenanceWidth : width * .5;
+				const Vec3 p = a + rightA * ((innerA - .04) * side), q = b + rightB * ((innerB - .04) * side);
+				const Vec3 r = b + rightB * (halfB * side), s = a + rightA * (halfA * side);
 				BridgeStructure::quad(result.lining,p,q,r,s);BridgeStructure::quad(result.lining,s,r,q,p);
 			}
 		}
@@ -97,25 +139,14 @@ TunnelGeometry::Geometry TunnelGeometry::build(const CubicBezier& curve,const Wo
 		{
 			for (const int side : {-1,1})
 			{
-				const Vec3 p=a+rightA*(half*side),q=b+rightB*(half*side);
+				const Vec3 p=a+rightA*(halfA*side),q=b+rightB*(halfB*side);
 				Vec3 topP=p,topQ=q;
 				topP.y=Max(p.y,static_cast<double>(world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z))))+.15;
 				topQ.y=Max(q.y,static_cast<double>(world.sampleHeight(static_cast<float>(q.x),static_cast<float>(q.z))))+.15;
 				BridgeStructure::quad(result.lining,p,q,topQ,topP);BridgeStructure::quad(result.lining,topP,topQ,q,p);
 			}
 		}
-		Opening opening;
-		const Vec3 from=a-along*kCutOverlap,to=b+along*kCutOverlap;
-		const double cutHalf=half+kCutClearance;
-		for (const Vec3 point : {from-right*cutHalf,to-right*cutHalf,to+right*cutHalf,from+right*cutHalf}) { opening.footprint<<Vec2{point.x,point.z}; }
-		Vec2 low{1e9,1e9},high{-1e9,-1e9};
-		for (const Vec2 point : opening.footprint)
-		{
-			low.x=Min(low.x,point.x);low.y=Min(low.y,point.y);high.x=Max(high.x,point.x);high.y=Max(high.y,point.y);
-		}
-		opening.bounds=RectF{low,high-low};opening.floor=static_cast<float>(Min(a.y,b.y)-.5);
-		opening.planes=excavationPlanes(from,to,cutHalf,crown+kCutClearance,enclosed);
-		result.openings<<std::move(opening);
+		result.openings << passage(a, b, half + kCutClearance, crown + kCutClearance, enclosed);
 		if (enclosed && i%8==0)
 		{
 			for (const int side : {-1,1})
@@ -125,6 +156,11 @@ TunnelGeometry::Geometry TunnelGeometry::build(const CubicBezier& curve,const Wo
 		}
 	}
 	return result;
+}
+
+TunnelGeometry::Geometry TunnelGeometry::build(const CubicBezier& curve,const World& world,double width,bool railwayTrack,bool stationA,bool stationB)
+{
+	return buildSection(curve, world, width, railwayTrack, stationA, stationB, nullptr);
 }
 
 namespace
@@ -149,6 +185,66 @@ namespace
 		}
 		return result;
 	}
+	/// @brief 分岐方向に沿って、二つの断面が離れるまでだけ相手の覆工を抜く。
+	/// @details 高さは各区間の縦断に追随させ、切通しでも他層まで上方に切り抜かない。
+	void openAdjacentWall(const RoadEdge& source, const RoadEdge& other, const RoadNetwork& roads,
+		int nodeId, Array<TunnelGeometry::Opening>& cuts)
+	{
+		const auto a = roads.getBezier(source.id), b = roads.getBezier(other.id);
+		if (!a || !b || Min(a->totalLength, b->totalLength) < .01f) { return; }
+		const auto sample = [&](const RoadEdge& edge, const CubicBezier& curve, float distance)
+		{
+			return roadProfile(edge, curve, edge.nodeA == nodeId ? distance : curve.totalLength - distance);
+		};
+		constexpr double kInside = .12; // 内面のわずかに内側まで抜き、重なった天端を両方消さない。
+		constexpr double kWallMargin = 2;
+		const float length = Min(a->totalLength, b->totalLength);
+		Profile previous = sample(source, *a, 0);
+		for (float arc = 0; arc < length; )
+		{
+			arc = Min(length, arc + RoadEnvironment::kSectionStep);
+			const Profile next = sample(source, *a, arc), facing = sample(other, *b, arc);
+			const Vec3 lift{ 0, kRoadSurfaceLift, 0 };
+			// 隣り合うインバートを同時に抜かないよう、覆工の切削は路面直下で止める。
+			if (previous.center.xz().distanceFromSq(next.center.xz()) > 1e-8)
+			{
+				cuts << passage(previous.center + lift, next.center + lift, Max(previous.half, next.half) - kInside,
+					RoadEnvironment::kRoadTunnelCrown - kInside, true, .25);
+			}
+			if (next.center.xz().distanceFrom(facing.center.xz()) > next.half + facing.half + kWallMargin) { break; }
+			previous = next;
+		}
+	}
+
+	/// @brief 鼻端では各車線の接続曲線も通路となる。切り欠きの中で壁・坑門・地形が進路を遮らないようにする。
+	void openLanePaths(const RoadNode& node, const RoadNetwork& roads, const Array<int>& arms,
+		HashTable<int, Array<TunnelGeometry::Opening>>& cuts, Array<TunnelGeometry::Opening>& terrain)
+	{
+		constexpr double kLaneMargin = .25, kClearHeight = 4.5;
+		for (const auto& connection : node.laneConnections)
+		{
+			const auto* from = roads.getEdge(connection.fromEdgeId);
+			const auto* to = roads.getEdge(connection.toEdgeId);
+			if (!from || !to || !from->hasRoadLanes() || !to->hasRoadLanes()
+				|| static_cast<size_t>(connection.fromLaneIndex) >= from->lanes.size()
+				|| static_cast<size_t>(connection.toLaneIndex) >= to->lanes.size()) { continue; }
+			const double half = Max(from->lanes[connection.fromLaneIndex].nominalWidth,
+				to->lanes[connection.toLaneIndex].nominalWidth) * .5 + kLaneMargin;
+			const auto& path = connection.path;
+			const int count = Max(1, static_cast<int>(Ceil(path.totalLength / RoadEnvironment::kSectionStep)));
+			Vec3 a = path.p0;
+			for (int i = 1; i <= count; ++i)
+			{
+				const Vec3 b = path.positionAt(path.totalLength * i / count);
+				if (a.xz().distanceFromSq(b.xz()) < .0001) { continue; }
+				const auto opening = passage(a, b, half, kClearHeight, true, .25);
+				terrain << opening;
+				for (const int id : arms) { cuts[id] << opening; }
+				a = b;
+			}
+		}
+	}
+
 	TunnelGeometry::Geometry junctionChamber(Vec3 center,double radius)
 	{
 		using namespace TunnelGeometry;
@@ -196,20 +292,51 @@ Array<TunnelGeometry::Section> TunnelGeometry::buildRoadNetwork(const World& wor
 		// 途中で実際に山をくぐる道路だけは、従来どおり坑口と覆工を作る。
 		if (RoadEnvironment::bridgeApproach(roads, edge)
 			&& RoadEnvironment::outdoorSpan(world, *curve, 0.f, curve->totalLength, true)) { continue; }
-		auto geometry=build(*curve,world,edge.totalWidth(),false);if (geometry.openings.isEmpty()) { continue; }
+		auto geometry=buildSection(*curve,world,edge.totalWidth(),false,false,false,&edge);if (geometry.openings.isEmpty()) { continue; }
 		sections[edge.id]=result.size(); result<<Section{curve->positionAt(curve->totalLength*.5f),curve->totalLength*.5,std::move(geometry)};
 	}
 	int junctions=0;
 	for (const auto& node : roads.nodes())
 	{
-		if (node.id<0 || node.attachments.size()<3 || !RoadEnvironment::coveredAt(world,node.position,true)) { continue; }
-		Array<int> arms;double radius=12;
+		if (node.id < 0 || node.attachments.size() < 3
+			|| !node.attachments.any([&](const auto& arm) { return sections.contains(arm.edgeId); })) { continue; }
+		Array<int> arms, connected;
+		Array<Vec2> directions;
+		constexpr double kForkCosine = .5; // 流出方向の開きが60度未満なら円形の交差空間を広げない。
+		bool acute = false;
+		double radius = 12;
 		for (const auto& attachment : node.attachments)
 		{
-			const auto* edge=roads.getEdge(attachment.edgeId);if (!edge || !sections.contains(edge->id)) { continue; }
-			arms<<edge->id;radius=Max(radius,Max(edge->totalWidth()*2.0,static_cast<double>(edge->nodeA==node.id ? edge->cutoffA : edge->cutoffB)+2));
+			const auto* edge = roads.getEdge(attachment.edgeId);
+			if (!edge || !edge->hasRoadLanes() || !edge->isRoadbedBuilt()) { continue; }
+			const Vec2 delta = ((edge->nodeA == node.id ? edge->ctrlA : edge->ctrlB) - node.position).xz();
+			if (delta.lengthSq() > 1e-8)
+			{
+				const Vec2 direction = delta.normalized();
+				acute |= directions.any([&](Vec2 prior) { return prior.dot(direction) > kForkCosine; });
+				directions << direction;
+			}
+			connected << edge->id;
+			if (!sections.contains(edge->id)) { continue; }
+			arms << edge->id;
+			radius = Max(radius, Max(edge->totalWidth() * 2.0, static_cast<double>(edge->nodeA == node.id ? edge->cutoffA : edge->cutoffB) + 2));
 		}
-		if (arms.size()<3) { continue; }
+		if (arms.isEmpty() || connected.size() < 3) { continue; }
+		// 鋭角の分合流や坑口では円形の部屋を広げると対向車線や谷側の屋外まで壁が張り出す。
+		// 共通節点を持つ枝の内空と接続車線を使い、勾配の異なる分岐に沿って開口する。
+		if (acute || arms.size() < connected.size() || !RoadEnvironment::coveredAt(world, node.position, true))
+		{
+			for (const int id : arms)
+			{
+				for (const int source : connected)
+				{
+					if (id != source) { openAdjacentWall(*roads.getEdge(source), *roads.getEdge(id), roads, node.id, cuts[id]); }
+				}
+			}
+			openLanePaths(node, roads, arms, cuts, result[sections[arms.front()]].geometry.openings);
+			++junctions;
+			continue;
+		}
 		const Vec3 center=node.position+Vec3{0,kRoadSurfaceLift,0};auto room=junctionChamber(center,radius);
 		Array<Opening> passages;
 		for (const int id : arms)

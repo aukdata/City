@@ -2,6 +2,10 @@
 #include "TestRunner.hpp"
 #include "src/road/RoadPlanDraft.hpp"
 #include "src/road/RoadPlanConstruction.hpp"
+#include "src/gen/ExpresswayCrossSection.hpp"
+#include "src/gen/ExpresswayNetwork.hpp"
+#include "src/road/TransportCrossSection.hpp"
+#include "src/render/TunnelGeometry.hpp"
 #include "src/gen/RoadAutoPlace.hpp"
 #include "src/gen/RoadDesignLimits.hpp"
 #include "src/road/LocationSigns.hpp"
@@ -15,6 +19,183 @@
 
 void registerTransportPlanningTests(TestRunner& runner)
 {
+	runner.add(U"Planning.ExpresswayTunnelSplitMerge", [](TestContext& context)
+	{
+		// 尾根を貫き、谷で地上へ出る二本の一方通行。ランプの端は変速車線に寄せる。
+		World world;
+		world.reserveChunks();
+		world.setGenerationParams(42, WORLD_SIZE, WORLD_SIZE);
+		Grid<float> height(HEIGHT_CELLS + 1, HEIGHT_CELLS + 1, 70);
+		for (int z = 0; z <= HEIGHT_CELLS; ++z)
+		{
+			for (int x = 26; x <= 38; ++x) { height[z][x] = 30; }
+		}
+		world.installChunkDirect({ 0, 0 }, HeightMapResult{ height, 30, 70 });
+		RoadNetwork roads;
+		const int first = roads.addNode({ 80, 40, 320 }), fork = roads.addNode({ 240, 40, 320 });
+		const int join = roads.addNode({ 784, 40, 320 }), last = roads.addNode({ 944, 40, 320 });
+		const int middle = roads.addNode({ 512, 48, 356 });
+		const auto& c = GenerationSettings::get();
+		const float shift = -(c.expressway_lanesPerDirection + 1) * c.expressway_laneWidth * .5f;
+		const auto add = [&](int from, int to, bool ramp)
+		{
+			const Vec3 a = roads.getNode(from)->position, b = roads.getNode(to)->position;
+			const Vec3 handle{ (b.x - a.x) / 3, 0, 0 };
+			const int id = *roads.addEdge(from, to, a + handle, b - handle, RoadType::Expressway, ramp ? 1 : 2);
+			auto& edge = *roads.getEdge(id);
+			edge.designGrade = true;
+			edge.edgeState = EdgeState::Open;
+			roads.updateEdgeElevation(id, world);
+			if (ramp)
+			{
+				ExpresswayCrossSection::applyRamp(edge, c.expressway_rampSpeed);
+				ExpresswayCrossSection::shiftRampEnd(edge, to == join, shift);
+			}
+			else
+			{
+				ExpresswayCrossSection::applyCarriageway(edge, { .auxiliaryA = from == join ? c.expressway_laneWidth : 0.f,
+					.auxiliaryB = to == fork ? c.expressway_laneWidth : 0.f });
+			}
+			roads.rebuildNodeConnectivity(from, to);
+			return id;
+		};
+		const int entry = add(first, fork, false), through = add(fork, join, false), exit = add(join, last, false);
+		const int departing = add(fork, middle, true), arriving = add(middle, join, true);
+		// 隣接する対向車道は別の坑道。分岐の切り欠きを円形に広げると、この車線を隔壁が塞ぐ。
+		const double oppositeZ = 320 - 2 * ExpresswayCrossSection::carriagewayOffset();
+		const int opposite = add(roads.addNode({ 944, 40, oppositeZ }), roads.addNode({ 80, 40, oppositeZ }), false);
+		const auto sections = TunnelGeometry::buildRoadNetwork(world, roads);
+		const auto clear = [&](const CubicBezier& path, const RoadEdge* edge)
+		{
+			const float start = edge ? edge->cutoffA : 0, end = path.totalLength - (edge ? edge->cutoffB : 0);
+			const auto position = [&](float arc)
+			{
+				const Vec3 p = edge ? TransportCrossSection::lanePosition(*edge, path, arc, 0) : path.positionAt(arc);
+				return p + Vec3{ 0, 1.3, 0 };
+			};
+			constexpr float kStep = 5;
+			for (float arc = start; arc < end; arc += kStep)
+			{
+				const Vec3 a = position(arc), b = position(Min(arc + kStep, end));
+				const Vec3 delta = b - a;
+				if (delta.lengthSq() < .0001) { continue; }
+				const Ray ray{ a, delta.normalized() };
+				bool excavated = world.sampleHeight(static_cast<float>(a.x), static_cast<float>(a.z)) < a.y;
+				for (const auto& section : sections)
+				{
+					const auto& mesh = section.geometry.lining;
+					for (const auto& face : mesh.indices)
+					{
+						const auto hit = ray.intersects(Triangle3D{ mesh.vertices[face.i0].pos, mesh.vertices[face.i1].pos, mesh.vertices[face.i2].pos });
+						if (hit && *hit <= delta.length()) { return false; }
+					}
+					excavated |= section.geometry.openings.any([&](const auto& opening)
+					{
+						return opening.planes.all([&](const auto& plane) { return plane.normal.dot(a) <= plane.offset; });
+					});
+				}
+				if (!excavated) { return false; }
+			}
+			return true;
+		};
+		for (const int id : { departing, arriving, through, opposite })
+		{
+			context.expect(clear(*roads.getBezier(id), roads.getEdge(id)), U"Open tunnel and portal along lane of edge {}"_fmt(id));
+		}
+		for (const auto [node, from, to] : { std::tuple{ fork, entry, departing }, std::tuple{ join, arriving, exit } })
+		{
+			const auto& links = roads.getNode(node)->laneConnections;
+			context.expect(links.any([&](const LaneConnection& link)
+			{
+				return link.fromEdgeId == from && link.toEdgeId == to && link.fromLaneIndex == 0 && link.toLaneIndex == 0 && clear(link.path, nullptr);
+			}), U"The auxiliary lane has an unobstructed connection through node {}"_fmt(node));
+		}
+	});
+	runner.add(U"Planning.ExpresswayCrossingLevels", [](TestContext& context)
+	{
+		// 同じ町の配置に短い谷と尾根をそれぞれ与え、上下関係を判定する。地形の変化は設計勾配より急。
+		const auto town = [](Vec2 center, StringView name)
+		{
+			MapGenerator::Settlement result;
+			result.kind = MapGenerator::SettlementKind::RegionalCity;
+			result.name = String{ name };
+			result.center = center;
+			result.radius = 900;
+			result.plan.station = Vec2{ 0, 0 };
+			return result;
+		};
+		const Array<MapGenerator::Settlement> towns{ town({ 14000, 24000 }, U"西市"), town({ 50000, 26000 }, U"東市"),
+			town({ 34000, 50000 }, U"南市") };
+		const auto& c = GenerationSettings::get();
+		for (const int sign : { -1, 1 })
+		{
+			World world;
+			world.reserveChunks();
+			world.setGenerationParams(42, WORLD_SIZE, WORLD_SIZE);
+			constexpr float kGround = 50;
+			const float relief = kGround + sign * 16.f;
+			for (int z = 0; z < WORLD_CHUNKS; ++z)
+			{
+				for (int x = 0; x < WORLD_CHUNKS; ++x)
+				{
+					Grid<float> grid(HEIGHT_CELLS + 1, HEIGHT_CELLS + 1, kGround);
+					for (int col = 0; col <= HEIGHT_CELLS; ++col)
+					{
+						if ((x * HEIGHT_CELLS + col) % 20 >= 7) { continue; }
+						for (int row = 0; row <= HEIGHT_CELLS; ++row) { grid[row][col] = relief; }
+					}
+					world.installChunkDirect({ x, z }, HeightMapResult{ std::move(grid), Min(kGround, relief), Max(kGround, relief) });
+				}
+			}
+			RoadNetwork roads;
+			const auto summary = ExpresswayNetwork::generate(42, world, roads, towns);
+			context.expect(summary.junctions == 1 && summary.interchanges >= 2, U"The branch reaches an interchange on relief {}"_fmt(relief));
+			int forks = 0, crossed = 0;
+			for (const auto& node : roads.nodes())
+			{
+				if (node.id < 0 || node.attachments.size() != 3) { continue; }
+				const double depth = world.sampleHeight(static_cast<float>(node.position.x), static_cast<float>(node.position.z)) - node.position.y;
+				for (const auto& link : node.laneConnections)
+				{
+					const auto* from = roads.getEdge(link.fromEdgeId);
+					const auto* to = roads.getEdge(link.toEdgeId);
+					if (!from || !to || from->roadType != RoadType::Expressway || to->roadType != RoadType::Expressway) { continue; }
+					const bool merging = from->lanes.size() == 1 && to->speedLimit == c.expressway_speed;
+					const bool departing = to->lanes.size() == 1 && from->speedLimit == c.expressway_speed;
+					if (!merging && !departing) { continue; }
+					const auto& ramp = merging ? *from : *to;
+					if (sign * depth > RoadEnvironment::kRoadTunnelCrown + RoadEnvironment::kMinimumCover)
+					{
+						++forks;
+						context.expect(ramp.useElevation && (sign < 0 || ramp.tunnel) && link.fromLaneIndex == 0 && link.toLaneIndex == 0,
+							U"Elevated and underground ramps retain the auxiliary lane at node {}"_fmt(node.id));
+					}
+					if (!merging || ramp.speedLimit != c.expressway_junctionRampSpeed) { continue; }
+					const auto curve = roads.getBezier(ramp.id);
+					for (const auto& main : roads.edges())
+					{
+						if (main.id < 0 || main.roadType != RoadType::Expressway || main.speedLimit != c.expressway_speed
+							|| main.nodeA == ramp.nodeB || main.nodeB == ramp.nodeB || main.nodeA == ramp.nodeA || main.nodeB == ramp.nodeA) { continue; }
+						const auto road = roads.getBezier(main.id);
+						if (road->p0.distanceFrom(curve->p0) > road->totalLength + curve->totalLength) { continue; }
+						for (float arc = 0; arc < curve->totalLength; arc += 2)
+						{
+							const Vec3 p = curve->positionAt(arc);
+							for (float s = 0; s < road->totalLength; s += 2)
+							{
+								const Vec3 q = road->positionAt(s);
+								if (p.xz().distanceFromSq(q.xz()) > 4) { continue; }
+								++crossed;
+								context.expect((p.y - q.y) * sign >= c.expressway_junctionCrossingClearance && (main.useElevation || ramp.useElevation),
+									U"Separate decks {} and {} at {} have clearance, gap {:.2f}m"_fmt(ramp.id, main.id, p, p.y - q.y));
+							}
+						}
+					}
+				}
+			}
+			context.expect(forks > 0 && crossed > 0, U"Found {} elevated/underground connections and {} separated crossing samples"_fmt(forks, crossed));
+		}
+	});
 	runner.add(U"Planning.GenerateEditAndConstruct",[](TestContext& context)
 	{
 		World world; world.reserveChunks(); world.setGenerationParams(42,WORLD_SIZE,WORLD_SIZE);
