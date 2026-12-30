@@ -805,19 +805,36 @@ namespace PierLayout
 	}
 }
 
-BridgeLayout::Index BridgeLayout::buildIndex(const RoadNetwork& network, const World* world)
+BridgeLayout::Index BridgeLayout::buildIndex(const RoadNetwork& network, const World* world, const Array<int>* targets)
 {
 	using namespace Detail;
 	Index index;
 	Array<int> seeds;
+	HashSet<int> selected;
+	if (targets)
+	{
+		// 分割点をまたぐ支間には対象外の隣接エッジの橋脚と下道も必要。
+		for (const int id : *targets)
+		{
+			const auto* edge = network.getEdge(id);
+			if (!edge || !edge->useElevation || selected.contains(id)) { continue; }
+			if (!roadDeck(*edge)) { selected.insert(id); continue; }
+			const Alignment path{ network, *edge, selected };
+			for (const auto& piece : path.pieces) { seeds << piece.edge->id; }
+		}
+		if (selected.empty()) { return index; }
+	}
+	else
+	{
+		for (const auto& edge : network.edges())
+		{
+			if (edge.id >= 0 && roadDeck(edge)) { seeds << edge.id; }
+		}
+	}
 	for (const auto& object : network.objects())
 	{
 		if (object.id < 0 || object.type != RoadObjectType::Pier) { continue; }
-		index[object.parentEdgeId].piers << object.id;
-	}
-	for (const auto& edge : network.edges())
-	{
-		if (edge.id >= 0 && roadDeck(edge)) { seeds << edge.id; }
+		if (!targets || selected.contains(object.parentEdgeId)) { index[object.parentEdgeId].piers << object.id; }
 	}
 	const PierLayout::Surfaces surfaces{ network, world, seeds };
 	HashSet<int> visited;

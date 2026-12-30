@@ -27,12 +27,8 @@ namespace BridgeStructure
 	{
 		MeshData mesh;const Vec3 along{-right.z,0,right.x};
 		auto point=[&](double x,double y,double z){return Vec3{position.x,y,position.z}+right*x+along*z;};
-		const double height = Max(.5, top - ground);
-		const double normalCap = Min(.95, height * .2);
-		// 単柱でも梁の端だけが下道に掛かる。余裕がなければ桁と一体の横梁とする。
-		const double columnTop = Min(top, Max(top - normalCap, minimumSoffit));
-		const double cap = Max(top - columnTop, Min(normalCap, PierLayout::kMinimumBeamDepth));
-		top = columnTop + cap;
+		const auto head = PierLayout::singleCap(roadWidth, ground, top, minimumSoffit);
+		const double columnTop = head.bottom, cap = head.top - head.bottom;
 		auto ringAt=[&](double x,double y,double width,double depth)
 		{
 			const double w=width*.5,d=depth*.5,chamfer=.16;
@@ -57,9 +53,9 @@ namespace BridgeStructure
 		if(poured>.01) join(ring(ground+.15,2.45,1.85),ring(ground+.15+columnHeight*poured,2.1,1.65));
 		if(fraction>=.99)
 		{
-			const double crosshead = Max(3.6, roadWidth - 1.0); // 外桁支承まで受ける。
-			join(ring(columnTop,2.1,1.65),ringAt(0,columnTop+cap*.65,crosshead,2.0));
-			join(ringAt(0,columnTop+cap*.65,crosshead,2.0),ringAt(0,top,crosshead,2.0));
+			const auto shoulder = ringAt(0, columnTop + cap * .65, head.right - head.left, 2 * head.halfLength);
+			join(ring(columnTop, 2.1, 1.65), shoulder);
+			join(shoulder, ringAt(0, head.top, head.right - head.left, 2 * head.halfLength));
 		}
 		return mesh;
 	}
@@ -80,24 +76,20 @@ namespace BridgeStructure
 			quad(mesh,a+up,d+up,c+up,b+up);quad(mesh,a,b,c,d);
 		};
 		const double columnHalf = .8 * scale, depthHalf = .85 * scale, footing = BridgeLayout::kFootingHalf * scale;
-		const double beam = PierLayout::beamDepth(columnRight - columnLeft, scale);
-		const double minimum = Max(minimumSoffit, centreGround + Max(PierLayout::kPortalClearance, columnHeight));
-		// 桁下に梁のせいを取れないときは主桁と一体の横梁にし、下端を沓座、上端を床版下面までに収める。
-		const double soffit = Min(top, Max(top - beam, minimum));
-		const double beamTop = Max(top, soffit + PierLayout::kMinimumBeamDepth);
+		const auto head = PierLayout::portalCap(seatHalfWidth, columnLeft, columnRight, scale,
+			centreGround, columnHeight, top, minimumSoffit);
 		const double poured = Clamp(fraction, 0.0, 1.0);
 		for (const auto& [x, ground] : { std::pair{ columnLeft, grounds.first }, std::pair{ columnRight, grounds.second } })
 		{
 			box(x - footing, x + footing, ground - .25 * scale, ground + .16 * scale, footing);
 			if (poured > .01)
 			{
-				box(x - columnHalf, x + columnHalf, ground + .1, ground + .1 + Max(.2, soffit - ground - .1) * poured, depthHalf - .05);
+				box(x - columnHalf, x + columnHalf, ground + .1, ground + .1 + Max(.2, head.bottom - ground - .1) * poured, depthHalf - .05);
 			}
 		}
 		if (fraction >= .99)
 		{
-			box(Min(columnLeft - columnHalf - .2, -seatHalfWidth), Max(columnRight + columnHalf + .2, seatHalfWidth),
-				soffit, beamTop, depthHalf + .1);
+			box(head.left, head.right, head.bottom, head.top, head.halfLength);
 		}
 		return mesh;
 	}
@@ -343,12 +335,10 @@ namespace BridgeStructure
 			const Vec3 centre = PierLayout::deckCentre(edge, curve, arc);
 			const Vec3 right = tangentToRight(curve.tangentAt(arc));
 			const auto [a, b] = edge.structuralSpanAt(arc / curve.totalLength);
-			const double half = Max(.5, (b - a) * .5 - .5);
 			const double seat = centre.y + kRoadSurfaceLift - layout.seatDepth(frame.arc);
-			const double depth = BridgeLayout::kAbutmentDepth;
-			const double soffit = Min(seat, Max(seat - depth, frame.minimumSoffit));
-			const Vec3 p{ centre.x, soffit + depth * .5, centre.z };
-			addMember(mesh, p - right * half, p + right * half, 1.55, depth, right);
+			const auto head = PierLayout::abutmentCap(b - a, seat, frame.minimumSoffit);
+			const Vec3 p{ centre.x, (head.bottom + head.top) * .5, centre.z };
+			addMember(mesh, p + right * head.left, p + right * head.right, 2 * head.halfLength, head.top - head.bottom, right);
 		}
 		for (const bool atB : { false, true })
 		{

@@ -61,6 +61,68 @@ namespace RoadConstruction
 	namespace
 	{
 		struct Volume { ParcelGeometry::Quad footprint; double bottom, top; };
+		/// @brief 約2 mの掃引区間内で最も深い主桁を採る。支点の両側と中央の一定断面を含める。
+		double girderDepth(const BridgeLayout::Edge& layout, double start, double end)
+		{
+			double depth = 0;
+			for (const auto& span : layout.spans)
+			{
+				const double a = Max(start, span.start), b = Min(end, span.end);
+				if (a >= b) { continue; }
+				const double middle = Clamp((span.start + span.end) * .5, a, b);
+				depth = Max({ depth, span.depthAt(a), span.depthAt(middle), span.depthAt(b) });
+			}
+			// 通常の桁を持たない補剛桁・地下区間などは従来の撤去範囲を保つ。
+			return depth > 0 ? depth : 1.5;
+		}
+
+		/// @brief 支点の真下だけに上梁と沓座の厚みを加える。門型の左右非対称な張出しも含む。
+		Volume capVolume(Vec3 centre, Vec3 right, const PierLayout::Cap& cap)
+		{
+			const Vec2 a = (centre + right * cap.left).xz(), b = (centre + right * cap.right).xz();
+			const Vec2 along = Vec2{ -right.z, right.x } * cap.halfLength;
+			return { { a - along, b - along, b + along, a + along }, cap.bottom, centre.y };
+		}
+
+		/// @brief 支点の寸法は工事中・完成時のメッシュと共通。柱脚は従来どおり地表から確保する。
+		void addSupports(Array<Volume>& volumes, const RoadNetwork& network, const RoadEdge& edge,
+			const CubicBezier& curve, const BridgeLayout::Edge& layout, const World& world)
+		{
+			const auto ground = [&](Vec3 p) { return world.sampleHeight(static_cast<float>(p.x), static_cast<float>(p.z)); };
+			const auto widthAt = [&](float arc)
+			{
+				const auto [a, b] = edge.structuralSpanAt(curve.totalLength > 0 ? arc / curve.totalLength : 0.f);
+				return b - a;
+			};
+			for (const auto& frame : layout.frames)
+			{
+				if (!frame.abutment) { continue; }
+				const float arc = static_cast<float>(frame.arc);
+				const Vec3 centre = PierLayout::deckCentre(edge, curve, arc);
+				const double seat = centre.y + kRoadSurfaceLift - layout.seatDepth(frame.arc);
+				volumes << capVolume(centre, tangentToRight(curve.tangentAt(arc)),
+					PierLayout::abutmentCap(widthAt(arc), seat, frame.minimumSoffit));
+			}
+			for (const int id : layout.piers)
+			{
+				const auto* pier = network.getObject(id);
+				if (!pier) { continue; }
+				for (const auto& column : PierLayout::columnsOf(edge, curve, *pier))
+				{
+					volumes << Volume{ ParcelGeometry::footprint(column.position.xz(), column.footingHalf + .6, 0), -10000, column.position.y };
+				}
+				const float arc = Clamp(pier->arcPos, 0.f, curve.totalLength);
+				const Vec3 centre = PierLayout::deckCentre(edge, curve, arc), right = tangentToRight(curve.tangentAt(arc));
+				const double seat = centre.y + kRoadSurfaceLift - layout.seatDepth(arc);
+				const double minimum = layout.minimumSoffit(arc);
+				const auto head = PierLayout::isPortal(*pier)
+					? PierLayout::portalCap(widthAt(arc) * .5 - .5, pier->columnLeft, pier->columnRight, pier->scale,
+						ground(centre), pier->heightOverride, seat, minimum)
+					: PierLayout::singleCap(widthAt(arc), ground(centre + right * pier->columnLeft), seat, minimum);
+				volumes << capVolume(centre, right, head);
+			}
+		}
+
 		uint64 cellKey(const Cell& cell)
 		{
 			return (static_cast<uint64>(cell.chunk.y * WORLD_CHUNKS + cell.chunk.x) << 12)
@@ -83,11 +145,13 @@ namespace RoadConstruction
 	{
 		Array<Cell> result;
 		HashSet<uint64> found;
+		const auto bridges = BridgeLayout::buildIndex(network, &world, &edges);
 		for (const int edgeId : edges)
 		{
 			const auto* edge = network.getEdge(edgeId);
 			const auto curve = network.getBezier(edgeId);
 			if (!edge || !curve) continue;
+			const auto& layout = BridgeLayout::at(bridges, edgeId);
 			Array<Volume> volumes;
 			const int segments = Max(1, static_cast<int>(Ceil(curve->totalLength / 2.0)));
 			for (int i = 0; i < segments; ++i)
@@ -101,21 +165,11 @@ namespace RoadConstruction
 				Volume volume;
 				volume.footprint = { xz(p + rightA * (ra.left - 0.5)), xz(q + rightB * (rb.left - 0.5)),
 					xz(q + rightB * (rb.right + 0.5)), xz(p + rightA * (ra.right + 0.5)) };
-				volume.bottom = edge->useElevation ? Min(p.y, q.y) - 1.5 : -10000;
+				volume.bottom = edge->useElevation ? Min(p.y, q.y) - girderDepth(layout, a, b) : -10000;
 				volume.top = edge->useElevation ? Max(p.y, q.y) + 5.0 : 10000;
 				volumes << volume;
 			}
-			if (edge->useElevation)
-			{
-				for (const auto& object : network.objects())
-				{
-					if (object.id < 0 || object.parentEdgeId != edgeId || object.type != RoadObjectType::Pier) continue;
-					for (const auto& column : PierLayout::columnsOf(*edge, *curve, object))
-					{
-						volumes << Volume{ParcelGeometry::footprint({column.position.x, column.position.z}, column.footingHalf + .6, 0), -10000, column.position.y};
-					}
-				}
-			}
+			if (edge->useElevation) { addSupports(volumes, network, *edge, *curve, layout, world); }
 			// Bucket the short swept quads by chunk; no full-world scan when a road starts.
 			HashTable<Point, Array<size_t>> buckets;
 			for (size_t i = 0; i < volumes.size(); ++i)

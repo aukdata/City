@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include "RoadNetwork.hpp"
+#include "BridgeLayout.hpp"
 
 class World;
 
@@ -18,6 +18,40 @@ namespace PierLayout
 	[[nodiscard]] inline double beamDepth(double width, double scale)
 	{
 		return Clamp(width / 9, kMinimumBeamDepth, 2.2 * scale);
+	}
+
+	/// @brief 描画と着工時に共用する上梁・橋台の範囲。左右は床版中心基準、上下は標高 [m]。
+	struct Cap
+	{
+		double left, right, halfLength, bottom, top;
+	};
+
+	/// @brief 単柱の張出し部。梁端の下道に掛かる分は桁と一体にする。
+	[[nodiscard]] inline Cap singleCap(double width, double ground, double seat, double minimum)
+	{
+		const double half = Max(1.8, (width - 1.) * .5);
+		const double depth = Min(.95, Max(.5, seat - ground) * .2);
+		const double bottom = Min(seat, Max(seat - depth, minimum));
+		return { -half, half, 1., bottom, Max(seat, bottom + Min(depth, kMinimumBeamDepth)) };
+	}
+
+	/// @brief 門型の上梁。張出しと下道の建築限界を反映する。
+	[[nodiscard]] inline Cap portalCap(double seatHalf, double left, double right, double scale,
+		double ground, double height, double seat, double minimum)
+	{
+		const double extra = .8 * scale + .2;
+		const double limit = Max(minimum, ground + Max(kPortalClearance, height));
+		const double bottom = Min(seat, Max(seat - beamDepth(right - left, scale), limit));
+		return { Min(left - extra, -seatHalf), Max(right + extra, seatHalf), .85 * scale + .1,
+			bottom, Max(seat, bottom + kMinimumBeamDepth) };
+	}
+
+	/// @brief 橋端の沓座。下道が近いときは主桁側へ持ち上げる。
+	[[nodiscard]] inline Cap abutmentCap(double width, double seat, double minimum)
+	{
+		const double half = Max(.5, (width - 1.) * .5);
+		const double bottom = Min(seat, Max(seat - BridgeLayout::kAbutmentDepth, minimum));
+		return { -half, half, .775, bottom, bottom + BridgeLayout::kAbutmentDepth };
 	}
 
 	/// @brief 地面に立つ柱 1 本。

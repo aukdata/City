@@ -122,6 +122,34 @@ void registerRoadConstructionTests(TestRunner& runner)
 		context.expect(chunk->buildingGrid[{34,31}].type==BuildingType::None,U"A tall building through the deck is demolished");
 		context.expect(chunk->buildingGrid[{28,31}].type==BuildingType::None,U"A low building at a pier is demolished");
 	});
+	// A roof may clear the flange but hit the short seat at the end of the same span.
+	runner.add(U"Construction.GirderClearance", [](TestContext& context)
+	{
+		World world;
+		flatWorld(world);
+		RoadNetwork roads;
+		const int a = roads.addNode({ 432, 12, 512 }), b = roads.addNode({ 512, 12, 512 });
+		const int id = *roads.addEdge(a, b, { 458, 12, 512 }, { 486, 12, 512 }, RoadType::Arterial, 2);
+		roads.getEdge(id)->useElevation = true;
+		roads.getEdge(id)->edgeState = EdgeState::UnderConstruction;
+		const int approach = *roads.addEdge(roads.addNode({ 392, 12, 512 }), a,
+			{ 405, 12, 512 }, { 419, 12, 512 }, RoadType::Arterial, 2);
+		roads.getEdge(approach)->designGrade = true;
+		auto& grid = world.getChunk({ 0, 0 })->buildingGrid;
+		for (int x : { 27, 28, 29 }) { grid[{ x, 31 }].type = BuildingType::Detached; }
+		const auto cells = RoadConstruction::affectedCells(roads, { id }, world,
+			[](const Chunk&, int col, int) -> Optional<RoadConstruction::Bounds>
+			{
+				const double x = col == 27 ? 432.6 : (col + .5) * 16;
+				const double h = col == 29 ? 9.5 : 8.5;
+				return RoadConstruction::Bounds{ { x, h * .5, 512 }, { 3, h, 8 } };
+			});
+		RoadConstruction::ClearanceLedger ledger;
+		ledger.clear(world, cells);
+		context.expect(grid[{ 29, 31 }].type == BuildingType::None, U"Remove a roof that penetrates the deep midspan flange");
+		context.expect(grid[{ 27, 31 }].type == BuildingType::None, U"Remove the roof that hits only the end bearing seat");
+		context.expect(grid[{ 28, 31 }].type == BuildingType::Detached, U"The same low roof away from the end seat survives");
+	});
 	runner.add(U"Construction.ParcelKeysAcrossChunks",[](TestContext& context)
 	{
 		World world;flatWorld(world);

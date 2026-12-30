@@ -137,7 +137,8 @@ namespace BridgeLayout
 	using Index = HashTable<int, Edge>;
 
 	/// @brief 配置・復元・道路分割後に一度作る。工事段階やカメラには依存しない。
-	[[nodiscard]] Index buildIndex(const RoadNetwork& network, const World* world = nullptr);
+	/// @param targets 着工時は対象の橋に連なる区間だけを復元する。省略時は全橋。
+	[[nodiscard]] Index buildIndex(const RoadNetwork& network, const World* world = nullptr, const Array<int>* targets = nullptr);
 
 	/// @brief 橋脚も部材もない区間は空の共通値を返す。
 	[[nodiscard]] inline const Edge& at(const Index& index, int id)
