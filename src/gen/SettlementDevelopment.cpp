@@ -455,10 +455,11 @@ namespace
 				if (use.district==UrbanMorphology::District::Housing) { building.type=roll<GenerationSettings::get().urbanFabric_newTownDetachedPercent ? BuildingType::Detached : BuildingType::LowApartment; }
 			}
 			UrbanStructure::adaptBuilding(building,settlement.plan,local,roll);
-			// ニュータウンの住区では、上で選んだ中心側の集合住宅と外周の戸建ての配分を保つ。
-			const bool newTownHousing = settlement.plan.origin == UrbanMorphology::Origin::Planned
-				&& (use.district == UrbanMorphology::District::PlannedHousing || use.district == UrbanMorphology::District::Housing);
-			if (settlement.plan.scale == 1 && !newTownHousing)
+			// ニュータウンは駅前の事務所・中層住宅から団地、外周の戸建てへ移る。小集落向けの低層化を重ねない。
+			const bool plannedDistrict = settlement.plan.origin == UrbanMorphology::Origin::Planned
+				&& (use.district == UrbanMorphology::District::PlannedHousing || use.district == UrbanMorphology::District::Housing
+					|| use.district == UrbanMorphology::District::Station);
+			if (settlement.plan.scale == 1 && !plannedDistrict)
 			{
 				const bool stationLandmark=use.district==UrbanMorphology::District::Station && (hash&7u)==0;
 				if (building.type==BuildingType::MidApartment && !stationLandmark) { building.type=BuildingType::LowApartment; }
@@ -731,7 +732,13 @@ namespace
 	StreetUse streetUse(const UrbanMorphology::Plan& plan, Vec2 local, const RoadEdge& edge, double metres)
 	{
 		using namespace UrbanMorphology;
-		if (plan.structure == UrbanStructure::Type::None || !inCore(plan, local)) { return StreetUse::Default; }
+		if (plan.structure == UrbanStructure::Type::None)
+		{
+			// 計画住宅地では駅から歩いて行ける駅前地区の街路だけに店舗を連ねる。緑道や団地の棟間は残す。
+			return plan.origin == Origin::Planned && metres < 320. && sample(plan, local).district == District::Station
+				? StreetUse::Shopping : StreetUse::Default;
+		}
+		if (!inCore(plan, local)) { return StreetUse::Default; }
 		const auto district = sample(plan, local).district;
 		const bool downtown = district == District::Station || district == District::OldTown;
 		if (!downtown && district != District::Housing) { return StreetUse::Default; }
@@ -753,6 +760,10 @@ namespace
 		const RoadEdge& road, StreetUse street, uint32 hash)
 	{
 		const auto& plan = settlement.plan;
+		if (street == StreetUse::Shopping && plan.origin == UrbanMorphology::Origin::Planned)
+		{
+			return building.type == BuildingType::Shop || building.type == BuildingType::Office;
+		}
 		if (street == StreetUse::Default || plan.structure == UrbanStructure::Type::None)
 		{
 			return InitialBuilding::applyRoadsideTrade(building, settlement, position, road, hash);
@@ -2082,18 +2093,21 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 			const MapGenerator::Settlement* town = nullptr;
 			for (const auto& candidate : m_districts)
 			{
-				if (!candidate.plan.ready || candidate.plan.scale != 0) { continue; }
+				const bool plannedStation = candidate.plan.origin == UrbanMorphology::Origin::Planned && candidate.plan.station;
+				if (!candidate.plan.ready || (candidate.plan.scale != 0 && !plannedStation)) { continue; }
 				const Vec2 local = planLocal(candidate, block.center);
 				if (Abs(local.x) <= candidate.plan.halfExtent.x && Abs(local.y) <= candidate.plan.halfExtent.y) { town = &candidate; break; }
 			}
 			if (!town) { continue; }
-			const bool downtown = UrbanMorphology::downtownIntensity(town->plan, planLocal(*town, block.center)) >= kMinimumIntensity;
+			const bool planned = town->plan.origin == UrbanMorphology::Origin::Planned;
+			const bool downtown = !planned && UrbanMorphology::downtownIntensity(town->plan, planLocal(*town, block.center)) >= kMinimumIntensity;
 			for (const int edgeId : block.edges)
 			{
 				const auto* edge = m_network.getEdge(edgeId); const auto curve = m_network.getBezier(edgeId);
 				if (!edge || !curve || !StationAccess::isStreet(*edge) || edge->useElevation || edge->tunnel) { continue; }
 				// 中心街以外でも、駅から徒歩圏内の通りは小さな間口を活用する。
-				if (!downtown && (town->plan.structure == UrbanStructure::Type::None || access.metres(*edge, edge->length * .5) >= 400)) { continue; }
+				if (!downtown && ((!planned && town->plan.structure == UrbanStructure::Type::None)
+					|| access.metres(*edge, edge->length * .5) >= 400)) { continue; }
 				const Vec2 span = StreetBlocks::frontageSpan(m_network, edgeId);
 				// 交差点の際まで間口として使う。角地の建物は、隅切りの歩道にかからないよう両方の道から離す。
 				for (float arc = kArcStep; arc < curve->totalLength; arc += kArcStep)
