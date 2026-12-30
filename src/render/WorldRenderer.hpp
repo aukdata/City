@@ -8,6 +8,7 @@
 #include "BuildingInstanceBatch.hpp"
 #include "RenderDistance.hpp"
 #include "SourceWaterGeometry.hpp"
+#include "TerrainSurfaceGeometry.hpp"
 #include "../railway/RailwaySite.hpp"
 #include "../world/World.hpp"
 #include "../road/RoadNetwork.hpp"
@@ -176,6 +177,8 @@ private:
 		bool designGrade = false; ///< 設計高の道路では路床より下の斜面を削らない。
 		bool bridgeApproach = false; ///< 橋の取り付けでは坑道の天端まで地面を掘り抜かない。
 		bool greenway = false; ///< 緑道の舗装端に沿って並木を植える。
+		std::shared_ptr<const TerrainSurfaceGeometry::ApproachSeat> seat; ///< 取付道路の陸側で共有する路床。
+		TerrainSurfaceGeometry::RoadbedGrade grade{}; ///< 設計勾配のある路床。bedBottomY は低い側の高さ。
 	};
 
 	struct TerrainMeshData

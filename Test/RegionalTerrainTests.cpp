@@ -1,5 +1,6 @@
 ﻿#include "TestCases.hpp"
 #include "TestRunner.hpp"
+#include "TerrainRoadbedTests.hpp"
 #include "src/world/World.hpp"
 #include "src/gen/GenerationSettings.hpp"
 #include "src/gen/RailwayAlignment.hpp"
@@ -101,6 +102,7 @@ namespace
 
 void registerRegionalTerrainTests(TestRunner& runner)
 {
+	TerrainRoadbedTests::registerTests(runner);
 	runner.add(U"Terrain.UnreachableStationKeepsUsableRailway",[](TestContext& context)
 	{
 		World world; world.reserveChunks(); world.setGenerationParams(42,WORLD_SIZE,WORLD_SIZE);

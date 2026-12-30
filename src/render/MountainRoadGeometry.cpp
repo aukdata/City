@@ -1,5 +1,6 @@
 ﻿#include "MountainRoadGeometry.hpp"
 #include "BridgeStructure.hpp"
+#include "TerrainSurfaceGeometry.hpp"
 #include "TreeGeometry.hpp"
 #include "../road/RoadGeometry.hpp"
 #include "../road/RoadEnvironment.hpp"
@@ -14,7 +15,6 @@ namespace
 	constexpr double kRailExtension = 20;        ///< 必要な区間の前後に延ばす長さ [m]
 	constexpr double kRailGap = 40;              ///< これより短い切れ目はつなぐ [m]
 	constexpr double kRailReach = 80;            ///< 隣の道をたどって調べる長さ [m]
-	constexpr double kWallRelief = .4;
 	constexpr double kWallOffset = .10;
 	constexpr double kSlopeProtectionWall = .65; ///< 法面保護を付ける擁壁の高さ [m]
 	constexpr double kSlopeStep = 1.8;           ///< 法枠の格子間隔（斜面方向）[m]
@@ -62,6 +62,23 @@ namespace
 	{
 		return edge.id>=0 && edge.hasRoadLanes() && edge.isRoadbedBuilt() && (!edge.farmAccess || edge.useElevation)
 			&& !edge.parts.any([](const RoadPart& part) { return part.type==RoadPartType::Guardrail || part.type==RoadPartType::Wall; });
+	}
+
+	/// @brief 急角度の折れや交差点を避け、一本道の両側から同じ路肩の位置を求める。
+	Optional<MountainRoadGeometry::GuardRail::Joint> jointSection(const RoadEdge& edge, const CubicBezier& curve,
+		const RoadEdge& next, const CubicBezier& path, bool forward)
+	{
+		const bool startsHere = next.nodeA == (forward ? edge.nodeB : edge.nodeA);
+		const bool reversed = startsHere != forward;
+		const auto own = RoadGeometry::structuralRangeAt(edge, forward ? 1.f : 0.f);
+		const auto other = RoadGeometry::structuralRangeAt(next, startsHere ? 0.f : 1.f);
+		const Vec3 sum = tangentToRight(curve.tangentAt(forward ? curve.totalLength : 0))
+			+ tangentToRight(path.tangentAt(startsHere ? 0 : path.totalLength)) * (reversed ? -1 : 1);
+		constexpr double kSharpestCorner = 1.75; // 約58度
+		if (!own.valid || !other.valid || sum.length() < kSharpestCorner) { return none; }
+		return MountainRoadGeometry::GuardRail::Joint{sum.normalized(),
+			{(own.left + (reversed ? -other.right : other.left)) / sum.length(),
+			 (own.right + (reversed ? -other.left : other.right)) / sum.length()}};
 	}
 
 	/// @brief この地点の路外が、柵の要る危険な所か。
@@ -146,9 +163,8 @@ MountainRoadGeometry::GuardRail MountainRoadGeometry::planGuardRail(const RoadNe
 {
 	GuardRail result;
 	const auto curve=roads.getBezier(edge.id);
-	if (!curve || curve->totalLength<.1f || !railEligible(edge)) { return result; }
-	result.terminal=trailhead(roads,world,edge,*curve);
-	result.count=Max(1,static_cast<int>(Ceil(curve->totalLength/kStationSpacing)));
+	if (!curve || curve->totalLength<.1f || !edge.hasRoadLanes() || !edge.isRoadbedBuilt()) { return result; }
+	const bool planRail = railEligible(edge);
 	struct Station { double position; std::array<bool,2> need; };
 	Array<Station> stations;
 	const auto sample=[&](const RoadEdge& road,const CubicBezier& path,float arc,double position,bool reversed)
@@ -164,7 +180,7 @@ MountainRoadGeometry::GuardRail MountainRoadGeometry::planGuardRail(const RoadNe
 		for (const auto& attachment : junction->attachments)
 		{
 			const auto* next=roads.getEdge(attachment.edgeId);
-			if (attachment.edgeId!=from && next && railEligible(*next)) { return next; }
+			if (attachment.edgeId!=from && next) { return next; }
 		}
 		return nullptr;
 	};
@@ -176,21 +192,22 @@ MountainRoadGeometry::GuardRail MountainRoadGeometry::planGuardRail(const RoadNe
 		{
 			const auto* next=follow(node,previous);
 			if (!next || next->id==edge.id) { break; }
+			const bool continueRail = planRail && railEligible(*next);
+			// 橋の取付けは下道の切削後に地形側で合わせる。坑口や交差点には延ばさない。
+			const bool joinEarthwork = travelled == 0 && !edge.useElevation && !edge.tunnel
+				&& (!next->useElevation || (continueRail && !edge.designGrade))
+				&& !next->tunnel && next->hasRoadLanes() && next->isRoadbedBuilt();
+			if (!continueRail && !joinEarthwork) { break; }
 			const auto path=roads.getBezier(next->id);
 			if (!path || path->totalLength<.1f) { break; }
 			const bool startsHere=next->nodeA==node,reversed=startsHere!=forward;
 			if (travelled==0)
 			{
-				// 両側の道の横方向と幅を平均し、つなぎ目の柵を同じ点で合わせる。
-				const float ownArc=forward ? curve->totalLength : 0,otherArc=startsHere ? 0 : path->totalLength;
-				const auto own=RoadGeometry::structuralRangeAt(edge,forward ? 1.0f : 0.0f),other=RoadGeometry::structuralRangeAt(*next,startsHere ? 0.0f : 1.0f);
-				const Vec3 sum=tangentToRight(curve->tangentAt(ownArc))+tangentToRight(path->tangentAt(otherArc))*(reversed ? -1 : 1);
-				// 直角に近い角では、角を丸めた路面に柵が入り込むので、手前で切る。
-				constexpr double kSharpestCorner=1.75; // 約58度
-				if (!own.valid || !other.valid || sum.length()<kSharpestCorner) { break; }
-				const double miter=2/sum.length();
-				(forward ? result.end : result.start)=GuardRail::Joint{sum.normalized(),
-					{(own.left+(reversed ? -other.right : other.left))*.5*miter,(own.right+(reversed ? -other.left : other.right))*.5*miter}};
+				const auto joint = jointSection(edge, *curve, *next, *path, forward);
+				if (!joint) { break; }
+				if (joinEarthwork) { (forward ? result.wallEnd : result.wallStart) = joint; }
+				if (!continueRail) { break; }
+				(forward ? result.end : result.start) = joint;
 			}
 			const double limit=Min<double>(path->totalLength,kRailReach-travelled);
 			for (double along=kStationSpacing;along<=limit;along+=kStationSpacing)
@@ -201,6 +218,9 @@ MountainRoadGeometry::GuardRail MountainRoadGeometry::planGuardRail(const RoadNe
 			travelled+=path->totalLength; previous=next->id; node=startsHere ? next->nodeB : next->nodeA;
 		}
 	}
+	if (!planRail) { return result; }
+	result.terminal=trailhead(roads,world,edge,*curve);
+	result.count=Max(1,static_cast<int>(Ceil(curve->totalLength/kStationSpacing)));
 	for (int i=0;i<=result.count;++i)
 	{
 		const float arc=curve->totalLength*static_cast<float>(i)/result.count;
@@ -353,8 +373,8 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 		}
 	}
 	// 一本道では交差点用の余白を空けず、接続先と同じ断面まで擁壁と法枠を延ばす。
-	if (rail.start) { start=0; }
-	if (rail.end) { end=curve.totalLength; }
+	if (rail.wallStart) { start=0; }
+	if (rail.wallEnd) { end=curve.totalLength; }
 	for (const int side : {-1,1})
 	{
 		// 格子の稜線を長い平面でまたぐと途中で地面に埋まる。法枠は梁1本ごとに地形を拾う。
@@ -368,12 +388,12 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 			Vec3 a=curve.positionAt(arc),b=curve.positionAt(finish);
 			a.y=RoadGeometry::surfaceY(edge,a,world.sampleHeight(static_cast<float>(a.x),static_cast<float>(a.z)));
 			b.y=RoadGeometry::surfaceY(edge,b,world.sampleHeight(static_cast<float>(b.x),static_cast<float>(b.z)));
-			const Vec3 rightA=rail.start && station==0 ? rail.start->right : tangentToRight(curve.tangentAt(arc));
-			const Vec3 rightB=rail.end && station+1==segments ? rail.end->right : tangentToRight(curve.tangentAt(finish));
+			const Vec3 rightA=rail.wallStart && station==0 ? rail.wallStart->right : tangentToRight(curve.tangentAt(arc));
+			const Vec3 rightB=rail.wallEnd && station+1==segments ? rail.wallEnd->right : tangentToRight(curve.tangentAt(finish));
 			const auto rangeA=RoadGeometry::structuralRangeAt(edge,arc/curve.totalLength),rangeB=RoadGeometry::structuralRangeAt(edge,finish/curve.totalLength);
 			if (!rangeA.valid || !rangeB.valid) { continue; }
-			double offsetA=rail.start && station==0 ? rail.start->offset[side<0 ? 0 : 1] : (side<0 ? rangeA.left : rangeA.right);
-			double offsetB=rail.end && station+1==segments ? rail.end->offset[side<0 ? 0 : 1] : (side<0 ? rangeB.left : rangeB.right);
+			double offsetA=rail.wallStart && station==0 ? rail.wallStart->offset[side<0 ? 0 : 1] : (side<0 ? rangeA.left : rangeA.right);
+			double offsetB=rail.wallEnd && station+1==segments ? rail.wallEnd->offset[side<0 ? 0 : 1] : (side<0 ? rangeB.left : rangeB.right);
 			if (rail.terminal && side==rail.terminal->side)
 			{
 				const Vec3 oldA=a+rightA*offsetA,oldB=b+rightB*offsetB;
@@ -452,7 +472,7 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 			const bool cutSlope = edge.designGrade && edge.roadType == RoadType::Arterial
 				&& groundPosition(world,first+rightA*(side*10.)).y > topA.y+3.2
 				&& groundPosition(world,last+rightB*(side*10.)).y > topB.y+3.2;
-			if (!cutSlope && Max(topA.y-first.y,topB.y-last.y)<kWallRelief) { continue; }
+			if (!cutSlope && Max(topA.y-first.y,topB.y-last.y)<TerrainSurfaceGeometry::kWallRelief) { continue; }
 			// 切土の垂直面を閉じる。舗装上に土色の大きな面を重ねない。
 			doubleQuad(result.wall,first-Vec3{0,.15,0},last-Vec3{0,.15,0},topB,topA);
 			doubleQuad(result.wall,a+rightA*(offsetA-side*.03),b+rightB*(offsetB-side*.03),last,first);
@@ -482,7 +502,7 @@ MountainRoadGeometry::Geometry buildMountainGeometry(const RoadEdge& edge,const 
 					concreteBeam(result.frame,nextA,nextB,normal,.22,.18);
 					concreteBeam(result.frame,previousA,nextA,normal,.24,.20);
 					if (row==1) { concreteBeam(result.frame,topA,topB,normal,.32,.22); }
-					if (station+1==segments && !rail.end) { concreteBeam(result.frame,previousB,nextB,normal,.24,.20); }
+					if (station+1==segments && !rail.wallEnd) { concreteBeam(result.frame,previousB,nextB,normal,.24,.20); }
 					previousA=nextA;previousB=nextB;
 				}
 			}

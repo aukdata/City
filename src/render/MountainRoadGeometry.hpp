@@ -31,6 +31,7 @@ namespace MountainRoadGeometry
 		int count=0;                        ///< 道を等分した区間の数
 		std::array<Array<bool>,2> covered;  ///< 区間ごとに柵を置くか
 		Optional<Joint> start,end;
+		Optional<Joint> wallStart,wallEnd;   ///< 防護柵を別に持つ道路でも擁壁と法枠は継ぎ目までつなぐ。
 		Optional<Trailhead> terminal;
 	};
 	[[nodiscard]] GuardRail planGuardRail(const RoadNetwork& roads,const World& world,const RoadEdge& edge);

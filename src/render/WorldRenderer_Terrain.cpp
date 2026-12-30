@@ -16,43 +16,12 @@ namespace
 	constexpr float kRoadTerrainQuadStep  = 24.0f;
 	constexpr float kRoadTerrainRelief    = 0.012f;
 	constexpr float kChunkSizeF           = static_cast<float>(CHUNK_SIZE);
-	float roadEdgeOffsetAt(const RoadPart& part, float ft, bool leftSide)
-	{
-		return leftSide
-			? Math::Lerp(part.offsetA_L, part.offsetB_L, ft)
-			: Math::Lerp(part.offsetA_R, part.offsetB_R, ft);
-	}
-
-	bool calcRoadCrossSectionRange(const RoadEdge& edge, float ft, float& outLeft, float& outRight)
-	{
-		bool found = false;
-		for (const auto& part : edge.parts)
-		{
-			if (!RoadGeometry::isStructuralStrip(part))
-			{
-				continue;
-			}
-
-			const float left  = roadEdgeOffsetAt(part, ft, true);
-			const float right = roadEdgeOffsetAt(part, ft, false);
-			if (!found)
-			{
-				outLeft = Min(left, right);
-				outRight = Max(left, right);
-				found = true;
-			}
-			else
-			{
-				outLeft = Min(outLeft, Min(left, right));
-				outRight = Max(outRight, Max(left, right));
-			}
-		}
-		return found;
-	}
+	constexpr float kApproachThickness = .25f; ///< 接続部の舗装側面の厚さ。RoadRenderer の fascia と同じ。
 
 	/// @brief 橋の取り付けの切断面を元の地面から路床までコンクリートの擁壁で閉じる。
 	/// @details 最後まで残った地面の辺だけを使い、隣の道路に削られた所には壁を立てない。
-	void appendApproachWalls(const Array<Vec2>& rim, double baseY, const Array<Array<TerrainClipVertex>>& pieces,
+	void appendApproachWalls(const Array<Vec2>& rim, double baseY, const RoadbedGrade& grade,
+		const Array<Array<TerrainClipVertex>>& pieces,
 		HashTable<int, MeshData>& groups, const auto& onRoad)
 	{
 		for (size_t k = 0; k < rim.size(); ++k)
@@ -75,11 +44,13 @@ namespace
 					// 交差点と橋の幅員が接する横断方向の継ぎ目、および三角分割の内側を除く。
 					if (onRoad(origin + axis*((lo+hi)*.5) - normal*.025)) { continue; }
 					Vec3 from = a.lerp(b,(lo-s)/(t-s)), to = a.lerp(b,(hi-s)/(t-s));
-					if (Max(from.y,to.y) <= baseY+.003) { continue; }
-					from.y = Max(from.y,baseY+.001);
-					to.y = Max(to.y,baseY+.001);
+					const double fromY = baseY + grade.offset(from.xz() - rim.front());
+					const double toY = baseY + grade.offset(to.xz() - rim.front());
+					if (Max(from.y - fromY, to.y - toY) <= .003) { continue; }
+					from.y = Max(from.y, fromY + .001);
+					to.y = Max(to.y, toY + .001);
 					auto& wall = groups[TerrainMaterials::kUrbanPaving];
-					BridgeStructure::quad(wall, from, Vec3{from.x,baseY,from.z}, Vec3{to.x,baseY,to.z}, to);
+					BridgeStructure::quad(wall, from, Vec3{from.x,fromY,from.z}, Vec3{to.x,toY,to.z}, to);
 				}
 			}
 		}
@@ -153,6 +124,7 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 	const Stopwatch buildTimer{ StartImmediately::Yes };
 	// Bucket road footprints per terrain cell. Dense towns keep the same geometry as villages.
 	Grid<Array<size_t>> cellQuads(HEIGHT_CELLS, HEIGHT_CELLS);
+	Grid<uint8> hasSeat(HEIGHT_CELLS, HEIGHT_CELLS, 0);
 	size_t candidateTests = 0;
 	for (size_t index = 0; index < quads.size(); ++index)
 	{
@@ -172,6 +144,7 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 			for (int col = minCol; col <= maxCol; ++col)
 			{
 				cellQuads[{ col, row }] << index;
+				if (quads[index].seat) { hasSeat[{col, row}] = 1; }
 			}
 		}
 	}
@@ -189,8 +162,9 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 		return TerrainClipVertex{ pos, Float2{ TerrainMaterials::forestCover(forest.get(), pos), 0 } };
 	};
 
-	auto processTriangle = [&](int materialKey, const Array<size_t>& candidates, const TerrainClipVertex& a, const TerrainClipVertex& b, const TerrainClipVertex& c)
+	auto processTriangle = [&](int materialKey, Point cell, const TerrainClipVertex& a, const TerrainClipVertex& b, const TerrainClipVertex& c)
 	{
+		const auto& candidates = cellQuads[cell];
 		Array<const TerrainSubtractionQuad*> approachCuts;
 		Array<Array<TerrainClipVertex>> pieces;
 		pieces << Array<TerrainClipVertex>{ a, b, c };
@@ -203,6 +177,18 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 				Vec2{ static_cast<float>(c.pos.x), static_cast<float>(c.pos.z) },
 			});
 
+			// 盛土後に下道・坑口も含めて切る。道路の登録順にかかわらず下の建築限界を空ける。
+			if (hasSeat[cell])
+			{
+				const ApproachSeat* previous = nullptr;
+				for (const size_t index : candidates)
+				{
+					const auto& quad = quads[index];
+					if (!quad.seat || quad.seat.get() == previous || !rectIntersects(triBounds, quad.bounds)) { continue; }
+					previous = quad.seat.get();
+					fitApproachSeat(*previous, pieces);
+				}
+			}
 			for (const size_t index : candidates)
 			{
 				++candidateTests;
@@ -255,6 +241,15 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 						nextPieces << piece;
 						continue;
 					}
+					if (quad.grade.rise != 0 || quad.grade.blendFrom || quad.grade.blendTo)
+					{
+						// 高さで先に分割せず、道路敷の内側だけを勾配に沿って下げる。
+						for (auto& poly : subtractConvexPolygonXZ(piece, quad.footprint, floorY, nullptr, &quad.grade))
+						{
+							nextPieces << std::move(poly);
+						}
+						continue;
+					}
 					Array<TerrainClipVertex> below = clipPolygonByHeight(piece, floorY, true);
 					if (below.size() >= 3) nextPieces << std::move(below);
 
@@ -293,7 +288,7 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 		};
 		for (const auto* cut : approachCuts)
 		{
-			appendApproachWalls(cut->footprint, cut->bedBottomY-.002, pieces, groups, onRoad);
+			appendApproachWalls(cut->footprint, cut->bedBottomY-.002, cut->grade, pieces, groups, onRoad);
 		}
 
 		// 同じ三角形を内外に分ける。道路・点字ブロック・駐車枠に別の板を重ねない。
@@ -349,12 +344,12 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildTerrainMeshData(const 
 			{
 				const auto weighted = [&](TerrainClipVertex vertex, int c, int r) { vertex.tex = TerrainMaterials::urbanWeights(chunk, cellKeys, c, r); return vertex; };
 				const TerrainClipVertex w00 = weighted(v00, col, row), w10 = weighted(v10, col + 1, row), w01 = weighted(v01, col, row + 1), w11 = weighted(v11, col + 1, row + 1);
-				processTriangle(TerrainMaterials::kUrbanBlend, cellQuads[{ col, row }], w00, w01, w10);
-				processTriangle(TerrainMaterials::kUrbanBlend, cellQuads[{ col, row }], w10, w01, w11);
+				processTriangle(TerrainMaterials::kUrbanBlend, { col, row }, w00, w01, w10);
+				processTriangle(TerrainMaterials::kUrbanBlend, { col, row }, w10, w01, w11);
 				continue;
 			}
-			processTriangle(cellKey, cellQuads[{ col, row }], v00, v01, v10);
-			processTriangle(cellKey, cellQuads[{ col, row }], v10, v01, v11);
+			processTriangle(cellKey, { col, row }, v00, v01, v10);
+			processTriangle(cellKey, { col, row }, v10, v01, v11);
 		}
 	}
 
@@ -408,7 +403,7 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 	std::unordered_set<Key> touchedChunkSet;
 	const bool approach = RoadEnvironment::bridgeApproach(network, *edge);
 	const bool greenway = RoadGeometry::isGreenway(*edge) && edge->edgeState != EdgeState::UnderConstruction;
-	auto registerSubtractionFootprint = [&](Array<Vec2> footprint, float bedBottomY, bool pier = false)
+	auto registerSubtractionFootprint = [&](Array<Vec2> footprint, float bedBottomY, bool pier = false, float rise = 0)
 	{
 		if (footprint.size() < 3) return;
 		if (signedAreaXZ(footprint) < 0.0f)
@@ -425,6 +420,12 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 		quad.bridgeApproach = approach && !pier;
 		quad.greenway = greenway;
 		quad.designGrade = quad.bridgeApproach || (edge->designGrade && !edge->useElevation && !edge->tunnel);
+		if (quad.designGrade && !quad.bridgeApproach && rise != 0)
+		{
+			const auto& p = quad.footprint;
+			// 輪郭を反転しても両端の断面は (0,3) と (1,2) の組のまま。
+			quad.grade = RoadbedGrade::between(p[0], p[0], p[3] - p[0], p[1], p[2] - p[1], rise);
+		}
 		subtractor.quads << quad;
 
 		const int chunkX0 = Clamp(static_cast<int>(Math::Floor(bounds.x / kChunkSizeF)), 0, WORLD_CHUNKS - 1);
@@ -472,7 +473,6 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 
 	struct EdgeSample
 	{
-		Vec3  center;
 		Vec2  left;
 		Vec2  right;
 		float bedBottomY = 0.0f;
@@ -486,22 +486,19 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 		const float ft = (sampleCount <= 1) ? 0.0f : (i / static_cast<float>(sampleCount - 1));
 		const float s = Math::Lerp(startArc, endArc, ft);
 		const Vec3 center = bez.positionAt(s);
-		float leftOffset = 0.0f;
-		float rightOffset = 0.0f;
-		if (!calcRoadCrossSectionRange(*edge, s / bez.totalLength, leftOffset, rightOffset))
-			continue;
+		const auto range = RoadGeometry::structuralRangeAt(*edge, s / bez.totalLength);
+		if (!range.valid) { continue; }
 
 		const Vec3 rightVec3 = tangentToRight(bez.tangentAt(s));
 		const Vec2 rightVec{ static_cast<float>(rightVec3.x), static_cast<float>(rightVec3.z) };
 		EdgeSample sample;
-		sample.center = center;
 		sample.left = Vec2{
-			static_cast<float>(center.x + rightVec.x * leftOffset),
-			static_cast<float>(center.z + rightVec.y * leftOffset)
+			static_cast<float>(center.x + rightVec.x * range.left),
+			static_cast<float>(center.z + rightVec.y * range.left)
 		};
 		sample.right = Vec2{
-			static_cast<float>(center.x + rightVec.x * rightOffset),
-			static_cast<float>(center.z + rightVec.y * rightOffset)
+			static_cast<float>(center.x + rightVec.x * range.right),
+			static_cast<float>(center.z + rightVec.y * range.right)
 		};
 		sample.bedBottomY = static_cast<float>(center.y + kRoadSurfaceLift - (edge->edgeState==EdgeState::UnderConstruction ? .25 : kRoadTerrainRelief));
 		samples << sample;
@@ -510,6 +507,12 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 	if (samples.size() < 2 && subtractor.quads.isEmpty())
 		return none;
 
+	const auto junction = [&](int nodeId)
+	{
+		const auto* node = network.getNode(nodeId);
+		return node && node->attachments.size() >= 3 && edge->designGrade && !edge->useElevation
+			&& !edge->tunnel && edge->edgeState != EdgeState::UnderConstruction;
+	};
 	for (size_t i = 0; i + 1 < samples.size(); ++i)
 	{
 		Array<Vec2> footprint = {
@@ -518,8 +521,15 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 			samples[i + 1].right,
 			samples[i].right,
 		};
+		const size_t before = subtractor.quads.size();
 		registerSubtractionFootprint(std::move(footprint),
-			Min(samples[i].bedBottomY, samples[i + 1].bedBottomY));
+			Min(samples[i].bedBottomY, samples[i + 1].bedBottomY), false, samples[i + 1].bedBottomY - samples[i].bedBottomY);
+		if (subtractor.quads.size() > before)
+		{
+			auto& grade = subtractor.quads.back().grade;
+			grade.blendFrom = i == 0 && junction(edge->nodeA);
+			grade.blendTo = i + 2 == samples.size() && junction(edge->nodeB);
+		}
 	}
 
 	if (subtractor.quads.isEmpty())
@@ -557,6 +567,74 @@ Optional<WorldRenderer::TerrainNodeSubtractor> WorldRenderer::makeTerrainNodeSub
 		const auto* road = network.getEdge(link.edgeId);
 		return road && RoadEnvironment::bridgeApproach(network, *road);
 	});
+	// 一本道の継ぎ目では、両側の舗装が終わる横断面をそのまま路床にも使う。
+	// 交差点や急な折れは従来どおり舗装の最低点と地形で切る。
+	const auto* joint = [&]() -> const JunctionGeometry::Corner*
+	{
+		if (layout.repaired || layout.corners.size() != 2 || node->attachments.size() != 2) { return nullptr; }
+		for (const auto& arm : node->attachments)
+		{
+			const auto* road = network.getEdge(arm.edgeId);
+			if (!road || !road->usesDesignHeight() || (road->useElevation && !approach) || road->tunnel) { return nullptr; }
+		}
+		const auto& corner = layout.corners.front();
+		if (corner.sections.size() < 2) { return nullptr; }
+		const auto& a = corner.sections.front();
+		const auto& b = corner.sections.back();
+		if (a.outward.dot(b.outward) < .95 || (!approach && Abs(a.position.y - b.position.y) < 1e-6)) { return nullptr; }
+		return &corner;
+	}();
+	// 橋と一本の取付道路を結ぶ場合だけ、地上側の路肩と端部の舗装厚を使う。
+	std::shared_ptr<const ApproachSeat> seat;
+	if (approach && joint
+		&& layout.corners.all([](const JunctionGeometry::Corner& corner)
+		{
+			return corner.sections.size() >= 2 && corner.sections.front().outward.dot(corner.sections.back().outward) >= .95;
+		}))
+	{
+		for (const auto& arm : node->attachments)
+		{
+			const auto* road = network.getEdge(arm.edgeId);
+			if (!road || !road->designGrade || road->tunnel || road->useElevation || !road->isRoadbedBuilt()) { continue; }
+			const auto path = network.getBezier(road->id);
+			if (!path || path->totalLength < .1f) { continue; }
+			const bool start = road->nodeA == nodeId;
+			const float distance = Min(path->totalLength, (start ? road->cutoffA : road->cutoffB) - .1f);
+			if (distance < .1f) { continue; }
+			const float arc = start ? distance : path->totalLength - distance;
+			const Vec3 delta = path->positionAt(arc) - node->position;
+			const auto range = RoadGeometry::structuralRangeAt(*road, arc / path->totalLength);
+			const double length = delta.xz().length();
+			if (!range.valid || length < .1) { continue; }
+			const Vec2 land = delta.xz() / length, across{-land.y, land.x};
+			double left = start ? -range.right : range.left, right = start ? -range.left : range.right;
+			// 取付部で幅員が変わる場合も、隅切りと同じ路肩端を含める。
+			for (const auto& corner : layout.corners)
+			{
+				for (const auto& section : corner.sections)
+				{
+					double width = 0;
+					for (const auto& band : corner.bands) { width = Max(width, JunctionGeometry::bandSpan(section, band).second); }
+					const Vec2 offset = (section.position + section.outward * width - node->position).xz();
+					left = Min(left, across.dot(offset));
+					right = Max(right, across.dot(offset));
+				}
+			}
+			// 橋の側面と地上の路床は厚さが異なる。両端の実際の高さを結び、段を残さない。
+			const auto& a = joint->sections.front();
+			const auto& b = joint->sections.back();
+			const bool first = (a.position - node->position).xz().dot(land) > 0;
+			const auto& ground = first ? a : b;
+			const auto& bridge = first ? b : a;
+			const double groundY = ground.position.y - kRoadTerrainRelief;
+			const double bridgeY = bridge.position.y - kApproachThickness;
+			const double span = (ground.position - bridge.position).xz().dot(land);
+			if (span < .1) { continue; }
+			const double slope = (groundY - bridgeY) / span;
+			seat = std::make_shared<ApproachSeat>(ApproachSeat{node->position.xz(), land, left, right,
+				length, groundY - length * slope, slope});
+		}
+	}
 	TerrainNodeSubtractor subtractor;
 	subtractor.nodeId = nodeId;
 	std::unordered_set<Key> touchedChunkSet;
@@ -577,7 +655,21 @@ Optional<WorldRenderer::TerrainNodeSubtractor> WorldRenderer::makeTerrainNodeSub
 		// 歩道を含む外周と車道では三角形の分割が異なる。勾配のある交差点で
 		// 路盤が舗装を突き抜けないよう、重なる車道の低い側も切り取りに含める。
 		quad.designGrade = layout.elevated;
-		if (quad.designGrade && !approach)
+		if (joint && (!approach || seat))
+		{
+			const auto& a = joint->sections.front();
+			const auto& b = joint->sections.back();
+			const auto bed = [&](const Vec3& p)
+			{
+				const bool bridge = seat && (p.xz() - seat->center).dot(seat->land) < 0;
+				return static_cast<float>(p.y) - (bridge ? kApproachThickness : kRoadTerrainRelief);
+			};
+			const float from = bed(a.position), to = bed(b.position);
+			quad.bedBottomY = Min(from, to);
+			quad.grade = RoadbedGrade::between(quad.footprint.front(), a.position.xz(), a.outward.xz(),
+				b.position.xz(), b.outward.xz(), to - from);
+		}
+		else if (quad.designGrade && !approach)
 		{
 			for (const auto& triangle : layout.asphalt.indices)
 			{
@@ -591,6 +683,7 @@ Optional<WorldRenderer::TerrainNodeSubtractor> WorldRenderer::makeTerrainNodeSub
 			}
 		}
 		quad.bridgeApproach = approach;
+		quad.seat = seat;
 		subtractor.quads << quad;
 
 		const int chunkX0 = Clamp(static_cast<int>(Math::Floor(bounds.x / kChunkSizeF)), 0, WORLD_CHUNKS - 1);
@@ -658,7 +751,7 @@ Optional<WorldRenderer::TerrainNodeSubtractor> WorldRenderer::makeTerrainNodeSub
 			floor = Min(floor, position.y);
 		}
 		// 接続する地上道路は中心線と路肩で地形に沿う高さが異なる。角の舗装下にも路盤の厚みを取る。
-		registerSubtractionFootprint(std::move(polygon), floor - (approach ? .25f : kRoadTerrainRelief));
+		registerSubtractionFootprint(std::move(polygon), floor - (approach ? kApproachThickness : kRoadTerrainRelief));
 	}
 
 	if (subtractor.quads.isEmpty())

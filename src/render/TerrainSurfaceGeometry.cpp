@@ -26,6 +26,74 @@ namespace TerrainSurfaceGeometry
 		}
 	}
 
+	RoadbedGrade RoadbedGrade::between(Vec2 origin, Vec2 a, Vec2 lateralA, Vec2 b, Vec2 lateralB, float rise)
+	{
+		if (Abs(rise) < 1e-6f || lateralA.lengthSq() < 1e-10 || lateralB.lengthSq() < 1e-10) { return {}; }
+		const auto section = [&](Vec2 point, Vec2 side, Vec2 other)
+		{
+			Vec2 axis = Vec2{side.y, -side.x}.normalized();
+			if (axis.dot(other - point) < 0) { axis = -axis; }
+			return Float3{static_cast<float>(axis.x), static_cast<float>(axis.y), static_cast<float>(axis.dot(origin - point))};
+		};
+		return {section(a, lateralA, b), section(b, lateralB, a), rise};
+	}
+
+	double RoadbedGrade::offset(Vec2 relative) const
+	{
+		const auto distance = [&](Float3 plane)
+		{
+			return Max(0., relative.x * plane.x + relative.y * plane.y + plane.z);
+		};
+		const double a = distance(from), b = distance(to);
+		return (rise > 0 ? a : b) * Abs(rise) / Max(1e-8, a + b);
+	}
+
+	/// @brief 取付道路の下だけを法尻と路肩で切り分け、その内側の地面を路床まで上げる。
+	void fitApproachSeat(const ApproachSeat& seat, Array<Array<TerrainClipVertex>>& pieces)
+	{
+		const Vec2 across{-seat.land.y, seat.land.x};
+		const auto point = [&](double along, double lateral) { return seat.center + seat.land * along + across * lateral; };
+		// 外側の地形を大きな三角形ごと動かさない。法尻は元の地面の高さに残す。
+		constexpr double toe = 1.5;
+		const Array<Vec2> apron{point(-toe, seat.left - toe), point(seat.length + toe, seat.left - toe),
+			point(seat.length + toe, seat.right + toe), point(-toe, seat.right + toe)};
+		Array<Array<TerrainClipVertex>> outside, inside;
+		for (const auto& piece : pieces)
+		{
+			for (auto& part : subtractConvexPolygonXZ(piece, apron, none, &inside)) { outside << std::move(part); }
+		}
+		// 隣の三角形と同じ交点を使うため、内側・外側とも同じ線で割る。
+		const auto split = [&](Vec2 p, Vec2 direction)
+		{
+			Array<Array<TerrainClipVertex>> next;
+			for (const auto& piece : inside)
+			{
+				for (bool keep : {false, true})
+				{
+					auto part = clipPolygonByHalfPlaneXZ(piece, p, p + direction, keep);
+					if (part.size() >= 3) { next << std::move(part); }
+				}
+			}
+			inside = std::move(next);
+		};
+		split(seat.center, across);
+		split(point(seat.length, 0), across);
+		split(point(0, seat.left), seat.land);
+		split(point(0, seat.right), seat.land);
+		for (auto& piece : inside)
+		{
+			for (auto& vertex : piece)
+			{
+				const Vec2 delta = vertex.pos.xz() - seat.center;
+				const double along = delta.dot(seat.land), lateral = delta.dot(across);
+				const double reach = Max({-along, along - seat.length, seat.left - lateral, lateral - seat.right});
+				if (reach <= kTerrainClipEpsilon) { vertex.pos.y = Max(vertex.pos.y, seat.height + along * seat.slope); }
+			}
+			outside << std::move(piece);
+		}
+		pieces = std::move(outside);
+	}
+
 	Float2 terrainUvAt(const Vec3& pos, int materialKey)
 	{
 		const float tileSize = Max(1.0f, terrainTextureTileSize(materialKey));
@@ -158,7 +226,7 @@ namespace TerrainSurfaceGeometry
 
 	Array<Array<TerrainClipVertex>> subtractConvexPolygonXZ(const Array<TerrainClipVertex>& subject,
 	                                                        const Array<Vec2>& clipPolygon, Optional<float> roadbedY,
-	                                                        Array<Array<TerrainClipVertex>>* interior)
+	                                                        Array<Array<TerrainClipVertex>>* interior, const RoadbedGrade* grade)
 	{
 		Array<Array<TerrainClipVertex>> kept;
 		if (subject.size() < 3) { return kept; }
@@ -193,7 +261,36 @@ namespace TerrainSurfaceGeometry
 		else if (roadbedY)
 		{
 			// 路肩から穴が見えないように舗装の下にも地面を残す。
-			for (auto& vertex : pending) { vertex.pos.y = *roadbedY - 0.001f; }
+			for (auto& vertex : pending)
+			{
+				const double rise = grade ? grade->offset(vertex.pos.xz() - clipPolygon.front()) : 0;
+				const double floor = *roadbedY + rise - .001;
+				// 勾配面の下に残る谷側の地形や先に切り下げた下道を持ち上げない。
+				vertex.pos.y = grade ? Min(vertex.pos.y, floor) : floor;
+			}
+			if (grade && clipPolygon.size() == 4 && (grade->blendFrom || grade->blendTo))
+			{
+				// 分岐で隅切りが路肩の幅まで届かないとき、浅い切土の端だけを外の地形と共有する。
+				const auto blend = [&](Vec2 a, Vec2 b, double height)
+				{
+					const Vec2 side = b - a;
+					const double lengthSq = side.lengthSq();
+					if (lengthSq < 1e-10) { return; }
+					for (auto& piece : kept)
+					{
+						for (auto& vertex : piece)
+						{
+							const double drop = vertex.pos.y - height;
+							if (drop <= 0 || drop >= kWallRelief) { continue; }
+							const Vec2 relative = vertex.pos.xz() - a;
+							const double fraction = Clamp(relative.dot(side) / lengthSq, 0., 1.);
+							if ((relative - side * fraction).lengthSq() < 1e-10) { vertex.pos.y = height; }
+						}
+					}
+				};
+				if (grade->blendFrom) { blend(clipPolygon[0], clipPolygon[3], *roadbedY + Max(0.f, -grade->rise) - .001); }
+				if (grade->blendTo) { blend(clipPolygon[1], clipPolygon[2], *roadbedY + Max(0.f, grade->rise) - .001); }
+			}
 			kept << std::move(pending);
 		}
 		return kept;
