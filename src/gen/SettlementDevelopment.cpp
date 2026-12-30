@@ -2487,6 +2487,10 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 				auto& building = chunk->buildingGrid[cell];
 				if (building.type == BuildingType::None || building.type == BuildingType::Farmland) { continue; }
 				const Vec2 center = cellCenterXZ(chunk->coord, cell.x, cell.y) + Vec2{ building.offsetX, building.offsetZ };
+				// 道路と平行でない住棟では、玄関通路の端が自棟の壁にかかる。
+				// 接道の検査中だけ自棟を外し、隣棟・道路・他の通路は全幅で避ける。
+				const auto own = ParcelGeometry::rectangle(center,building.frontage()*.5,building.depth()*.5,building.angle);
+				builtRoads.remove(own);
 				const auto* edge = m_network.getEdge(building.edgeId);
 				EdgeProjection projection;
 				if (edge && projectPointToEdgeXZ(m_network, building.edgeId, center, projection))
@@ -2496,12 +2500,12 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 					if (entrance && entrance->clear(builtRoads) && reserveEntrance(m_world, chunk->coord, lot, *entrance))
 					{
 						building.edgeT = projection.edgeT;
+						builtRoads.add(own);
 						builtRoads.add(entrance->strip(0, 0));
 						stems += projection.distance > maximum;
 						continue;
 					}
 				}
-				builtRoads.remove(ParcelGeometry::rectangle(center,building.frontage()*.5,building.depth()*.5,building.angle));
 				building = Building{};
 				chunk->markMeshDirty();
 				++blocked;
