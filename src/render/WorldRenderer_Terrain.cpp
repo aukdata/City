@@ -407,6 +407,7 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 	subtractor.edgeId = edgeId;
 	std::unordered_set<Key> touchedChunkSet;
 	const bool approach = RoadEnvironment::bridgeApproach(network, *edge);
+	const bool greenway = RoadGeometry::isGreenway(*edge) && edge->edgeState != EdgeState::UnderConstruction;
 	auto registerSubtractionFootprint = [&](Array<Vec2> footprint, float bedBottomY, bool pier = false)
 	{
 		if (footprint.size() < 3) return;
@@ -422,6 +423,7 @@ Optional<WorldRenderer::TerrainBooleanSubtractor> WorldRenderer::makeTerrainSubt
 		quad.bounds = bounds;
 		quad.bedBottomY = bedBottomY;
 		quad.bridgeApproach = approach && !pier;
+		quad.greenway = greenway;
 		quad.designGrade = quad.bridgeApproach || (edge->designGrade && !edge->useElevation && !edge->tunnel);
 		subtractor.quads << quad;
 

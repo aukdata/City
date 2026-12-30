@@ -175,6 +175,7 @@ private:
 		Array<MeshBoolean::HalfSpace> cutPlanes;
 		bool designGrade = false; ///< 設計高の道路では路床より下の斜面を削らない。
 		bool bridgeApproach = false; ///< 橋の取り付けでは坑道の天端まで地面を掘り抜かない。
+		bool greenway = false; ///< 緑道の舗装端に沿って並木を植える。
 	};
 
 	struct TerrainMeshData

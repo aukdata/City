@@ -32,6 +32,13 @@ namespace RoadGeometry
 		[[nodiscard]] float width() const { return valid ? (right - left) : 0.0f; }
 	};
 
+	/// @brief 車線や線路を持たず、歩道だけで地上を通る緑道か。
+	[[nodiscard]] inline bool isGreenway(const RoadEdge& edge)
+	{
+		return !edge.hasRoadLanes() && !edge.hasRailLanes() && !edge.useElevation && !edge.tunnel && edge.isRoadbedBuilt()
+			&& edge.parts.any([](const RoadPart& part) { return part.build == BuildState::Built && part.type == RoadPartType::Sidewalk; });
+	}
+
 	[[nodiscard]] bool isStructuralStrip(const RoadPart& part);
 	[[nodiscard]] bool isRenderableStrip(const RoadPart& part);
 	[[nodiscard]] bool isRoadOwnedObject(const RoadPart& part);

@@ -188,6 +188,7 @@ namespace
 		Polygon shape;
 		float roadHeight=0;
 		bool facility=false;
+		bool greenway=false;
 	};
 
 	/// @brief 区画ごとに一度だけ輪郭を作り、外接矩形が重なる道路とのみ交差を調べる。
@@ -1543,6 +1544,38 @@ namespace
 			}
 			return true;
 		};
+		// 緑道は左右の舗装端から離して並木を植える。地表ポリゴンの分割位置に左右されず間隔を揃える。
+		for (const auto& path : roadMasks)
+		{
+			if (!path.greenway || path.footprint.size() != 4) { continue; }
+			const auto& q = path.footprint;
+			const Vec2 from = (q[0] + q[3]) * .5, to = (q[1] + q[2]) * .5;
+			const double length = from.distanceFrom(to);
+			if (length < 4.) { continue; }
+			const int count = Max(1, static_cast<int>(std::round(length / 11.)));
+			for (int i = 0; i < count; ++i)
+			{
+				const double t = (i + .5) / count;
+				const Vec2 mid = from.lerp(to, t);
+				const Vec2 offset = q[0].lerp(q[1], t) - mid;
+				if (offset.lengthSq() < .25) { continue; }
+				for (const double side : {-1., 1.})
+				{
+					const Vec2 p = mid + (offset + offset.normalized() * 3.2) * side;
+					const Vec2 local = p - chunkOrigin;
+					const Point cell{static_cast<int>(Floor(local.x / 16)),static_cast<int>(Floor(local.y / 16))};
+					if (!InRange(cell.x,0,ZONE_CELLS-1) || !InRange(cell.y,0,ZONE_CELLS-1)
+						|| chunk.zoneMap[cell] != ZoneType::UrbanControl || !clearOfPatches(p,2.)) { continue; }
+					const uint32 salt = buildingLayoutHash(static_cast<int>(p.x),static_cast<int>(p.y));
+					if (length < 8. && (salt & 1)) { continue; }
+					const double width = 4.4 + (salt % 13) * .11;
+					if (nearbyRoads[cell].any([&](size_t id)
+						{ return Circle{p, width * .52}.intersects(roadMasks[id].shape); })) { continue; }
+					appendLandscapeTree(groups,p,world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.y)),
+						salt,width,width * (1.23 + ((salt >> 8) % 9) * .033),false);
+				}
+			}
+		}
 		int excludedByFacilities=0;
 		for (int row=0;row<ZONE_CELLS;++row) for (int col=0;col<ZONE_CELLS;++col)
 		{
@@ -2930,7 +2963,7 @@ Array<WorldRenderer::TerrainMeshData> WorldRenderer::buildLandscapeMeshData(cons
 		if (above) { continue; }
 		Array<Vec2> outline = quad.footprint;
 		UrbanParcel::normalize(outline);
-		masks << LandRoadMask{quad.bounds,quad.footprint,Polygon{outline},quad.bedBottomY};
+		masks << LandRoadMask{quad.bounds,quad.footprint,Polygon{outline},quad.bedBottomY,false,quad.greenway};
 	}
 	for (const auto& site : sites) { masks << LandRoadMask{site.boundingRect(),site.outer(),site,0,true}; }
 	const size_t roadMaskCount = masks.size();
@@ -3001,7 +3034,7 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 	{
 		Array<Vec2> outline = mask.footprint;
 		UrbanParcel::normalize(outline);
-		roadMasks << LandRoadMask{mask.bounds, mask.footprint, Polygon{outline}, mask.bedBottomY};
+		roadMasks << LandRoadMask{mask.bounds, mask.footprint, Polygon{outline}, mask.bedBottomY, false, mask.greenway};
 	}
 	for (const auto& site : input.sites) { roadMasks << LandRoadMask{site.boundingRect(), site.outer(), site, 0, true}; }
 	// Covered-gutter streets alone receive the bounded residential entry ramps.

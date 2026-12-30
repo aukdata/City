@@ -252,10 +252,15 @@ void RoadNetwork::updateNodeCutoffs(int nodeId)
 	float maxWidth  = 0.0f;
 	float minWidth  = 1e9f;
 	int   validCount = 0;
-	for (const auto& att : node->attachments)
+	Array<size_t> walks;
+	for (size_t i = 0; i < node->attachments.size(); ++i)
 	{
-		const RoadEdge* e = getEdge(att.edgeId);
+		const RoadEdge* e = getEdge(node->attachments[i].edgeId);
 		if (!e) continue;
+		if (RoadGeometry::isGreenway(*e))
+		{
+			walks << i;
+		}
 		++validCount;
 		const float w = e->totalWidth();
 		maxWidth = Max(maxWidth, w);
@@ -356,6 +361,37 @@ void RoadNetwork::updateNodeCutoffs(int nodeId)
 			const float pairCutoff=Min(separation,limit);
 			armCutoffs[i]=Max(armCutoffs[i],pairCutoff);
 			armCutoffs[j]=Max(armCutoffs[j],pairCutoff);
+		}
+	}
+
+	// 緑道は車道の交差点メッシュに含まれない。舗装・地形の切り抜き・歩行経路で同じ端を使う。
+	if (!walks.isEmpty())
+	{
+		if (validCount >= static_cast<int>(walks.size()) + 2)
+		{
+			// 車道を挟む場合は沿道の歩道に取り付け、車道側の隅切りは変えない。
+			for (const size_t i : walks) { armCutoffs[i] = maxWidth * .5f; }
+		}
+		else
+		{
+			// 緑道同士の交差や生活道路の突き当たりでは、直進する一組が中心まで続き、他の枝はその縁に接する。
+			std::fill(armCutoffs.begin(), armCutoffs.end(), 0.f);
+			const auto direction = [&](size_t index)
+			{
+				const auto& edge = *getEdge(node->attachments[index].edgeId);
+				const Vec2 dir = ((edge.nodeA == nodeId ? edge.ctrlA : edge.ctrlB) - node->position).xz();
+				return dir.lengthSq() > 1e-8 ? dir.normalized() : Vec2{0,0};
+			};
+			double best = -.8;
+			for (const size_t i : walks) for (const size_t j : walks)
+			{
+				if (i >= j) { continue; }
+				const double dot = direction(i).dot(direction(j));
+				if (dot >= best) { continue; }
+				best = dot;
+				std::fill(armCutoffs.begin(), armCutoffs.end(), getEdge(node->attachments[i].edgeId)->totalWidth() * .5f);
+				armCutoffs[i] = armCutoffs[j] = 0.f;
+			}
 		}
 	}
 

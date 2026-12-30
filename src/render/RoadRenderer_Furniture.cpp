@@ -3,6 +3,7 @@
 #include "MeshGeometry.hpp"
 #include "MountainRoadGeometry.hpp"
 #include "../road/RoadEnvironment.hpp"
+#include "../road/RoadGeometry.hpp"
 
 using namespace RoadRenderDetail;
 using MeshGeometry::appendOrientedBox;
@@ -172,6 +173,46 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 		lights << Float4{Float3{center},kind};
 	};
 	const auto mountain=MountainRoadGeometry::build(edge,bezier,world,guardRail,range.sStart,range.sEnd);
+
+	if (RoadGeometry::isGreenway(edge))
+	{
+		const double half = edge.totalWidth() * .5;
+		const auto foot = [&](float arc, double offset)
+		{
+			const Vec3 center = bezier.positionAt(arc);
+			Vec3 base = center + tangentToRight(bezier.tangentAt(arc)) * offset;
+			base.y = RoadGeometry::surfaceY(edge, center, world.sampleHeight(static_cast<float>(base.x), static_cast<float>(base.z)));
+			return base;
+		};
+		// 交差点から離して低い園路灯を配置。車道用の電柱や架線は付けない。
+		const float length = range.sEnd - range.sStart;
+		const int count = static_cast<int>(std::round(length / 26.f));
+		for (int i = 0; i < count; ++i)
+		{
+			const float arc = range.sStart + length * ((i + .5f) / count);
+			const Vec3 base = foot(arc, (i % 2 ? -1. : 1.) * (half + .48));
+			if (RoadEnvironment::coveredAt(world,base,false)) { continue; }
+			appendCylinder(roadsideMd, base + Vec3{0,1.83,0}, .065, 3.92, 8);
+			appendCylinder(roadsideMd, base + Vec3{0,.22,0}, .115, .54, 8);
+			appendCylinder(ironMd, base + Vec3{0,3.78,0}, .18, .12, 8);
+			lamp(base + Vec3{0,3.94,0}, {.28f,.25f,.28f}, 0.f, 2.f);
+			appendCylinder(roadsideMd, base + Vec3{0,4.10,0}, .25, .09, 8);
+		}
+		// 車道の歩道まで後退する端だけに反射帯付きの車止めを置く。緑道同士の交点は空ける。
+		const auto entrance = [&](float margin, float arc)
+		{
+			if (margin <= half + .35 || length < 6.f || half < 1.7) { return; }
+			for (const double offset : {-.89 * half, 0., .89 * half})
+			{
+				const Vec3 base = foot(arc, offset);
+				appendCylinder(roadsideMd, base + Vec3{0,.49,0}, .078, .98, 10);
+				appendCylinder(reflectorMd, base + Vec3{0,.84,0}, .081, .085, 10);
+				appendCylinder(ironMd, base + Vec3{0,.98,0}, .081, .035, 10);
+			}
+		};
+		entrance(marginA,range.sStart + 1.55f);
+		entrance(marginB,range.sEnd - 1.55f);
+	}
 
 	for (size_t partIndex = 0; partIndex < edge.parts.size(); ++partIndex)
 	{
