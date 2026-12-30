@@ -804,6 +804,106 @@ namespace
 		return Math::Pi - angle;
 	}
 
+	/// @brief 屋上の作業可能な範囲。塔屋の中心は OBJ の X を反転した座標（正面は -Z）。
+	struct FlatRoof
+	{
+		Vec2 tower;
+		bool compact=false;
+	};
+
+	/// @brief 同じ塔屋を使う原型とその反転・幅違いだけに設置。勾配屋根・既設機器のある型は除く。
+	Optional<FlatRoof> flatRoof(BuildingType type,uint8 variant)
+	{
+		if (type==BuildingType::MidApartment || type==BuildingType::HighApartment)
+		{
+			if (InRange(variant,uint8{6},uint8{9})) { return FlatRoof{{1.46,-.67}}; }
+			if (variant==15) { return FlatRoof{{-1.71,.05}}; }
+		}
+		if (type==BuildingType::Shop || type==BuildingType::NarrowShop)
+		{
+			if (variant==0 || variant==1) { return FlatRoof{{1.55,-.14}}; }
+			if (variant==8 || variant==9) { return FlatRoof{{-.83,-.15},true}; }
+		}
+		if (type==BuildingType::Office)
+		{
+			if (variant==1 || variant==3) { return FlatRoof{{variant==1 ? -2.09 : 2.09,0}}; }
+			if (variant==7 || variant==9) { return FlatRoof{{.77,.06},true}; }
+			if (variant==10) { return FlatRoof{{-.83,-.16},true}; }
+		}
+		return none;
+	}
+
+	/// @brief 陸屋根の給水、空調、共同受信設備。屋根面はこれらの模型の最高点から2.78m下。
+	void appendRoofEquipment(LandscapeGeometry& groups,const FlatRoof& roof,Float3 origin,Float3 scale,
+		double top,float angle,uint32 seed)
+	{
+		const double deck=top-2.78;
+		const double c=Cos(angle),s=Sin(angle);
+		const auto location=[&](double x,double y,double z)
+		{
+			return Vec3{origin.x+x*scale.x*c-z*scale.z*s,origin.y+(deck+y)*scale.y,origin.z+x*scale.x*s+z*scale.z*c};
+		};
+		// 棟ごとの描画は増やさず、近景だけを地表の材質別バッチにまとめる。
+		const auto batch=[&](int key) -> MeshData& { return groups[TreeGeometry::materialKey(key,{origin.x,origin.z})]; };
+		constexpr int kSteel=108,kLight=141,kDark=115;
+		const auto box=[&](int material,double x,double y,double z,double w,double h,double d)
+		{
+			const Float3 p{location(x,y,z)};
+			appendRotatedBox(batch(material),p.x,p.y,p.z,static_cast<float>(w*scale.x),
+				static_cast<float>(h*scale.y),static_cast<float>(d*scale.z),angle);
+		};
+		const auto drum=[&](int material,double x,double y,double z,double radius,double height)
+		{
+			MeshData part=MeshData::Cylinder(Float3{location(x,y,z)},radius*Min(scale.x,scale.z),height*scale.y,16);
+			appendMeshData(batch(material),part);
+		};
+		const double x=roof.tower.x,z=roof.tower.y;
+		const uint32 style=(seed>>6)%7;
+		// 高置水槽。塔屋に架台を渡し、補強帯・点検口と給水管を取り付ける。
+		if (!roof.compact && style<2)
+		{
+			for (const double sign : {-1.,1.}) { box(kSteel,x+sign*.64,2.84,z,.18,.41,1.87); }
+			drum(style==0 ? kLight : kSteel,x,3.86,z,.91,1.68);
+			for (const double y : {3.07,3.86,4.66}) { drum(kDark,x,y,z,.934,.052); }
+			drum(kSteel,x,4.76,z,.27,.15);
+			box(kSteel,x-1.17,3.36,z,.12,1.33,.12);
+			box(kSteel,x-.99,3.98,z,.46,.12,.12);
+		}
+		// 共同アンテナは隣棟でも受信方向をそろえる。塔屋の角に支持金物を置く。
+		if (style==1 || style==3 || style==5)
+		{
+			const double base=x+(roof.compact ? .64 : 1.15);
+			const Vec3 head=location(base,5.63,z+.60);
+			box(kSteel,base,2.86,z+.60,.38,.39,.38);
+			TreeGeometry::branch(batch(kDark),location(base,2.91,z+.60),head,.067);
+			const auto rod=[&](double dx,double dy,double length,double width)
+			{
+				appendMeshData(batch(kSteel),MeshData::Box(Float3{head+Vec3{dx,dy,0}},Float3{length,.037,width}));
+			};
+			rod(.22,0,1.86,.042);
+			for (int i=0;i<8;++i) { rod(-.60+i*.235,.024,.036,i ? .57 : .82); }
+		}
+		if (style==1 || style==6) { return; }
+		// 室外機は排気口を上向きに並べ、二本の基礎の間を配管が通る。
+		const int count=(roof.compact ? 1 : 2)+static_cast<int>((seed>>17)%(roof.compact ? 2 : 3));
+		const double mid=roof.compact ? 0. : x<0 ? 1.68 : -1.55;
+		const double row=roof.compact ? 2.98 : 3.32;
+		// 屋上広告の反対側に寄せ、塔屋側へ配管を折り返す。
+		box(kSteel,mid,.10,(row+z)*.5,.19,.17,row-z);
+		if (!roof.compact) { box(kSteel,(mid+x)*.5,.10,z,Abs(mid-x),.17,.19); }
+		for (const double sign : {-1.,1.}) { box(kSteel,mid,.085,row+sign*.34,count*1.26,.29,.17); }
+		box(kDark,mid,.12,row,count*1.22,.18,.18);
+		for (int i=0;i<count;++i)
+		{
+			const double u=mid+(i-(count-1)*.5)*1.26;
+			const double h=(style==4 ? 1.45 : .86);
+			box(kLight,u,.22+h*.5,row,1.06,h,.9);
+			drum(kDark,u,.24+h,row,.352,.055);
+			drum(kSteel,u,.275+h,row,.092,.04);
+			for (double side : {-1.,1.}) { box(kSteel,u,.22+h*.55,row+side*.456,.87,h*.65,.026); }
+		}
+	}
+
 	float targetBuildingModelHeight(BuildingType type)
 	{
 		// 2階建て住宅の階高と屋根を保つ。シミュレーション上の収容人数は変更しない。
@@ -2997,6 +3097,12 @@ WorldRenderer::BuildingJobResult WorldRenderer::buildBuildingMeshData(const Land
 						groups.meshes.try_emplace(BuildingSignage::kStreetMaterial);
 						BuildingSignage::append(groups.meshes.at(BuildingSignage::kMaterial), groups.meshes.at(BuildingSignage::kStreetMaterial),
 							itemAsset.signage, site, placedModelPosition(item, cx, gy, cz, b.angle), b.angle);
+					}
+					if (const auto roof=flatRoof(b.type,item.variant))
+					{
+						appendRoofEquipment(groups,*roof,placedModelPosition(item,cx,gy,cz,b.angle),
+							buildingInstanceScale(b,itemAsset.bounds,itemAsset.scale,item.narrow),
+							itemAsset.bounds.center.y+itemAsset.bounds.size.y*.5,b.angle,frontageHash^(side*0x85ebca6bu));
 					}
 					modelInstances.push_back({
 						b.type,
