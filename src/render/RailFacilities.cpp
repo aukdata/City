@@ -787,8 +787,64 @@ namespace RailFacilities
 			}
 		}
 
+		/// @brief 線路が実際に終わる高架駅。既存の駐車場の上だけに床版を張り出し、車路に柱を増やさない。
+		void trackEnd(Geometry& geometry,const RailwaySite::Frame& base,double offset)
+		{
+			auto& steel=geometry.parts[Steel];
+			auto& concrete=geometry.parts[Concrete];
+			const double outer=offset+6.15;
+			box(concrete,base,{0,-.30,-1.45},{2*outer,.60,2.9});
+			box(concrete,base,{0,.52,-2.62},{2*outer,1.04,.56});
+			box(steel,base,{0,1.65,-2.72},{2*outer-.18,.07,.08});
+			box(steel,base,{0,2.13,-2.72},{2*outer-.18,.08,.08});
+			const int spans=static_cast<int>(Ceil(outer*2/1.45));
+			for (int i=0;i<=spans;++i)
+			{
+				box(steel,base,{(outer-.13)*(2.*i/spans-1),1.60,-2.72},{.09,1.15,.09});
+			}
+			fixture(geometry,Light,base,{0,-.66,-1.36},{.32,.12,1.68});
+			// 終端の架線を門形の支持柱へ引き留める。
+			box(steel,base,{0,6.35,-2.65},{2*offset+5.4,.34,.28});
+			for (double side : {-1.,1.})
+			{
+				const double x=side*offset;
+				const double platform=x+side*4.;
+				box(concrete,base,{platform,.525,-1.17},{4.30,1.05,2.34});
+				box(geometry.parts[Tactile],base,{platform,1.06,-1.85},{4.08,.02,.34});
+				for (double edge : {x+side*6.02,x+side*1.98})
+				{
+					for (double z : {-1.36,0.}) { box(steel,base,{edge,1.6,z},{.09,1.15,.09}); }
+					for (double h : {1.60,2.13}) { box(steel,base,{edge,h,-1.36},{.07,.07,2.72}); }
+				}
+				box(steel,base,{x+side*2.44,3.78,-2.65},{.24,5.54,.26});
+				box(steel,base,{x,5.79,-2.65},{.17,1.28,.22});
+				for (double h : {5.27,5.95})
+				{
+					box(steel,base,{x,h,-1.325},{.042,.042,2.65});
+					for (int i=0;i<5;++i) { box(geometry.parts[Sash],base,{x,h,-2.32+i*.10},{.19,.19,.05}); }
+				}
+				for (double z : {-.40,-1.05}) { box(geometry.parts[Ballast],base,{x,.05,z},{1.55,.1,.15}); }
+				for (double rail : {x-.5335,x+.5335}) { box(steel,base,{rail,.125,-.63},{.14,.09,1.26}); }
+				// 停車した先頭車の前方に緩衝器、受け梁、黒地に白い交差線の車止標識。
+				box(concrete,base,{x,.69,-1.76},{2.64,1.38,1.32});
+				for (double dx : {-.76,.76}) { box(steel,base,{x+dx,.98,-.90},{.36,.35,.6}); }
+				box(geometry.parts[StopBand],base,{x,1.0,-.54},{2.70,.43,.27});
+				for (double dx : {-.94,0.,.94}) { box(geometry.parts[WhiteLine],base,{x+dx,1.,-.397},{.44,.41,.02}); }
+				box(steel,base,{x,1.86,-1.55},{.095,1.12,.095});
+				box(geometry.parts[Recess],base,{x,2.28,-1.47},{.89,.89,.09});
+				for (double slope : {-1.,1.})
+				{
+					const Vec3 center=base.point(x,2.28,-1.41);
+					const Vec3 diagonal=(base.right+Vec3{0,slope,0})*.34;
+					const Vec3 across=(Vec3{0,1,0}-base.right*slope)*.053;
+					BridgeStructure::quad(geometry.parts[WhiteLine],center-diagonal-across,center+diagonal-across,
+						center+diagonal+across,center-diagonal+across);
+				}
+			}
+		}
+
 		/// @brief 高架下の駅ビル。改札とコンコースの入口、通りに面した店、上の階の窓を並べる。
-		void concourse(Geometry& geometry,const World& world,const TrackNode& node,const RailwaySite::Frame& base,const Array<Vec3>& piers)
+		void concourse(Geometry& geometry,const World& world,const TrackNode& node,const RailwaySite::Frame& base,const Array<Vec3>& piers,bool stub)
 		{
 			constexpr double kUnderDeck = -.45, kStoreyHeight = 4.4, kApron = 2.5, kFoundation = .8;
 			BuildingSignage::Builder signs{geometry.parts[ShopSign]};
@@ -966,6 +1022,7 @@ namespace RailFacilities
 				// 高架下の車路を照らす直付け照明。高架橋の床版幅からはみ出さない。
 				for (double z=yard.start+4.;z<yard.end-1.;z+=10.)
 				{
+					if (stub && z<.85) { continue; }
 					const double x=Clamp((yard.left+yard.right)*.5,-3.,3.);
 					if (x<yard.left || x>yard.right || groundAt(world,base.point(x,0,z))>base.origin.y-3.8) { continue; }
 					fixture(geometry,Light,base,{x,-.52,z},{.32,.12,1.68});
@@ -999,7 +1056,7 @@ namespace RailFacilities
 		const std::array<ColorF,Count> palette={ColorF{.60,.59,.54},ColorF{.50,.53,.54},ColorF{.38,.42,.43},ColorF{.23,.38,.43},
 			ColorF{.94,.71,.20},ColorF{.49,.33,.20},ColorF{.95,.93,.78},ColorF{.34,.35,.32},
 			ColorF{.72,.69,.62},ColorF{.24,.25,.25},ColorF{.29,.44,.24},ColorF{.92,.92,.86},ColorF{.32,.45,.42},
-			ColorF{1},ColorF{.14,.16,.17},ColorF{.72,.74,.73},ColorF{1},ColorF{.23,.38,.43}};
+			ColorF{1},ColorF{.14,.16,.17},ColorF{.72,.74,.73},ColorF{1},ColorF{.23,.38,.43},ColorF{.77,.13,.09}};
 		return palette[material].removeSRGBCurve();
 	}
 	Geometry station(const TrainNetwork& network, const World& world, int stationId)
@@ -1113,7 +1170,23 @@ namespace RailFacilities
 		}
 		if (node->concourse)
 		{
-			concourse(geometry,world,*node,base,RailwaySite::stationPiers(network,base));
+			// 分岐駅では複数路線が同じ駅端を共用する。車庫線や反対側へ抜ける線路の前には置かない。
+			const double offset=Abs((paths.front().front()-base.origin).dot(base.right));
+			const bool stub=offset>1.5 && paths.size()==2*node->edgeIds.size() && paths.all([&](const Array<Vec3>& path)
+			{
+				const double a=(path.front()-base.origin).dot(base.along);
+				const double b=(path.back()-base.origin).dot(base.along);
+				return Min(a,b)>-.05 && Max(a,b)>1.;
+			});
+			if (stub)
+			{
+				if (node->concourse->yards.any([&](const StationYard& yard)
+					{ return yard.left<=-offset-6.14 && yard.right>=offset+6.14 && yard.start<=-2.9 && yard.end>=0; }))
+				{
+					trackEnd(geometry,base,offset);
+				}
+			}
+			concourse(geometry,world,*node,base,RailwaySite::stationPiers(network,base),stub);
 			if (node->forecourt) { forecourt(geometry,world,base,*node->forecourt,node->entrance); }
 			return geometry;
 		}
