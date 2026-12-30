@@ -330,6 +330,114 @@ void registerRoadPlanUxTests(TestRunner& runner)
 		context.expect(roads.nextNodeId() == nextNode && roads.nextEdgeId() == nextEdge,
 			U"Failed clearance checks leave the original network intact");
 	});
+	runner.add(U"RoadPlan.OverlappingWidthsAndLevels", [](TestContext& context)
+	{
+		World world;
+		world.reserveChunks();
+		world.setGenerationParams(42, WORLD_SIZE, WORLD_SIZE);
+		world.installChunkDirect({0,0}, HeightMapResult{Grid<float>(HEIGHT_CELLS + 1, HEIGHT_CELLS + 1, 20), 20, 20});
+		const RoadEdge road = RoadPlanDraft::makeRoadTemplate(0);
+		const auto [left, right] = road.structuralSpanAt(0);
+		const double width = right - left;
+		const auto check = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, bool clear, StringView message)
+		{
+			RoadNetwork roads;
+			RoadPlanDraft first, second;
+			first.place(a);
+			first.place(b);
+			second.place(c);
+			second.place(d);
+			context.expect(first.rebuild(world, road) && first.apply(roads, world, road).size() == 1, U"Install the first level");
+			context.expect(second.generate(world, road, true), U"Both grades are buildable independently");
+			const auto result = RoadPlanConstruction::commit(roads, world, second, road, {}, 1e9, 0);
+			if (clear)
+			{
+				context.expect(std::holds_alternative<RoadPlanConstruction::Receipt>(result)
+					&& roads.nodes().size() == 4 && roads.edges().size() == 2, message);
+				return;
+			}
+			const auto* error = std::get_if<RoadPlanConstruction::Error>(&result);
+			context.expect(error && *error == RoadPlanConstruction::Error::InsufficientClearance, message);
+			context.expect(roads.nextNodeId() == 2 && roads.nextEdgeId() == 1 && roads.plans().isEmpty(),
+				U"Rejected work changes neither the topology nor the plans");
+		};
+		const Vec3 a{100,30,500}, b{700,30,500};
+		check(a, b, {234,33,500}, {812,33,500}, false, U"Collinear decks overlap without matching endpoints");
+		check({100,8,500}, {700,8,500}, {812,11,503}, {234,11,503}, false, U"Reversed parallel tunnels need headroom");
+		check(a, b, {400,33,580}, {640,33,504}, false, U"An oblique approach ends over the edge of a deck");
+		check(a, b, {400,30,500}, {600,40,505}, false, U"A shared node cannot exempt overlapping decks beyond the junction");
+		check(a, b, {234,33,500 + width - .01}, {812,33,500 + width - .01}, false, U"Even a narrow strip overlaps");
+		check(a, b, {234,33,500 + width + .01}, {812,33,500 + width + .01}, true, U"Separated shoulders do not overlap");
+		check(a, b, {701,33,500}, {865,33,500}, true, U"Width does not extend beyond an end face");
+		check({100,24,500}, {700,48,500}, {274,36.96,503}, {800,58,503}, true,
+			U"Parallel four percent grades have exactly six metres of headroom at the same station");
+		check({100,8,500}, {700,8,500}, {234,14,503}, {812,14,503}, false, U"A buried lower deck also needs cover");
+		check({100,8,500}, {700,8,500}, {234,14.8,503}, {812,14.8,503}, true, U"Cover and lining fit at the limit");
+	});
+	runner.add(U"RoadPlan.GradedForkAndClearance", [](TestContext& context)
+	{
+		World world;
+		world.reserveChunks();
+		world.setGenerationParams(42, WORLD_SIZE, WORLD_SIZE);
+		world.installChunkDirect({0,0}, HeightMapResult{Grid<float>(HEIGHT_CELLS + 1, HEIGHT_CELLS + 1, 20), 20, 20});
+		const RoadEdge road = RoadPlanDraft::makeRoadTemplate(0);
+		for (const bool entering : {false, true})
+		{
+			RoadNetwork roads;
+			RoadPlanDraft main, ramp;
+			main.place({100,30,500});
+			main.place({700,30,500});
+			context.expect(main.rebuild(world, road) && main.apply(roads, world, road).size() == 1, U"Install an elevated road");
+			const Vec3 fork{400,30,500}, end{600,40,542};
+			ramp.place(entering ? end : fork);
+			ramp.place(entering ? fork : end);
+			context.expect(ramp.generate(world, road, true), U"An inclined approach meets the grade limit");
+			const auto ids = ramp.apply(roads, world, road);
+			const auto nodeId = roads.findNodeNear(fork, 1, .5);
+			const auto* node = nodeId ? roads.getNode(*nodeId) : nullptr;
+			context.expect(ids.size() == 1 && node && node->attachments.size() == 3,
+				U"The overlapping junction mouths connect once despite their different grades");
+			if (!node || ids.isEmpty()) { continue; }
+			bool incoming = false, outgoing = false;
+			for (const auto& lane : node->laneConnections)
+			{
+				incoming |= lane.toEdgeId == ids.front();
+				outgoing |= lane.fromEdgeId == ids.front();
+			}
+			context.expect(incoming && outgoing, U"Both directions of the ramp retain their lane connections");
+		}
+	});
+	runner.add(U"RoadPlan.OffsetTurnsInOneProposal", [](TestContext& context)
+	{
+		World world;
+		world.reserveChunks();
+		world.setGenerationParams(42, WORLD_SIZE, WORLD_SIZE);
+		world.installChunkDirect({0,0}, HeightMapResult{Grid<float>(HEIGHT_CELLS + 1, HEIGHT_CELLS + 1, 20), 20, 20});
+		const RoadEdge road = RoadPlanDraft::makeRoadTemplate(0);
+		// 隣り合う周で中心線を半径方向に3.6m離す。交点も一致する端点もない。
+		for (const double rise : {6., 24.})
+		{
+			RoadNetwork roads;
+			RoadPlanDraft draft;
+			for (int i = 0; i <= 16; ++i)
+			{
+				const double angle = i * Math::Pi / 4, radius = 60 + i * .45;
+				draft.place({500 + Cos(angle) * radius, i == 16 ? 28.0 + rise : 28.0, 500 + Sin(angle) * radius});
+			}
+			context.expect(draft.generate(world, road, true), U"The grade is feasible along the entire spiral");
+			double gap = Math::Inf;
+			const auto proposal = draft.propose(roads, world, road, &gap);
+			if (rise == 6)
+			{
+				context.expect(!proposal && InRange(gap, 2.0, 4.0), U"Compare different turns of the same proposal");
+			}
+			else
+			{
+				context.expect(proposal && proposal->edgeIds.size() == 16 && proposal->network.nodes().size() == 17,
+					U"Separate turns remain a single continuous path without extra junctions");
+			}
+		}
+	});
 	runner.add(U"RoadPlan.ShortRoadAndTransactionalFailure", [](TestContext& context)
 	{
 		World world;

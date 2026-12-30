@@ -162,17 +162,24 @@ Optional<RoadPlanDraft::Proposal> RoadPlanDraft::propose(
 	if (proposal.edgeIds.isEmpty()) { return none; }
 	Array<std::pair<Vec3, Vec3>> crossings;
 	proposal.network.resolveIntersections(*std::min_element(proposal.edgeIds.begin(), proposal.edgeIds.end()), &proposal.edgeIds, &crossings);
-	for (const auto& [p, q] : crossings)
+	const auto insufficient = [&](Vec3 p, Vec3 q)
 	{
+		const double gap = Abs(p.y - q.y);
+		if (gap < 1.0) { return false; } // resolveIntersections と同じ同一平面の許容差
 		const double ground = world.sampleHeight(static_cast<float>(p.x), static_cast<float>(p.z));
 		const double required = RoadSpans::requiredClearance(p.y, q.y, ground);
-		const double gap = Abs(p.y - q.y);
-		if (gap + .001 >= required) { continue; }
+		if (gap + .001 >= required) { return false; }
 		if (insufficientGap) { *insufficientGap = gap; }
 		DBG_LOG(U"[RoadPlan] insufficient clearance first={} second={} gap={:.2f} required={:.2f}"_fmt(
 			p, q, gap, required));
-		return none;
+		return true;
+	};
+	for (const auto& [p, q] : crossings)
+	{
+		if (insufficient(p, q)) { return none; }
 	}
+	// 中心線の交点がなくても、構造端まで含めると別階の道路と重なることがある。
+	if (RoadSpans::overlappingStrips(proposal.network, proposal.edgeIds, insufficient)) { return none; }
 	return proposal;
 }
 

@@ -23,15 +23,53 @@ public:
 
 	void add(const RoadNetwork& roads, int id)
 	{
-		visit(roads, id, [&](Sample sample)
+		visit(roads, id, [&](Sample sample) { insert(sample); });
+	}
+
+	/// @brief 新設分に関係する道路の構造幅を連続した四角形として照合する。同じ XZ の二つの路面位置を判定関数へ渡し、true で停止する。
+	/// @details 円は索引用の外接範囲にだけ使う。急角度の分合流では同じノードの交差点面に含まれる部分だけを除く。
+	template<class Visitor>
+	[[nodiscard]] static bool overlappingStrips(const RoadNetwork& roads, const Array<int>& ids, const Visitor& test)
+	{
+		const HashSet<int> added(ids.begin(), ids.end());
+		RoadSpans site;
+		Array<Strip> strips;
+		for (const int id : ids)
 		{
-			m_samples[cell(sample.position)] << sample;
-			m_maxHalf = Max(m_maxHalf, sample.half);
-			m_left = Min(m_left, sample.position.x - sample.half);
-			m_right = Max(m_right, sample.position.x + sample.half);
-			m_top = Min(m_top, sample.position.z - sample.half);
-			m_bottom = Max(m_bottom, sample.position.z + sample.half);
-		});
+			const auto* edge = roads.getEdge(id);
+			if (!edge) { continue; }
+			visitStrips(roads, *edge, [&](const Strip& strip, Vec3 center, double radius)
+			{
+				site.insert({center, radius, static_cast<int>(strips.size())});
+				strips << strip;
+				return false;
+			});
+		}
+		for (const auto& edge : roads.edges())
+		{
+			if (edge.id < 0 || !site.nearby(roads, edge)) { continue; }
+			const bool newEdge = added.contains(edge.id);
+			if (visitStrips(roads, edge, [&](const Strip& a, Vec3 center, double radius)
+			{
+				return site.overlaps(center, radius, [&](const Sample& bound)
+				{
+					const auto& b = strips[bound.id];
+					if (newEdge && a.edgeId <= b.edgeId) { return false; }
+					if (a.mouth >= 0 && a.mouth == b.mouth) { return false; }
+					if (!edge.usesDesignHeight() && !roads.getEdge(b.edgeId)->usesDesignHeight()) { return false; }
+					for (size_t i = 1; i <= 2; ++i)
+					{
+						for (size_t j = 1; j <= 2; ++j)
+						{
+							if (checkOverlap({a.corners[0], a.corners[i], a.corners[i + 1]},
+								{b.corners[0], b.corners[j], b.corners[j + 1]}, test)) { return true; }
+						}
+					}
+					return false;
+				});
+			})) { return true; }
+		}
+		return false;
 	}
 
 	/// @brief 取付道路は立体交差が成立する場合だけ高速道路の上下を通せる。
@@ -104,6 +142,127 @@ private:
 	double m_maxHalf = 0;
 	double m_left = Math::Inf, m_right = -Math::Inf, m_top = Math::Inf, m_bottom = -Math::Inf;
 
+	/// @brief 交差点面の境界をまたがない構造幅の一区間。mouth は交差点内ならそのノード ID。
+	struct Strip
+	{
+		std::array<Vec3, 4> corners;
+		int edgeId;
+		int mouth;
+	};
+
+	void insert(const Sample& sample)
+	{
+		m_samples[cell(sample.position)] << sample;
+		m_maxHalf = Max(m_maxHalf, sample.half);
+		m_left = Min(m_left, sample.position.x - sample.half);
+		m_right = Max(m_right, sample.position.x + sample.half);
+		m_top = Min(m_top, sample.position.z - sample.half);
+		m_bottom = Max(m_bottom, sample.position.z + sample.half);
+	}
+
+	/// @brief 片方の路面三角形を他方の平面投影で切り取り、重なる面の同一点で両方の高さを比較する。
+	/// @details 高差は三角形内で線形。各頂点に加え、土被りが変わりうる内部でも照合する。
+	template<class Visitor>
+	static bool checkOverlap(const std::array<Vec3, 3>& a, const std::array<Vec3, 3>& b, const Visitor& reject)
+	{
+		const Vec3 normal = (b[1] - b[0]).cross(b[2] - b[0]);
+		if (Abs(normal.y) < 1e-9) { return false; }
+		// 数学的には最大6頂点。丸めで内外が交互になる場合も、1回で最大 n + floor(n/2) 頂点（3→4→6→9）。
+		std::array<Vec3, 9> polygon{a[0], a[1], a[2]}, clipped;
+		size_t count = 3;
+		for (size_t i = 0; i < 3; ++i)
+		{
+			const Vec2 start = b[i].xz(), side = b[(i + 1) % 3].xz() - start;
+			const auto distance = [&](Vec3 p)
+			{
+				const double d = (p.xz() - start).cross(side);
+				if (Abs(d) < 1e-9) { return 0.0; }
+				return normal.y > 0 ? d : -d;
+			};
+			size_t used = 0;
+			Vec3 prev = polygon[count - 1];
+			double before = distance(prev);
+			for (size_t j = 0; j < count; ++j)
+			{
+				const Vec3 p = polygon[j];
+				const double after = distance(p);
+				if (before * after < 0)
+				{
+					clipped[used++] = prev + (p - prev) * (before / (before - after));
+				}
+				if (after >= 0) { clipped[used++] = p; }
+				prev = p;
+				before = after;
+			}
+			if (used < 3) { return false; }
+			count = used;
+			std::copy_n(clipped.begin(), count, polygon.begin());
+		}
+
+		double area = 0;
+		Vec3 sum{0,0,0};
+		const Vec2 origin = polygon[0].xz();
+		for (size_t i = 0; i < count; ++i)
+		{
+			sum += polygon[i];
+			area += (polygon[i].xz() - origin).cross(polygon[(i + 1) % count].xz() - origin);
+		}
+		if (Abs(area) < 1e-8) { return false; } // 縁の接触だけなら重層区間ではない。
+		const auto check = [&](Vec3 p)
+		{
+			Vec3 q = p;
+			q.y -= normal.dot(p - b[0]) / normal.y;
+			return reject(p, q);
+		};
+		for (size_t i = 0; i < count; ++i)
+		{
+			if (check(polygon[i])) { return true; }
+		}
+		return check(sum / static_cast<double>(count));
+	}
+
+	/// @brief 片側拡幅・横移動込みの構造中心と半幅、右方向を共通の弧長位置で求める。
+	static std::pair<Sample, Vec3> section(const RoadEdge& edge, const CubicBezier& curve, float t)
+	{
+		const float arc = curve.totalLength * t;
+		const auto [left, right] = edge.structuralSpanAt(t);
+		const Vec3 side = tangentToRight(curve.tangentAt(arc));
+		const Vec3 center = curve.positionAt(arc) + side * ((left + right) * .5);
+		return {{center, (right - left) * .5, edge.id}, side};
+	}
+
+	template<class Visitor>
+	static bool visitStrips(const RoadNetwork& roads, const RoadEdge& edge, const Visitor& body)
+	{
+		const auto curve = roads.getBezier(edge.id);
+		if (!curve || curve->totalLength <= 0) { return false; }
+		const float length = curve->totalLength;
+		const float start = edge.cutoffA / length, end = 1 - edge.cutoffB / length;
+		const auto ends = [&](float t)
+		{
+			const auto [sample, side] = section(edge, *curve, t);
+			return std::pair{sample.position - side * sample.half, sample.position + side * sample.half};
+		};
+		const auto range = [&](float from, float to, int mouth)
+		{
+			if (to <= from) { return false; }
+			const int count = Max(1, static_cast<int>(Ceil((to - from) * length / RoadEnvironment::kSectionStep)));
+			auto a = ends(from);
+			for (int i = 1; i <= count; ++i)
+			{
+				const auto b = ends(Math::Lerp(from, to, static_cast<float>(i) / count));
+				const Strip strip{{a.first, a.second, b.second, b.first}, edge.id, mouth};
+				const Vec3 center = (a.first + a.second + b.first + b.second) * .25;
+				double radiusSq = 0;
+				for (const auto& corner : strip.corners) { radiusSq = Max(radiusSq, center.xz().distanceFromSq(corner.xz())); }
+				if (body(strip, center, Sqrt(radiusSq))) { return true; }
+				a = b;
+			}
+			return false;
+		};
+		return range(0, start, edge.nodeA) || range(start, end, -1) || range(end, 1, edge.nodeB);
+	}
+
 	static double height(const World& world, Vec2 p)
 	{
 		return world.sampleHeight(static_cast<float>(p.x), static_cast<float>(p.y));
@@ -136,10 +295,7 @@ private:
 		const int count = divisions(*curve);
 		for (int i = 0; i <= count; ++i)
 		{
-			const float t = static_cast<float>(i) / count, arc = curve->totalLength * t;
-			const auto [left, right] = edge->structuralSpanAt(t);
-			const Vec3 center = curve->positionAt(arc) + tangentToRight(curve->tangentAt(arc)) * ((left + right) * .5);
-			body(Sample{ center, (right - left) * .5, id });
+			body(section(*edge, *curve, static_cast<float>(i) / count).first);
 		}
 	}
 
