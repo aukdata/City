@@ -96,7 +96,7 @@ void RiverNetwork::generate(double width, double depth, const std::function<doub
 {
 	waterSources.clear(); reaches.clear(); m_index.clear(); m_fineColumns=m_fineRows=0; m_statistics={};
 	const auto& settings=GenerationSettings::get();
-	const bool mountainStreams = version == TerrainVersion::MountainStreams;
+	const bool mountainStreams = version >= TerrainVersion::MountainStreams;
 	// 山に水源がない領域では、平野の集水だけで川を作らない。
 	if (mountainStreams && headwaters.isEmpty())
 	{

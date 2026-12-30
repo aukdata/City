@@ -3,6 +3,7 @@
 #include "../gen/GenerationSettings.hpp"
 #include "World.hpp"
 #include "TerrainErosion.hpp"
+#include <array>
 #include <cmath>
 #include "../sim/ParallelJobs.hpp"
 #include <queue>
@@ -245,7 +246,7 @@ void World::buildLandforms()
 		const Vec2 p = (reach.start.xz() + reach.end.xz()) * .5;
 		const double width = Max(reach.halfWidth, reach.endHalfWidth);
 		// 支谷は水際だけを保護して山の起伏を残し、本流の低地に広い氾濫原を取る。
-		const double plain = m_terrainVersion == TerrainVersion::MountainStreams ? transitionBetween(width, 22.) : 1.;
+		const double plain = m_terrainVersion >= TerrainVersion::MountainStreams ? transitionBetween(width, 22.) : 1.;
 		const double inner = width + Math::Lerp(44., 100., plain), fringe = Math::Lerp(85., 170., plain) + width;
 		const double radius = inner + fringe;
 		const int left = Max(0, static_cast<int>((p.x - radius) / m_macroStepX));
@@ -321,6 +322,30 @@ void World::computeBiomeParams(float wx, float wz, float& outBase, float& outAmp
 	const auto c = m_macroTerrain[{col, row + 1}], d = m_macroTerrain[{col + 1, row + 1}];
 	outBase = static_cast<float>(Math::Lerp(Math::Lerp(a.x, b.x, x - col), Math::Lerp(c.x, d.x, x - col), z - row));
 	outAmp = static_cast<float>(Math::Lerp(Math::Lerp(a.y, b.y, x - col), Math::Lerp(c.y, d.y, x - col), z - row));
+	// 海側の急な水深変化を陸の四隅と直線補間すると、斜めの浜が64mごとの階段になる。
+	// 外海に接する浅瀬だけ周囲4×4点を3次Bスプラインでつなぐ。深い沖や高い崖の
+	// 影響を抑え、海岸の向きやチャンク境界によらず地形・水域・河口で同じ高さを使う。
+	if (m_terrainVersion < TerrainVersion::CoastalShelf || outBase <= -9.f || outBase >= 6.f) { return; }
+	const auto cubic = [](double t)
+	{
+		const double s=1.-t;
+		return std::array<double,4>{s*s*s/6., (4.-6.*t*t+3.*t*t*t)/6., (4.-6.*s*s+3.*s*s*s)/6., t*t*t/6.};
+	};
+	const auto u=cubic(x-col), v=cubic(z-row);
+	double marine=0., beach=0.;
+	for (int j=0; j<4; ++j) for (int i=0; i<4; ++i)
+	{
+		const Point at{Clamp(col+i-1,0,static_cast<int>(m_macroOcean.width())-1),
+			Clamp(row+j-1,0,static_cast<int>(m_macroOcean.height())-1)};
+		const double weight=u[i]*v[j];
+		marine+=weight*m_macroOcean[at];
+		beach+=weight*Clamp(static_cast<double>(m_macroTerrain[at].x),-3.5,4.);
+	}
+	if (marine <= 0. || marine >= 1.) { return; }
+	const double edge=transitionBetween(marine,.09)*transitionBetween(1.-marine,.10);
+	const double shallow=transitionBetween(outBase+9.,7.)*transitionBetween(6.-outBase,4.);
+	const double bar=.23*m_perlin.noise2D(wx/89.+11.,wz/89.)+.075*m_perlin.noise2D(wx/38.,wz/38.+31.);
+	outBase=static_cast<float>(Math::Lerp(static_cast<double>(outBase),beach+bar,edge*shallow));
 }
 
 BiomeType World::getBiome(float wx, float wz) const

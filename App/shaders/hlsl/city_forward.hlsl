@@ -551,7 +551,14 @@ float4 Terrain_PS(s3d::PSInput input) : SV_TARGET
 		albedo.rgb = albedo.rgb * (1-land.a) + land.rgb;
 	}
 	float3 sand = g_coastalSand.Sample(g_sampler0, input.uv).rgb * float3(0.76, 0.70, 0.55);
-	float dryLand = smoothstep(0.25, 3.0, input.worldPosition.y);
+	// 砂の乾湿の帯と植生の縁を分ける。砂浜でも8mのテクスチャを繰り返さない。
+	float2 sandUv = float2(ground.x * .63 + ground.y * .78, ground.y * .63 - ground.x * .78) * .038;
+	float3 broadSand = g_coastalSand.Sample(g_sampler0, sandUv).rgb * float3(.74,.68,.56);
+	float dune = valueNoise(ground / 24.) * .64 + valueNoise(ground / 7.) * .36;
+	sand = lerp(sand, broadSand, .53) * (.88 + .23 * dune);
+	float dry = smoothstep(.03, .57, input.worldPosition.y + .15 * (dune - .5));
+	sand *= lerp(float3(.50,.57,.63), 1., dry);
+	float dryLand = smoothstep(.64, 2.14, input.worldPosition.y + (dune - .5) * .98);
 	albedo.rgb = lerp(sand, albedo.rgb, dryLand);
 	float variation = sin(ground.x * .008 + sin(ground.y * .006)) * sin(ground.y * .009);
 	float altitude = input.worldPosition.y + variation * g_terrainVariation.x;

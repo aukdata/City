@@ -85,7 +85,22 @@ namespace SourceWaterGeometry
 			// 水際の水平距離を河岸の勾配で水深に換算する。陸側だけ大きな負値だと
 			// 三角形ごとに浅瀬の補間が偏り、斜めの川に鋸歯状の切れ込みができる。
 			const double depth = Min(sample.head - bed, sample.bankDistance * bankSlope);
-			vertex.normal={0,1,0};vertex.tex={static_cast<float>(depth),0};
+			vertex.normal={0,1,0};vertex.tex={static_cast<float>(depth),mode==1 ? -1.f : 0.f};
+			// 河口に入り込むにつれて外海の砕波は消える。河口で曲がる流路でも岸の向きに依存しない。
+			if (mode==1 && depth>-.8 && depth<4. && !water.channels().empty())
+			{
+				const auto river=world.rivers().nearest({wx,wz},48.);
+				if (river.reach>=0)
+				{
+					vertex.tex.y=static_cast<float>(-.1-.9*Clamp((river.distance-river.halfWidth+6.)/46.,0.,1.));
+				}
+			}
+			// 外海の頂点を陸水の縁にも流用すると、海面の上に格子幅の三角形が二重に載る。
+			if (mode==2 && sample.ocean)
+			{
+				vertex.tex={-.05f,8.f};
+				return vertex;
+			}
 			if (mode==2 && !water.channels().empty())
 			{
 				const RiverNetwork::Sample river=cached ? RiverNetwork::Sample{.reach=cache->reach[node]} : world.rivers().nearest({wx,wz});
@@ -118,11 +133,28 @@ namespace SourceWaterGeometry
 			{
 				const double wx=originX+(x+0.5)*step, wz=originZ+(z+0.5)*step;
 				const bool sea=water.ocean(static_cast<int>(wx/water.grid().cellSize),static_cast<int>(wz/water.grid().cellSize));
-				if ((mode==1 && !sea) || (mode==2 && sea)) { continue; }
+				if (mode==2 && sea) { continue; }
 				const uint32 a=static_cast<uint32>(z*corners+x), b=a+1, c=a+corners, d=c+1;
 				const float minimum=Min({data.vertices[a].tex.x,data.vertices[b].tex.x,data.vertices[c].tex.x,data.vertices[d].tex.x});
 				const float maximum=Max({data.vertices[a].tex.x,data.vertices[b].tex.x,data.vertices[c].tex.x,data.vertices[d].tex.x});
-				// 細い沢は16mの四隅がすべて陸でも升の中を横切る。中心から水際までの距離で拾う。
+				// 128mの水収支セルの中心が陸でも、海側の一角は海面下にある。
+				// 外海に続く頂点を持つ升だけ海面を延ばし、内陸の窪地や河床を海にしない。
+				if (mode==1 && !sea)
+				{
+					if (maximum<=.002f) { continue; }
+					const auto marine=[&](uint32 index)
+					{
+						const auto& v=data.vertices[index];
+						if (v.tex.x<=.002f) { return false; }
+						if (world.getBiome(v.pos.x,v.pos.z)==BiomeType::Ocean) { return true; }
+						// 河口の海面下に掘った河床では、陸水が薄くなる区間の下まで海を延ばす。
+						const auto reach=world.rivers().nearest({v.pos.x,v.pos.z},32.);
+						return reach.reach>=0 && reach.surface<1.6 && reach.distance<reach.halfWidth+16.;
+					};
+					if (!marine(a) && !marine(b) && !marine(c) && !marine(d)) { continue; }
+				}
+				// 海岸も通常視点では地表と同じ16m。沖は粗いままにする。
+				const bool beach = mode==1 && step>=64. && minimum<6.f;
 				const bool shore = mode == 2 && step == 16.0 && !water.channels().empty() && minimum <= shallows;
 				if (shore && maximum <= .002f)
 				{
@@ -131,12 +163,12 @@ namespace SourceWaterGeometry
 					const auto river = world.rivers().nearest({wx,wz}, radius + kNarrow * .5);
 					if (river.reach < 0 || river.halfWidth >= kNarrow || river.distance > river.halfWidth * 1.5 + radius) { continue; }
 				}
-				if (!shore)
+				if (!shore && !beach)
 				{
 					if (mode != 2 || maximum > .002f) { data.indices << TriangleIndex32{a,c,b} << TriangleIndex32{b,c,d}; }
 					continue;
 				}
-				// 沢と広い河道の岸は4m。隣の升との境界には同じ頂点を使う。
+				// 沢と河岸は4m、砂浜は16m。隣の升との境界には同じ頂点を使う。
 				if (refined.isEmpty()) { refined.assign(static_cast<size_t>(side) * side, 0); }
 				std::array<uint32, 25> ids{};
 				constexpr int divisions = 4, stride = divisions + 1;

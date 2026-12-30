@@ -106,6 +106,22 @@ float4 WaterPS(PSInput input):SV_TARGET
     float swell=sin(seaAlong*0.023-t*0.45)*0.014;
     float ripple=cos(seaAlong*0.083+seaSide*0.027-t*0.85)*0.006;
     float2 seaWave=float2(0.8,0.6)*(swell+ripple);
+    float foam=0;
+    // Static sea vertices carry a negative tag, including the submerged shelf below a river mouth.
+    [branch] if(input.UV.y<0)
+    {
+        float2 wind=float2(.53,.28)*t;
+        float wave=noise(p*.069-wind*.35);
+        float chop=noise(p*.43+wind);
+        float fine=noise(p*1.43-wind*1.9);
+        seaWave+=float2(wave-.5,chop-.5)*.067+float2(1.,-.8)*(fine-.5)*.027;
+        float shoal=depth+.24*(wave-.5)+.098*(chop-.5);
+        float crest=sin(shoal*11.+t*1.8+noise(p*.019)*2.);
+        float swellEdge=smoothstep(.52,.99,crest)*(1.-smoothstep(.21,1.55,depth));
+        float wash=1.-smoothstep(.015,.17,shoal);
+        float suds=smoothstep(.25,.74,.48*chop+.34*fine+.18*wave);
+        foam=max(wash*.84,swellEdge)*suds*smoothstep(.002,.032,depth)*smoothstep(.12,.91,-input.UV.y);
+    }
     float detailFade=1.0/(1.0+length(fwidth(p))*0.2);
     float2 perturbation=lerp(seaWave,current,river)*detailFade;
     float3 n=normalize(baseNormal+float3(perturbation.x,0.0,perturbation.y));
@@ -142,6 +158,15 @@ float4 WaterPS(PSInput input):SV_TARGET
     alpha=lerp(alpha,.955,river*absorption);
     float3 litColor=color*(ambientColor+sunColor*(.60*visibility));
     litColor=lerp(litColor,sky*(.57+.43*visibility),clamp(.03+fresnel*.80,0.,.85));
+    litColor=lerp(litColor,float3(.74,.81,.81)*(ambientColor+sunColor*(.64*visibility)),foam);
+    alpha=max(alpha,saturate(foam*1.3));
+    // Over the submerged delta, fade the current into the sea independently of the simulation cell boundary.
+    if(river>.5)
+    {
+        float head=input.WorldPosition.y-.01;
+        float mouth=smoothstep(.0,1.25,head+.33*head*(noise(p*.041)-.5));
+        alpha*=max(mouth,smoothstep(-.55,0.,head-depth));
+    }
     float fog=1-exp(-fogColorDensity.w*length(input.WorldPosition-eyePosition));
     return float4(lerp(litColor,fogColorDensity.rgb,saturate(fog)),clamp(alpha,0.0,0.96));
 }

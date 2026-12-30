@@ -1450,6 +1450,8 @@ namespace
 								: (distance<5.5 || distance>26.)) { continue; }
 							const float px=static_cast<float>(point.x),pz=static_cast<float>(point.y);
 							float ground=world.sampleHeight(px,pz);
+							// 河口より海側で最終区間の端を囲む円弧に低木を植えない。
+							if (ground<.48f) { continue; }
 							if (managed) { ground=Max(ground,static_cast<float>(local.surface+RiverNetwork::leveeHeightAt(distance))); }
 							// 渓流では16m格子の谷床が水面標高より低くても、河道の外側は乾いた河原になる。
 							if (ground<local.surface+.10 && (managed || distance<Min(8.,local.halfWidth*.5)+1.5)) { continue; }

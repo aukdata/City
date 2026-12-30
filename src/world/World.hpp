@@ -14,7 +14,7 @@ public:
 	void update(Vec3 cameraWorldPos);
 
 	/// @brief 地形生成パラメータをセットする（generate() 前に呼ぶこと）
-	void setGenerationParams(uint64 seed, float mapWidth, float mapDepth, TerrainVersion version = TerrainVersion::MountainStreams);
+	void setGenerationParams(uint64 seed, float mapWidth, float mapDepth, TerrainVersion version = TerrainVersion::CoastalShelf);
 	TerrainVersion terrainVersion() const { return m_terrainVersion; }
 
 	/// @brief 64×64 チャンク分の配列を事前確保する
@@ -101,7 +101,7 @@ private:
 	double seabedHeight(double inland) const;
 	/// @brief 広域地形を一度だけ計算し、海とそれ以外の水面を分ける。
 	void buildMacroTerrain();
-	TerrainVersion m_terrainVersion = TerrainVersion::MountainStreams;
+	TerrainVersion m_terrainVersion = TerrainVersion::CoastalShelf;
 	Array<Headwater> m_headwaters; ///< 侵食段階の集水域を河川生成に渡す。
 	Grid<Float2> m_macroTerrain;
 	Grid<float> m_landform; ///< 侵食後の谷底から測った起伏の補正量 [m]。平野では段丘、山地では尾根・支谷。
