@@ -1,4 +1,5 @@
-﻿#include "GameScene.hpp"
+﻿#include "../world/ServiceArea.hpp"
+#include "GameScene.hpp"
 #include "../world/ZoneGrid.hpp"
 #include "../road/JunctionGeometry.hpp"
 
@@ -458,7 +459,10 @@ void GameScene::updateStreamingBenchmark()
 
 void GameScene::updateCaptureCityRenders()
 {
-	const int kCaptureCount = getData().captureRoadRenders ? 6 : 40;
+	// --capture-city --rest-areas は通常生成した上下線を走らせ、同じ敷地を時系列で追う。
+	static const bool restReview=System::GetCommandLineArgs().contains(U"--rest-areas") && !getData().captureRoadRenders;
+	if (restReview && m_captureIndex==0) { m_captureIndex=38; }
+	const int kCaptureCount = getData().captureRoadRenders ? 6 : (restReview ? 60 : 40);
 	const int warmupFrames = m_captureIndex == 22 ? 240 : 80;
 
 	m_clock.speed = TimeSpeed::Paused;
@@ -785,6 +789,31 @@ void GameScene::updateCaptureCityRenders()
 			DBG_LOG(U"[PhotoReferenceCapture] leveeRoad=({}, {}, {}) score={}"_fmt(leveeRoad.x,leveeRoad.y,leveeRoad.z,best));
 			break;
 		}
+		case 40: case 41: case 42: case 43: case 44: case 45: case 46: case 47: case 48: case 49:
+		case 50: case 51: case 52: case 53: case 54: case 55: case 56: case 57: case 58: case 59:
+		{
+			const bool garden=m_captureIndex%2!=0;
+			int best=-1;
+			for (const auto& object : m_network.objects())
+			{
+				if (object.id<0 || object.type!=RoadObjectType::ServiceArea) { continue; }
+				const auto* edge=m_network.getEdge(object.parentEdgeId);
+				const auto curve=m_network.getBezier(object.parentEdgeId);
+				if (!edge || !curve) { continue; }
+				const auto area=ServiceArea::layout(*edge,*curve,object,m_world);
+				if (!area || area->garden!=garden) { continue; }
+				const bool active=m_pedestrianManager.visitors().any([&](const auto& p){ return p.destination==edge->id && p.state!=PedestrianState::Inside; });
+				const int score=area->count()+(active ? 100 : 0);
+				if (score<=best) { continue; }
+				best=score;
+				const Vec3 forward=area->left;
+				m_camera.setCaptureState(area->at(0,20.),static_cast<float>(area->gate()*1.85),
+					static_cast<float>(Atan2(forward.x,forward.z)),static_cast<float>(67_deg));
+				DBG_LOG(U"[RestCamera] view={} edge={} garden={} active={}"_fmt(m_captureIndex,edge->id,garden,active));
+			}
+			if (best<0) { DebugLog::print(U"[RestCamera] missing garden={}"_fmt(garden)); }
+			break;
+		}
 		case 38: case 39:
 		{
 			const bool large = m_captureIndex==39;
@@ -831,12 +860,17 @@ void GameScene::updateCaptureCityRenders()
 		{
 			if (const auto* route = std::get_if<RouteResponse>(&response)) { m_vehicleManager.applyRouteResponse(*route); }
 		}
-		constexpr double kCaptureTimeStep = 1.0 / 60.0;
+		const double kCaptureTimeStep = restReview ? .2 : 1.0 / 60.0;
 		m_clock.now += kCaptureTimeStep;
 		m_vehicleManager.setTrafficDemand(calculateTrafficDemand(m_economy.population, m_citySnapshot, m_clock.hour));
 		m_vehicleManager.setTrafficFocus(m_camera.focusPoint());
 		m_trainManager.update(kCaptureTimeStep,m_clock.now);
 		m_vehicleManager.update(kCaptureTimeStep, m_clock.now, *m_simGraph, m_network, m_roadRenderer.visibleEdges());
+		if (m_captureIndex>=38 && getData().generation.enabled(GenerationOptions::Element::Cars))
+		{
+			m_pedestrianManager.update(kCaptureTimeStep,m_camera.eyePosition(),m_world,m_network,
+				*m_simGraph,m_vehicleManager,m_trainNetwork,m_trainManager,&m_busSystem);
+		}
 		for (auto& request : m_vehicleManager.collectRequests()) { m_simThread.pushRequest(std::move(request)); }
 	}
 	renderWorld();
@@ -860,7 +894,9 @@ void GameScene::updateCaptureCityRenders()
 	{
 		const FilePath directory=U"Screenshot/"+getData().captureFolder;
 		FileSystem::CreateDirectories(directory);
-		const String fileName=getData().captureFolder+U"/"+captureFileName(m_captureIndex);
+		const String name=m_captureIndex<40 ? captureFileName(m_captureIndex)
+			: U"rest_{}_{}.png"_fmt(m_captureIndex%2 ? U"garden" : U"compact",m_captureIndex/2-20);
+		const String fileName=getData().captureFolder+U"/"+name;
 		ScreenCapture::SaveCurrentFrame(fileName);
 		DebugLog::print(U"[CaptureLocation] view={} focus={} eye={}"_fmt(m_captureIndex,m_camera.focusPoint(),m_camera.eyePosition()));
 		DebugLog::print(U"[CapturePerf] view={} frameMs={:.2f} cpuMs={:.2f} terrainMs={:.2f} roadsMs={:.2f} shadowMs={:.2f}"_fmt(
