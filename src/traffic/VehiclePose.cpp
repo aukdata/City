@@ -1,4 +1,5 @@
 ﻿#include "VehiclePose.hpp"
+#include "../road/RoadGeometry.hpp"
 #include "../world/World.hpp"
 #include "TrafficCommon.hpp"
 
@@ -70,7 +71,17 @@ Optional<Vehicle> VehiclePose::resolve(const Vehicle& vehicle,const RoadNetwork&
 			result.position=result.position.lerp(target,TrafficConfig::laneChangeProgress(vehicle.laneChangeBlend));
 		}
 		tangent=curve->tangentAt(Clamp(vehicle.arcPos,0.0f,curve->totalLength));
-		if (InRange(lane,0,static_cast<int>(edge->lanes.size())-1) && edge->lanes[lane].dir==LaneDir::Backward) { tangent=-tangent; }
+		if (InRange(lane,0,static_cast<int>(edge->lanes.size())-1))
+		{
+			const Vec3 axis=tangent;
+			tangent=RoadGeometry::laneTangent(axis,edge->lanes[lane],curve->totalLength);
+			if (changing && InRange(vehicle.laneTo,0,static_cast<int>(edge->lanes.size())-1))
+			{
+				tangent=tangent.lerp(RoadGeometry::laneTangent(axis,edge->lanes[vehicle.laneTo],curve->totalLength),
+					TrafficConfig::laneChangeProgress(vehicle.laneChangeBlend));
+			}
+			if (edge->lanes[lane].dir==LaneDir::Backward) { tangent=-tangent; }
+		}
 		if (changing && !tangent.isZero())
 		{
 			const double rate=TrafficConfig::laneChangeProgressRate(vehicle.laneChangeBlend)*TrafficConfig::laneChangeRate(vehicle.speed,vehicle.laneChangeDuration);

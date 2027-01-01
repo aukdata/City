@@ -1390,6 +1390,14 @@ void VehicleManager::tryLaneChange(Vehicle& v, const SimGraph& simGraph, const R
 	const auto begin=[&](int target)
 	{
 		if (!TrafficSpawn::laneOpen(*edge,target) || isForwardLane(*edge,target)!=fwdLane) { return false; }
+		// 料金所とその前後のように、車線間に島がある断面では、空きがあっても隣へ移れない。
+		if (road && InRange(target,0,static_cast<int>(road->lanes.size())-1)
+			&& InRange(v.currentLane,0,static_cast<int>(road->lanes.size())-1))
+		{
+			const auto& leftLane=road->lanes[Min(v.currentLane,target)];
+			const auto& rightLane=road->lanes[Max(v.currentLane,target)];
+			if (Max(rightLane.offsetA_L-leftLane.offsetA_R,rightLane.offsetB_L-leftLane.offsetB_R)>.5f) { return false; }
+		}
 		if (wanted==v.currentLane && findRouteTargetLane(v,simGraph,target)!=target) { return false; }
 		const auto pair=m_laneTraffic.neighbors(v.currentEdge,target,v.arcPos,fwdLane,v.id);
 		// 双方のバンパー間で判定する。接近している間に縮む距離と、速度差を解消する制動距離を確保。

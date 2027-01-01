@@ -60,8 +60,11 @@ namespace
 		const auto a = calcLaneEndpoint(fromCurve, from, lane, node.id);
 		const auto b = calcLaneEndpoint(toCurve, to, to.lanes[toIndex], node.id);
 		const double handle = connectionHandle(a.worldPos.distanceFrom(b.worldPos));
-		const CubicBezier curve{ a.worldPos, a.worldPos + (a.tangent * a.dirSign).normalized() * handle,
-			b.worldPos - (b.tangent * b.dirSign).normalized() * handle, b.worldPos };
+		// 接続先の選択には道路軸を使い、拡幅の横移動は走行曲線の制御点にだけ加える。
+		const Vec3 startDir = RoadGeometry::laneTangent(a.tangent, lane, fromCurve.totalLength) * a.dirSign;
+		const Vec3 endDir = RoadGeometry::laneTangent(b.tangent, to.lanes[toIndex], toCurve.totalLength) * b.dirSign;
+		const CubicBezier curve{ a.worldPos, a.worldPos + startDir.normalized() * handle,
+			b.worldPos - endDir.normalized() * handle, b.worldPos };
 		if (node.type != NodeType::Intersection || node.attachments.size() < 3 || from.id == to.id
 			|| from.roadType != RoadType::Arterial || to.roadType != RoadType::Arterial
 			|| from.lanes.size() < 2 || to.lanes.size() < 2 || fromCurve.totalLength <= 0 || toCurve.totalLength <= 0

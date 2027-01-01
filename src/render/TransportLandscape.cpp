@@ -1,5 +1,6 @@
 ﻿#include "TransportLandscape.hpp"
 #include "../world/ServiceArea.hpp"
+#include "../gen/ExpresswayCrossSection.hpp"
 #include "MountainRoadGeometry.hpp"
 #include "../world/World.hpp"
 #include "../road/RoadEnvironment.hpp"
@@ -9,11 +10,25 @@ Array<ParcelGeometry::Quad> TransportLandscape::footprints(const TrainNetwork& r
 	auto result=RailwaySite::landscapeFootprints(railway,world);
 	for (const auto& object : roads.objects())
 	{
-		if (object.id<0 || object.type!=RoadObjectType::ServiceArea) { continue; }
+		if (object.id<0 || (object.type!=RoadObjectType::ServiceArea && object.type!=RoadObjectType::TollGate)) { continue; }
 		const auto* road=roads.getEdge(object.parentEdgeId);
 		if (!road) { continue; }
 		const auto curve=roads.getBezier(road->id);
 		if (!curve) { continue; }
+		if (object.type==RoadObjectType::TollGate)
+		{
+			using Toll=ExpresswayCrossSection::TollPlazaLayout;
+			const auto& layout=Toll::get();
+			const Vec2 axis=curve->tangentAt(object.arcPos).xz().normalized();
+			const Vec3 right{axis.y,0,-axis.x};
+			const RailwaySite::Frame frame{curve->positionAt(object.arcPos)+right*object.lateralOffset,{axis.x,0,axis.y},right};
+			result<<RailwaySite::rectangle(frame,layout.left-Toll::kCanopyEave,layout.right+Toll::kCanopyEave,
+				-Toll::kExitUpstream-1.,Toll::kEntranceUpstream+1.);
+			// 出口側の事務所・駐車場の基壇。
+			result<<RailwaySite::rectangle(frame,layout.left-Toll::kOuterShoulder-26.,layout.left,
+				Toll::kExitDownstream-16.,Toll::kExitDownstream+30.);
+			continue;
+		}
 		if (const auto a=ServiceArea::layout(*road,*curve,object,world))
 		{
 			const RailwaySite::Frame frame{a->center,a->along,-a->left};

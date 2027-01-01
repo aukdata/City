@@ -299,6 +299,41 @@ void registerMapTransportTests(TestRunner& runner)
 			++gates;
 			const auto* edge = roads.getEdge(object.parentEdgeId);
 			elevatedGates += !edge || edge->useElevation;
+			if (!edge) { continue; }
+			// 島の中心を走る、入口だけつながる、広場を出た途端に車線が途切れる、のいずれも不可。
+			for (const auto& gate : ExpresswayCrossSection::TollPlazaLayout::get().lanes)
+			{
+				bool pass=InRange(gate.traffic,0,static_cast<int>(edge->lanes.size())-1);
+				if (pass)
+				{
+					const auto& lane=edge->lanes[gate.traffic];
+					pass=(lane.dir==LaneDir::Forward)==gate.exit && Abs(lane.centerAt(.5f)-gate.left-gate.width*.5f)<.05f;
+				}
+				for (const int end : {edge->nodeA,edge->nodeB})
+				{
+					const bool approach=(end==edge->nodeA)==gate.exit;
+					int id=edge->id,index=gate.traffic,nodeId=end;
+					for (int step=0;step<2 && pass;++step)
+					{
+						const auto* node=roads.getNode(nodeId);
+						pass=false;
+						if (!node) { break; }
+						for (const auto& turn : node->laneConnections)
+						{
+							if (approach ? turn.toEdgeId!=id || turn.toLaneIndex!=index
+								: turn.fromEdgeId!=id || turn.fromLaneIndex!=index) { continue; }
+							id=approach ? turn.fromEdgeId : turn.toEdgeId;
+							index=approach ? turn.fromLaneIndex : turn.toLaneIndex;
+							const auto* next=roads.getEdge(id);
+							if (!next) { break; }
+							nodeId=next->nodeA==nodeId ? next->nodeB : next->nodeA;
+							pass=true;
+							break;
+						}
+					}
+				}
+				context.expect(pass,U"{}: toll lane {}/{} clears islands and connects through both tapers"_fmt(label,edge->id,gate.traffic));
+			}
 			for (const auto& sign : roads.guideSigns())
 			{
 				if (sign.id < 0 || sign.parentEdgeId != object.parentEdgeId) { continue; }

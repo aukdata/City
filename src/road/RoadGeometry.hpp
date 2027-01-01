@@ -23,6 +23,14 @@ namespace RoadGeometry
 		return {count,start,length/count};
 	}
 
+	/// @brief 拡幅で車線中心が横へ移る分も車体と接続曲線の向きに反映する。
+	[[nodiscard]] inline Vec3 laneTangent(const Vec3& tangent,const Lane& lane,float length)
+	{
+		const float shift=lane.centerAt(1)-lane.centerAt(0);
+		if (Abs(shift)<.001f || length<.1f || tangent.isZero()) { return tangent; }
+		return (tangent.normalized()+tangentToRight(tangent)*(shift/length)).normalized();
+	}
+
 	/// @brief 信号柱の道路上の配置。高さを地形へ合わせる処理は描画側が受け持つ。
 	struct SignalAnchor
 	{

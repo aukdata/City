@@ -4,6 +4,7 @@
 #include "../gen/ExpresswayCrossSection.hpp"
 #include "../gen/GenerationSettings.hpp"
 #include "../road/RoadGeometry.hpp"
+#include "../road/JunctionGeometry.hpp"
 
 using MeshGeometry::appendOrientedBox;
 
@@ -16,10 +17,130 @@ namespace
 	enum FacilityMaterial : size_t { Canopy, Steel, Concrete, Booth, Etc, General, Housing, LampUpper, LampLower, Asphalt, Paint, Frame, Wall, Roof, Glass, CushionRed, CushionWhite,
 		Fascia, Soffit, Downlight, IslandTop, Yellow, Black, SignalGreen, MaterialCount };
 
+	/// @brief 取付部の各車線の左右端と中心線をたどり、拡幅・合流の標示を実際の舗装に投影する。
+	void appendTollGuidance(std::array<MeshData,MaterialCount>& meshes,const RoadNetwork& roads,
+		const RoadEdge& booths,const World& world)
+	{
+		for (const int end : {booths.nodeA,booths.nodeB})
+		{
+			const auto* node=roads.getNode(end);
+			if (!node || node->attachments.size()!=2) { continue; }
+			for (const auto& arm : node->attachments)
+			{
+				const auto* edge=roads.getEdge(arm.edgeId);
+				if (!edge || edge->id==booths.id || edge->roadType!=RoadType::Expressway ||
+					edge->lanes.size()!=booths.lanes.size() || edge->lanes.size()<4) { continue; }
+				const auto curve=roads.getBezier(edge->id);
+				if (!curve || curve->totalLength<1.f) { continue; }
+				const bool atB=edge->nodeB==end;
+				const double length=curve->totalLength;
+				// すり付けと料金所が共有する継ぎ目の舗装も投影先に含める。
+				const double start=0.;
+				const double finish=length-(atB ? edge->cutoffA : edge->cutoffB);
+				const auto parameter=[&](double d){ return static_cast<float>(atB ? 1.-d/length : d/length); };
+				const auto pos=[&](double d,double offset)
+				{
+					const float arc=parameter(d)*curve->totalLength;
+					return curve->positionAt(arc)+tangentToRight(curve->tangentAt(arc))*offset;
+				};
+				// 幅が変わる分離帯の端面を閉じ、舗装が切れる継ぎ目まで島の縁石を延ばす。
+				const auto& inner=edge->lanes[edge->lanes.size()-2];
+				const auto median=[&](double d,double side)
+				{
+					const float half=Math::Lerp(inner.offsetA_L,inner.offsetB_L,parameter(d));
+					auto center=pos(d,0);
+					auto point=pos(d,half*side);
+					point.y=RoadGeometry::furnitureBaseY(*edge,center,
+						world.sampleHeight(static_cast<float>(center.x),static_cast<float>(center.z)))+.21;
+					return point;
+				};
+				for (double d=0;d<finish;d+=2.)
+				{
+					const double e=Min(d+2.,finish);
+					const Vec3 a=pos(d,0),b=pos(e,0);
+					auto slab=MeshData::Box(Float3{0,0,0},Float3{1,1,1});
+					const float angle=static_cast<float>(Atan2(b.z-a.z,b.x-a.x));
+					for (auto& v : slab.vertices)
+					{
+						const auto point=median(v.pos.x<0 ? d : e,(v.pos.z<0)==atB ? -1. : 1.);
+						const float low=v.pos.y<0 ? .65f : 0.f;
+						v.pos=Float3{point}-Float3{0,low,0};
+						const auto n=v.normal;
+						v.normal=Float3{n.x*Cos(angle)-n.z*Sin(angle),n.y,n.x*Sin(angle)+n.z*Cos(angle)};
+					}
+					MeshGeometry::appendMeshData(meshes[Concrete],slab);
+				}
+				MeshData white,blue;
+				const auto strip=[](MeshData& mesh,Vec3 a,Vec3 b,double width)
+				{
+					const Vec3 span=b-a;
+					if (span.xz().lengthSq()<.001) { return; }
+					const Vec3 side=Vec3{span.z,0,-span.x}.normalized()*(width*.5);
+					const uint32 first=static_cast<uint32>(mesh.vertices.size());
+					for (const auto p : {a-side,a+side,b-side,b+side})
+					{
+						mesh.vertices << Vertex3D{Float3{p},Float3{0,1,0},Float2{0,0}};
+					}
+					mesh.indices << TriangleIndex32{first,first+2,first+1} << TriangleIndex32{first+1,first+2,first+3};
+				};
+				for (size_t i=0;i<edge->lanes.size();++i)
+				{
+					const auto& lane=edge->lanes[i];
+					const bool inbound=(lane.dir==LaneDir::Forward)==atB;
+					const auto axis=[&](double d,double x=0.) { return pos(d,lane.centerAt(parameter(d))+x); };
+					// 合流側は短い破線で先を示し、進入側は島の鼻へ向けて白い導流線を広げる。
+					if (i>0 && lane.dir==edge->lanes[i-1].dir)
+					{
+						const auto& other=edge->lanes[i-1];
+						const auto divider=[&](double d,double side)
+						{
+							const float t=parameter(d);
+							const double a=Math::Lerp(other.offsetA_R,other.offsetB_R,t);
+							const double b=Math::Lerp(lane.offsetA_L,lane.offsetB_L,t);
+							return pos(d,(a+b)*.5+side*Max(0.,(b-a)*.5-.08));
+						};
+						const double split=Min(finish,start+(finish-start)*(inbound ? .72 : .48));
+						for (const double side : {-1.,1.})
+						{
+							strip(white,divider(start,side),divider(split,0),.16);
+						}
+						for (double d=split+1.5;d<finish-.5;d+=4.) { strip(white,divider(d,0),divider(Min(finish,d+2.),0),.16); }
+						for (double d=start+1.;d<split-2.;d+=2.4)
+						{
+							const double extent=Min(1.,(split-d)/(split-start)*1.35);
+							strip(white,divider(d,-extent),divider(d+.65,extent),.24);
+						}
+					}
+					if (finish-start<9.) { continue; }
+					const double arrow=start+(finish-start)*(inbound ? .62 : .48);
+					const double direction=inbound ? -1. : 1.;
+					strip(white,axis(arrow-2.*direction),axis(arrow+2.*direction),.23);
+					for (const double side : {-1.,1.})
+					{
+						strip(white,axis(arrow+.25*direction,side*.68),axis(arrow+2.*direction),.24);
+					}
+					if (!inbound) { continue; }
+					const bool dedicated=Abs(lane.centerAt(parameter(start)))<4.;
+					if (dedicated) { strip(blue,axis(start),axis(start+Min(8.,(finish-start)*.32)),2.7); }
+					for (int j=0;j<4;++j)
+					{
+						const double d=finish-1.-j*1.45;
+						if (d<=arrow+2.5) { break; }
+						for (const double side : {-1.,1.}) { strip(white,axis(d,side*.85),axis(d,side*1.43),.25); }
+					}
+				}
+				auto surface=RoadGeometry::roadbedSurface(*edge,*curve,world);
+				MeshGeometry::appendMeshData(surface,JunctionGeometry::build(roads,end,false,&world).asphalt);
+				MeshGeometry::appendMeshData(meshes[Paint],RoadGeometry::projectMarking(white,surface));
+				MeshGeometry::appendMeshData(meshes[Etc],RoadGeometry::projectMarking(blue,surface));
+			}
+		}
+	}
+
 	/// @brief IC の料金所（NEXCO 設計要領 第六集の寸法）。base は屋根の中心の路面、tangent は連絡路の A→B（出口の進行方向）。
 	/// @details アイランド・ブース・発進制御機（開閉バー）・路側表示器・ETC アンテナ・屋根（幕板と天井の照明）・
 	///   高所照明・料金所事務所を置く。車線表示板（ETC 専用など）は案内標識として幕板の前に付く。
-	void appendTollGate(std::array<MeshData, MaterialCount>& meshes, Vec3 base, Vec2 tangent)
+	void appendTollGate(std::array<MeshData, MaterialCount>& meshes, Vec3 base, Vec2 tangent,const RoadEdge& booths)
 	{
 		using Toll = ExpresswayCrossSection::TollPlazaLayout;
 		const auto& layout = Toll::get();
@@ -51,21 +172,45 @@ namespace
 		for (const auto& island : layout.islands)
 		{
 			const double middle = island.left + island.width * .5, length = island.to - island.from;
-			box(Concrete, (island.from + island.to) * .5, middle, 0, length, curb, island.width);
-			box(IslandTop, (island.from + island.to) * .5, middle, curb, length - .3, .01, island.width - .3);
-			const bool center = island.from <= -Toll::kExitUpstream + .01 && island.to >= Toll::kEntranceUpstream - .01;
-			if (center) { continue; }
-			for (const bool upstreamIsNegative : { true, false })
+			const double mid=(island.from+island.to)*.5;
+			box(Concrete,mid,middle,-.08,length-1.6,curb+.08,island.width);
+			box(IslandTop,mid,middle,curb,length-1.6,.018,island.width-.28);
+			for (const double sign : {-1.,1.})
 			{
-				// 出口レーンに接する島は A 側の端、入口レーンに接する島は B 側の端が進入側。
-				const bool facesExit = island.from <= -Toll::kExitUpstream + .01, facesEntrance = island.to >= Toll::kEntranceUpstream - .01;
-				if (upstreamIsNegative ? !facesExit : !facesEntrance) { continue; }
-				const double sign = upstreamIsNegative ? -1.0 : 1.0, nose = upstreamIsNegative ? island.from : island.to;
-				for (int band = 0; band < 4; ++band)
+				const double nose=sign<0 ? island.from : island.to;
+				auto tip=MeshData::Cylinder(Float3{0,0,0},1.,curb+.08,20);
+				const Vec3 center=at(nose-sign*.8,middle,(curb-.08)*.5);
+				for (auto& vertex : tip.vertices)
 				{
-					box(band % 2 == 0 ? Yellow : Black, nose + sign * (.15 + band * .3), middle, 0, .3, 1.0, island.width * .8);
+					const Vec3 offset{vertex.pos};
+					vertex.pos=Float3{center+Vec3{tangent.x,0,tangent.y}*(offset.x*.8)
+						-Vec3{right.x,0,right.y}*(offset.z*island.width*.5)+Vec3{0,offset.y,0}};
+					vertex.pos.y-=.002f;
+					const Vec3 normal{vertex.normal};
+					vertex.normal=Float3{tangent.x*normal.x-right.x*normal.z,normal.y,tangent.y*normal.x-right.y*normal.z};
 				}
-				for (int post = 0; post < 2; ++post) { box(Yellow, nose - sign * (1.0 + post * 1.2), middle, curb, .16, .9, .16); }
+				MeshGeometry::appendMeshData(meshes[Concrete],tip);
+				const bool entry=sign<0 ? island.from<=-Toll::kExitUpstream+.01 : island.to>=Toll::kEntranceUpstream-.01;
+				if (!entry) { continue; }
+				// 防護材は島の内側。前面に反射板を並べて遠方からも鼻の向きが分かるようにする。
+				const double face=nose-sign*.55;
+				box(Black,face-sign*.83,middle,curb,1.66,.72,1.62);
+				for (int band=-2;band<=2;++band)
+				{
+					auto tape=MeshData::Box(Float3{0,0,0},Float3{.04f,.71f,.158f});
+					for (auto& v : tape.vertices) { v.pos.z+=v.pos.y*.4f; }
+					MeshGeometry::rotateMeshY(tape,0,0,yaw);
+					const auto origin=Float3{at(face+sign*.023,middle+band*.3,curb+.36)};
+					for (auto& v : tape.vertices) { v.pos+=origin; }
+					MeshGeometry::appendMeshData(meshes[Yellow],tape);
+				}
+				box(Yellow,face-sign*.83,middle,curb+.72,1.66,.075,1.62);
+				for (double side : {-1.,1.})
+				{
+					const double x=middle+side*.74;
+					box(Yellow,face-sign*2.05,x,curb,.16,1.12,.16);
+					box(Paint,face-sign*2.05,x,curb+.76,.18,.14,.18);
+				}
 			}
 		}
 
@@ -77,6 +222,42 @@ namespace
 			const auto* boothIsland = lane.exit ? islandAt(lane.left + lane.width, true) : islandAt(lane.left, false);
 			const auto* farIsland = lane.exit ? islandAt(lane.left, false) : islandAt(lane.left + lane.width, true);
 			const bool etc = lane.kind != ExpresswayCrossSection::TollLaneKind::General;
+			// 旧セーブの一般レーンは収受設備だけがあり、道路には走行用の車線がない。
+			const bool open=booths.lanes.any([&](const Lane& l)
+			{
+				return l.op==OpState::Open && (l.dir==LaneDir::Forward)==lane.exit && Abs(l.centerAt(.5f)-middle)<.25;
+			});
+			const double run=lane.exit ? Toll::kExitUpstream : Toll::kEntranceUpstream;
+			const double end=lane.exit ? Toll::kExitDownstream : Toll::kEntranceDownstream;
+			if (lane.kind==ExpresswayCrossSection::TollLaneKind::EtcOnly)
+			{
+				box(Etc,-travel*(run+2.6)*.5,middle,.036,run-1.4,.012,2.7);
+			}
+			for (const double side : {-1.,1.})
+			{
+				box(Paint,travel*(end-run)*.5,middle+side*(lane.width*.5-.17),.048,run+end,.014,.14);
+			}
+			// 島の終端から次のすり付けまでにも車線の中心が分かるよう、短い破線を残す。
+			const double limit=lane.exit ? Toll::kEntranceUpstream : Toll::kExitUpstream;
+			for (const double side : {-1.,1.})
+			{
+				const double lateral=middle+side*(lane.width*.5-.17);
+				for (double d=end+1.5;d<limit-.5;d+=4.)
+				{
+					const double len=Min(2.15,limit-d);
+					box(Paint,travel*(d+len*.5),lateral,.047,len,.012,.14);
+				}
+			}
+			// 通過可否を屋根の車線表示と同じ中心線上に示す。
+			const double light=-travel*(halfCanopy+.18);
+			box(Frame,light,middle,clearance-.45,.26,.43,1.02);
+			for (int n=-3;n<=3;++n)
+			{
+				const double baseY=open ? clearance-.405+Abs(n)*.045 : clearance-.27+n*.045;
+				box(open ? SignalGreen : CushionRed,light-travel*.14,middle+n*.064,baseY,.035,.082,.083);
+				if (!open && n!=0) { box(CushionRed,light-travel*.14,middle+n*.064,clearance-.27-n*.045,.035,.082,.083); }
+			}
+			if (open) { box(SignalGreen,light-travel*.14,middle,clearance-.35,.035,.26,.085); }
 			if (boothIsland)
 			{
 				const double islandMiddle = boothIsland->left + boothIsland->width * .5;
@@ -85,23 +266,33 @@ namespace
 				box(Glass, 0, islandMiddle, curb + 1.0, 2.5, 1.1, 1.64);
 				box(Glass, 0, islandMiddle, curb + 1.0, 2.84, 1.1, 1.2);
 				box(Roof, 0, islandMiddle, curb + 2.5, 3.2, .18, 2.0);
+				for (const double side : {-1.,1.})
+				{
+					box(Steel,side*.68,islandMiddle,curb+.96,.065,1.23,1.68);
+					box(Steel,side*1.44,islandMiddle,curb+1.54,.08,.065,1.37);
+					box(General,0,islandMiddle+side*.816,curb+.67,2.8,.18,.04);
+					box(Frame,0,islandMiddle+side*.85,curb+.96,2.78,.08,.16);
+				}
+				box(Frame,0,islandMiddle,curb+.04,2.83,.2,1.63);
+				box(Downlight,-travel*1.43,islandMiddle,curb+2.24,.1,.11,1.25);
 				// 路側表示器（「↑ETC」を示す表示板）: ブースの手前の島の上、運転者の目の高さ。
 				if (etc)
 				{
 					const double display = -travel * 7.0;
 					box(Steel, display, islandMiddle, curb, .1, 1.2, .1);
 					box(Frame, display, islandMiddle, curb + 1.2, .2, .45, .6);
-					box(SignalGreen, display - travel * .11, islandMiddle, curb + 1.3, .02, .25, .45);
-					// 発進制御機（開閉バー）: ブースの先に筐体、腕は黄黒の縞で車線を塞ぐ。
-					const double gate = travel * 2.6;
-					box(Housing, gate, islandMiddle, curb, .5, 1.05, .45);
-					const double armStart = lane.exit ? lane.left + lane.width : lane.left;
-					const double direction = lane.exit ? -1.0 : 1.0;
-					for (int stripe = 0; stripe < 6; ++stripe)
-					{
-						const double from = armStart + direction * (.1 + stripe * .45);
-						box(stripe % 2 == 0 ? Yellow : Black, gate, from + direction * .225, .85, .08, .1, .45);
-					}
+					box(open ? SignalGreen : CushionRed, display - travel * .11, islandMiddle, curb + 1.3, .02, .25, .45);
+				}
+				// 通行中はバーを島内に上げ、閉鎖中のレーンだけを横棒で塞ぐ。
+				const double gate=travel*3.15, pivot=islandMiddle-travel*.72;
+				box(Housing,gate,pivot,curb,.46,1.1,.38);
+				box(Frame,gate,pivot,curb+.98,.51,.24,.41);
+				for (int stripe=0;stripe<8;++stripe)
+				{
+					const auto color=stripe%2 ? Paint : CushionRed;
+					const double d=.19+stripe*.38;
+					if (open) { box(color,gate,pivot,curb+1.02+d,.12,.38,.11); }
+					else { box(color,gate,pivot-travel*d,curb+1.06,.12,.11,.38); }
 				}
 			}
 			// 一般・ETC/一般レーンはブースの横に停止線。
@@ -113,7 +304,8 @@ namespace
 				const double post = farIsland->left + farIsland->width * .5;
 				box(Steel, nose, post, curb, .14, 2.8, .14);
 				box(Frame, nose, post, curb + 2.6, .3, .55, .55);
-				box(SignalGreen, nose - travel * .16, post, curb + 2.7, .02, .35, .35);
+				box(open ? SignalGreen : CushionRed,nose-travel*.16,post,curb+2.72,.035,.29,.29);
+				box(Black,nose-travel*.24,post,curb+3.14,.46,.055,.62);
 			}
 			// ETC 路側アンテナ: 屋根の進入側の梁から車線の上に吊る（一般レーンはなし）。
 			if (etc)
@@ -129,9 +321,15 @@ namespace
 		for (const double end : { -1.0, 1.0 })
 		{
 			box(Fascia, end * (halfCanopy - .08), canopyMid, clearance, .16, fasciaHeight, canopyWidth);
+			box(General,end*halfCanopy,canopyMid,clearance,.075,.16,canopyWidth);
+			box(Downlight,end*halfCanopy,canopyMid,clearance+.16,.065,.045,canopyWidth);
 			box(Steel, end * (halfCanopy - .06), canopyMid, roofTop - .32, .2, .14, canopyWidth + .02);
 			const double side = end < 0 ? canopyLeft : canopyRight;
 			box(Fascia, 0, side - end * .08, clearance, Toll::kCanopyLength, fasciaHeight, .16);
+		}
+		for (double x=canopyLeft+.4;x<canopyRight-.1;x+=1.18)
+		{
+			box(Steel,0,x,roofTop,Toll::kCanopyLength-.24,.085,.064);
 		}
 		for (double lateral = canopyLeft + 1.5; lateral < canopyRight - 1.0; lateral += 3.0)
 		{
@@ -140,7 +338,14 @@ namespace
 		for (const auto& island : layout.islands)
 		{
 			const double middle = island.left + island.width * .5;
-			for (const double along : { -4.8, 4.8 }) { box(Steel, along, middle, curb, .45, clearance + .2 - curb, .45); }
+			for (const double along : {-4.8,4.8})
+			{
+				box(Steel,along,middle,curb,.45,clearance+.2-curb,.45);
+				box(Frame,along,middle,curb,.65,.51,.65);
+				box(Yellow,along,middle,curb+.51,.49,.11,.49);
+				box(Steel,along,middle,clearance-.21,.66,.42,2.05);
+			}
+			box(Steel,0,middle,clearance-.17,Toll::kCanopyLength,.36,.5);
 		}
 
 		// ---- 広場の高所照明（料金所幅の半分以上の高さ）: 両側の防護柵の外 ----
@@ -290,7 +495,8 @@ Array<RoadRenderer::FacilityMesh> RoadRenderer::buildFacilityMeshes(const RoadNe
 		base.y = RoadGeometry::furnitureBaseY(edge, curve->positionAt(arc), edge.usesDesignHeight() ? curve->positionAt(arc).y : terrain);
 		if (object.type == RoadObjectType::TollGate)
 		{
-			appendTollGate(meshes, base, tangent);
+			appendTollGuidance(meshes,network,edge,world);
+			appendTollGate(meshes,base,tangent,edge);
 		}
 		else if (object.type == RoadObjectType::ServiceArea)
 		{
