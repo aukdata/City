@@ -215,84 +215,17 @@ struct SignalPhaseDef {
 2. **追い越し（任意）**: 前方車両が遅い場合の追い越し。経路駆動と逆方向への車線変更は禁止
 3. **キープレフト（任意）**: 必要車線変更がなく追い越しも不要な場合、左寄せ
 
-### 経路駆動車線変更（先読み）
+### 分岐への準備
 
-車両は現在走行中エッジ上で、`routeWaypoints[routeIdx]` の次のウェイポイント（**1 waypoint 先**）が要求する車線 = `targetLane` を常に把握する。
+次の区間から最大6区間、走行速度または制限速度の10秒分（最低75m）を目安に接続を逆にたどる。短い区間の先に専用車線があれば手前から一車線ずつ寄せる。並行して走れる継ぎ目では現在の車線を優先する。
 
-`targetLane` の決定手順:
+### 車間と移動量
 
-```
-次ウェイポイント wp = routeWaypoints[routeIdx]
-候補 = node.laneConnections を走査して
-  { conn | conn.fromEdgeId == currentEdge
-        && conn.toEdgeId   == wp.edgeId
-        && conn.toLaneIndex == wp.laneIndex }
-候補のうち、現在車線 currentLane に最も近い conn.fromLaneIndex を targetLane とする
-（完全一致があればそれ、なければ |fromLaneIndex - currentLane| が最小のもの）
-```
+経路変更、追い越し、左車線への復帰には同じ確認を行う。隣接車線が通行可能で同方向であり、前後の車とのバンパー間隔に、速度に応じた車間と移動中に詰まる距離・制動距離の余裕がある場合だけ開始する。分岐が近くても安全余裕や所要時間は縮めない。
 
-**先読み範囲は 1 waypoint まで**。複数先を見ない理由はグラフが車線ノード単位で構築されているので総合コストに反映済みであること。
+移動には速度に応じて3.2〜5秒以上、走行距離にして16m以上を使う。両車線に車体を予約して両方の先行車に追従する。移動の進捗と描画の向きは同じ補間速度を使い、停車中は横にも進まない。
 
-### 緊急度（urgency）モデル
-
-残り距離に応じて車線変更の切迫度を計算する。
-
-```
-d            = エッジ終端までの残り距離 [m]
-needed       = |currentLane - targetLane|   // 必要な車線変更回数
-kLaneChangePerNeedDist = 60.0f              // 1 車線変更あたりの余裕距離 [m]
-
-urgency = clamp01(1 - d / (needed * kLaneChangePerNeedDist))
-  // d が needed * 60m 以上 → urgency = 0 （余裕）
-  // d が 0 付近           → urgency = 1 （ギリギリ）
-  // d が不足              → urgency > 1 （距離不足）
-```
-
-`needed == 0` のとき urgency は定義せず、経路駆動変更は発動しない（追い越し・キープレフトのみ）。
-
-### urgency に応じた挙動（段階的緩和 = 強引モード）
-
-| urgency 範囲 | 挙動 |
-|---|---|
-| 0.0 ～ 0.3 | 通常の安全基準 (`isLaneChangeSafe` デフォルト) で試行。ギャップが無ければ待機 |
-| 0.3 ～ 0.7 | 安全マージン（`s0`・`T`）を段階的に縮小して試行 |
-| 0.7 ～ 1.0 | **強引モード**: 安全チェックをスキップして割り込む。自車は軽減速、ターゲット車線の後続車は既存 IDM により急減速で受け入れ |
-| 1.0 超 | 強制スイッチ: `location = ChangingLane` に即座遷移。周囲車両は IDM が自然に反応（一時的に車体が重なって見えても許容） |
-
-強引モードの実装原則:
-- 既存 IDM（追従モデル）を一切改造しない
-- 「割り込み挿入 → 後続車が次フレームから新しい前車として自車を追従 → 急減速」という自然な連鎖で譲り合いを表現
-- 割り込まれた後続車が一時的に安全距離を下回っても、IDM の強いブレーキ項が距離を回復する
-
-### 追い越し・キープレフト（気まぐれ車線変更の統合）
-
-経路駆動車線変更が不要（`needed == 0`）な場合に限り、以下を発動する:
-
-- **追い越し**: 前方車両の速度が `currentSpeedLimit * 0.7` 未満かつ右車線が空いていれば右へ車線変更
-- **キープレフト**: 追い越しも不要なら左車線が空いていれば左へ車線変更
-
-**禁止条件**:
-- 経路駆動による `targetLane` と逆方向への気まぐれ変更は禁止（例: `targetLane` が左側なのに追い越しで右へ行くのは NG）
-- 交差点手前 `kNoLaneChangeNearIntersection`（仮 20m）以内での気まぐれ変更は禁止
-- 強引モード発動中は気まぐれ変更の判定をスキップ
-
-### 実行フロー（共通）
-
-1. `location = ChangingLane`, `laneFrom = currentLane`, `laneTo = targetLane`
-2. 毎フレーム `blendWeight += dt / changeDuration`
-3. 位置は `lerp(laneFrom.posAt(arc), laneTo.posAt(arc), blend)`
-4. `blendWeight >= 1.0` で `location = OnLane`, `laneIndex = laneTo`
-
-### 車線整合性の保証条件
-
-経路先読み車線変更が正しく機能するには、経路探索側が以下を満たしている必要がある:
-
-1. 経路探索グラフの Transition 辺は `RoadNode.laneConnections` に実在する接続にのみ張られていること（`08_pathfinding_spec.md` 参照）
-2. `routeWaypoints` の `laneIndex` は `RoadNode.laneConnections` を使って辿れる車線のみを含むこと
-
-これが保証されていない場合、車両は「物理的に行けない車線」に誘導されフォールバック（テレポート）が多発する。
-
----
+分岐を逃した場合は現車線から接続する別の車線を優先する。予定の道へ進めない場合は通行できる接続から交差点を抜けた後で再探索する。
 
 ## 8. Active / Dormant モード
 
@@ -391,7 +324,7 @@ Array<LaneConnection> laneConnections;  ///< この交差点の車線接続リ�
 | E | 信号機の Connection ベース制御 | 実装済み（§6） |
 | F | 経路探索との統合（Waypoint に Connection を含める） | 部分実装（transitToNextWaypoint 内で Connection を自動検索） |
 | G | **経路探索の車線整合性修正**: `TrafficGraph::rebuild()` の Transition 辺を `RoadNode.laneConnections` に実在するものだけに制限。`classifyTurn()` ヘルパー（45° ルール）を `TrafficCommon.hpp` に実装 | 未実装 |
-| H | **経路駆動車線変更（先読み + 強引モード）**: 1 waypoint 先の `targetLane` を計算、urgency モデルで段階的緩和、気まぐれ変更を経路駆動に統合 | 未実装 |
+| H | 分岐の先読みと前後車の速度を考慮した車線変更 | 実装済み |
 | I | **信号の LaneConnection 単位化**: `SignalPhaseDef.greenEdgeIds` → `greenConnectionIds`。`TrafficLight::isGreen(connectionId)`。`subLampStates` 廃止してフェーズから描画自動導出 | 実装済み |
 | J | **信号編集 UI の LaneConnection 対応**: `signal_edit` パネルで旋回パス Bezier を可視化、LaneConnection ごとの青/赤トグル | 実装済み（歩行者制御の UI は対象外） |
 

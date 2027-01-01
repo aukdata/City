@@ -73,8 +73,8 @@ Optional<Vehicle> VehiclePose::resolve(const Vehicle& vehicle,const RoadNetwork&
 		if (InRange(lane,0,static_cast<int>(edge->lanes.size())-1) && edge->lanes[lane].dir==LaneDir::Backward) { tangent=-tangent; }
 		if (changing && !tangent.isZero())
 		{
-			const double rate=TrafficConfig::laneChangeProgressRate(vehicle.laneChangeBlend)/Max(.1,static_cast<double>(vehicle.laneChangeDuration));
-			tangent=tangent.normalized()*Max(1.0,static_cast<double>(vehicle.speed))+Vec3{lateral.x,0,lateral.z}*rate;
+			const double rate=TrafficConfig::laneChangeProgressRate(vehicle.laneChangeBlend)*TrafficConfig::laneChangeRate(vehicle.speed,vehicle.laneChangeDuration);
+			tangent=tangent.normalized()*Max(.1,static_cast<double>(vehicle.speed))+Vec3{lateral.x,0,lateral.z}*rate;
 		}
 		designed=edge->usesDesignHeight();
 	}

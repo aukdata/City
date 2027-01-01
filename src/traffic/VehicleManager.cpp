@@ -394,7 +394,7 @@ Array<SimRequest> VehicleManager::collectRequests()
 
 namespace
 {
-	int findRouteTargetLane(const Vehicle& v, const SimGraph& simGraph);
+	int findRouteTargetLane(const Vehicle& v, const SimGraph& simGraph, int projected=-1);
 }
 
 void VehicleManager::update(double dt, GameTime gameNow,
@@ -474,7 +474,7 @@ void VehicleManager::update(double dt, GameTime gameNow,
 		if (timed) { lcTotal += toMs(Clock::now() - laneStart) * kTimingStride; }
 		if (v.location == VehicleLocation::ChangingLane)
 		{
-			v.laneChangeBlend += static_cast<float>(dt) / Max(.1f, v.laneChangeDuration);
+			v.laneChangeBlend += static_cast<float>(dt)*laneChangeRate(v.speed,v.laneChangeDuration);
 			if (v.laneChangeBlend >= 1)
 			{
 				v.currentLane = v.laneTo; v.location = VehicleLocation::OnLane;
@@ -493,7 +493,7 @@ void VehicleManager::update(double dt, GameTime gameNow,
 			recordCompletedTrip(v, gameNow);
 			v.currentEdge = -1;
 		}
-		else if (v.routeWaypoints.isEmpty() && !v.routeRequested
+		else if (v.routeWaypoints.isEmpty() && !v.routeRequested && v.location!=VehicleLocation::OnConnection
 			&& v.state == VehicleState::Moving)
 		{
 			requestRoute(v, simGraph);
@@ -1123,7 +1123,7 @@ namespace
 	/// @brief 経路の次ウェイポイントが要求する車線（targetLane）を返す
 	/// @details 詳細は plan/19_vehicle_movement_spec.md §7 参照。
 	/// @return 必要な fromLaneIndex (-1 = 経路駆動車線変更不要 / 必要情報なし)
-	int findRouteTargetLane(const Vehicle& v, const SimGraph& simGraph)
+	int findRouteTargetLane(const Vehicle& v, const SimGraph& simGraph, int projected)
 	{
 		const RouteWaypoint* wp = findNextDifferentWaypoint(v);
 		if (!wp) return -1;
@@ -1135,23 +1135,57 @@ namespace
 		const auto* node = simGraph.getNode(exitNId);
 		if (!node) return -1;
 
-		// 候補のうち conn.fromLaneIndex が現在車線に最も近いものを選ぶ
-		int bestFromLane = -1;
-		int bestDelta    = 1 << 20;
-		for (const auto& conn : node->laneConnections)
+		// 次区間が短いときは、さらに先の分岐や右左折に入れる車線から逆にたどる。
+		// 並行車線のまま継ぎ目を越せる場合は経路探索が偶然選んだ車線に寄せない。
+		const float horizon=Max(75.f,Max(v.speed,edge->speedLimit/3.6f)*10);
+		float length=0;
+		const auto* last=wp;
+		while (last+1<v.routeWaypoints.data()+v.routeWaypoints.size() && last-wp<5)
 		{
-			if (conn.fromEdgeId  != v.currentEdge) continue;
-			if (conn.toEdgeId    != wp->edgeId)    continue;
-			if (conn.toLaneIndex != wp->laneIndex) continue;
-
-			const int delta = std::abs(conn.fromLaneIndex - v.currentLane);
-			if (delta < bestDelta)
-			{
-				bestDelta    = delta;
-				bestFromLane = conn.fromLaneIndex;
-			}
+			const auto* next=simGraph.getEdge(last->edgeId);
+			if (!next || (length+=next->length)>horizon) { break; }
+			++last;
 		}
-		return bestFromLane;
+		int target=last->edgeId==v.goalEdgeId ? v.goalLane : -1;
+		for (const auto* step=last;;--step)
+		{
+			const auto* source=step==wp ? edge : simGraph.getEdge((step-1)->edgeId);
+			if (!source) { return -1; }
+			const int lane=step==wp ? (projected>=0 ? projected : v.currentLane) : (step-1)->laneIndex;
+			const auto* joint=step==wp ? node : simGraph.getNode(isForwardLane(*source,lane) ? source->nodeB : source->nodeA);
+			if (!joint) { return -1; }
+			int best=-1,score=INT_MAX;
+			for (const auto& c : joint->laneConnections)
+			{
+				if (c.fromEdgeId!=source->id || c.toEdgeId!=step->edgeId || !TrafficSpawn::laneOpen(*source,c.fromLaneIndex)) { continue; }
+				const int cost=(target>=0 ? 16*Abs(target-c.toLaneIndex) : 0)+Abs(c.fromLaneIndex-lane);
+				if (cost<score) { best=c.fromLaneIndex; score=cost; }
+			}
+			if (step==wp) { return best; }
+			if (best==lane && target<0)
+			{
+				// この先も並行して進める限り、探索時の仮の車線番号を戻り先にしない。
+				const auto choices=std::count_if(joint->laneConnections.begin(),joint->laneConnections.end(),[&](const auto& c)
+				{
+					return c.fromEdgeId==source->id && c.toEdgeId==step->edgeId && c.fromLaneIndex!=lane;
+				});
+				if (choices) { continue; }
+			}
+			target=best;
+		}
+	}
+
+	/// @brief 希望車線を逃しても、現車線から物理的につながる経路しか選ばない。
+	const LaneConnection* connectedTurn(const Vehicle& v,const SimGraph::Node& node,const RouteWaypoint& wp)
+	{
+		const LaneConnection* alternate=nullptr;
+		for (const auto& c : node.laneConnections)
+		{
+			if (c.fromEdgeId!=v.currentEdge || c.fromLaneIndex!=v.currentLane || c.toEdgeId!=wp.edgeId) { continue; }
+			if (c.toLaneIndex==wp.laneIndex) { return &c; }
+			if (!alternate || Abs(c.toLaneIndex-wp.laneIndex)<Abs(alternate->toLaneIndex-wp.laneIndex)) { alternate=&c; }
+		}
+		return alternate;
 	}
 
 	/// @brief 信号判定用に、車両がこの先使う LaneConnection を経路から特定する
@@ -1162,15 +1196,8 @@ namespace
 		const RouteWaypoint* wp = findNextDifferentWaypoint(v);
 		if (!wp) return -1;
 
-		for (const auto& conn : node.laneConnections)
-		{
-			if (conn.fromEdgeId   == v.currentEdge
-			    && conn.fromLaneIndex == v.currentLane
-			    && conn.toEdgeId    == wp->edgeId
-			    && conn.toLaneIndex == wp->laneIndex)
-				return conn.id;
-		}
-		return -1;
+		const auto* turn=connectedTurn(v,node,*wp);
+		return turn ? turn->id : -1;
 	}
 
 	/// @brief 出口ノード ID を求める
@@ -1194,20 +1221,32 @@ bool VehicleManager::transitToNextWaypoint(Vehicle& v, const SimGraph& simGraph,
 		{
 			const int exitNId = getExitNodeId(v, *edge);
 			const RoadNode* node = network.getNode(exitNId);
-			if (node)
+			const auto* joint=simGraph.getNode(exitNId);
+			if (node && joint && !joint->laneConnections.isEmpty())
 			{
-				for (const auto& conn : node->laneConnections)
+				const auto* turn=connectedTurn(v,*joint,wp);
+				if (!turn)
 				{
-					if (conn.fromEdgeId == v.currentEdge && conn.fromLaneIndex == v.currentLane
-						&& conn.toEdgeId == wp.edgeId && conn.toLaneIndex == wp.laneIndex)
+					// 出口を逃した車は現車線の進路を保ち、交差点を出てから目的地へ再探索。
+					// 横の車線へ直接飛ぶことも、分岐の先端で急停止して待ち続けることもしない。
+					for (const auto& c : joint->laneConnections)
 					{
-						float waitArc;
-						if (!canEnter(*node, conn, v, simGraph, network, waitArc)) { --v.routeIdx; v.speed = 0; return false; }
-						v.rightTurnWaitArc = waitArc;
-						enterConnection(v, exitNId, conn.id, jointCruiseSpeed(v.type, *node, conn, simGraph, network, 1).has_value()); m_laneTraffic.reserveConnection(v);
-						return true;
+						const auto* next=simGraph.getEdge(c.toEdgeId);
+						if (const auto* light=getTrafficLight(exitNId); light && !light->isGreen(c.id)) { continue; }
+						if (c.fromEdgeId!=v.currentEdge || c.fromLaneIndex!=v.currentLane || !next
+							|| simGraph.restEntrances.contains(c.toEdgeId) || !TrafficSpawn::laneOpen(*next,c.toLaneIndex)) { continue; }
+						turn=&c;
+						if (classifyTurn(simGraph,c)==TurnType::Straight) { break; }
 					}
 				}
+				if (!turn) { --v.routeIdx; v.speed=0; return false; }
+				float waitArc;
+				if (!canEnter(*node,*turn,v,simGraph,network,waitArc)) { --v.routeIdx; v.speed=0; return false; }
+				if (turn->toEdgeId!=wp.edgeId) { v.routeWaypoints.clear(); v.routeIdx=0; }
+				v.rightTurnWaitArc=waitArc;
+				enterConnection(v,exitNId,turn->id,jointCruiseSpeed(v.type,*node,*turn,simGraph,network,1).has_value());
+				m_laneTraffic.reserveConnection(v);
+				return true;
 			}
 		}
 
@@ -1328,96 +1367,59 @@ void VehicleManager::tryLaneChange(Vehicle& v, const SimGraph& simGraph, const R
 	const float cutoff = road ? (fwdLane ? road->cutoffB : road->cutoffA) : 0.f;
 	const float distToExit = Max(0.f, (fwdLane ? edge->length - v.arcPos : v.arcPos) - cutoff);
 
-	// ===== 1. 経路駆動: targetLane を計算 =====
-	const int routeTargetLane = v.goalArc >= 0 && v.currentEdge == v.goalEdgeId
-		? v.goalLane : routedLane;
-	const int routeNeeded = (routeTargetLane >= 0 && routeTargetLane != v.currentLane)
-		? std::abs(routeTargetLane - v.currentLane)
-		: 0;
-
-	// 車線変更を確定する小ヘルパー（経路駆動・気まぐれ共通）
-	// 横移動は速度に応じた時間（高速道路では約 4 秒）をかける。区間の終わりまでに収まらないときは、
-	// 経路上どうしても必要な変更だけ時間を縮めて行い、気まぐれの変更は見送る。
-	auto beginLaneChange = [&](int targetLane, bool mayShorten) -> bool
+	const bool goal=v.goalArc>=0 && v.currentEdge==v.goalEdgeId;
+	const int wanted=goal ? v.goalLane : routedLane;
+	const float room=goal ? Min(distToExit,(v.goalArc-v.arcPos)*(fwdLane?1.f:-1.f)) : distToExit;
+	if (v.speed<1.f || room<20.f || v.state!=VehicleState::Moving) { return; }
+	const float duration=laneChangeDuration(v.speed);
+	// 加速中でも切り口より前で横移動が終わる長さを確保。低速では進んだ距離で補間する。
+	const float fastest=Max(v.speed,Min(baseParams.v0,v.speed+baseParams.aMax*duration));
+	const float distance=Max(16.f,duration*fastest);
+	if (room<distance+5.f) { return; }
+	const auto current=m_laneTraffic.neighbors(v.currentEdge,v.currentLane,v.arcPos,fwdLane,v.id);
+	const float length=static_cast<float>(TrafficSpawn::vehicleLength(v.type));
+	const auto gap=[&](const LaneVehicleIndex::Occupant& other)
 	{
-		float duration = laneChangeDuration(v.speed);
-		const float room = distToExit - 5.0f;
-		if (v.speed > .5f && duration * v.speed > room)
+		return Abs(other.arc-v.arcPos)-(other.length+length)*.5f;
+	};
+	const auto begin=[&](int target)
+	{
+		if (!TrafficSpawn::laneOpen(*edge,target) || isForwardLane(*edge,target)!=fwdLane) { return false; }
+		if (wanted==v.currentLane && findRouteTargetLane(v,simGraph,target)!=target) { return false; }
+		const auto pair=m_laneTraffic.neighbors(v.currentEdge,target,v.arcPos,fwdLane,v.id);
+		// 双方のバンパー間で判定する。接近している間に縮む距離と、速度差を解消する制動距離を確保。
+		const auto safe=[&](float actual,float follower,float leader)
 		{
-			if (!mayShorten) { return false; }
-			duration = Max(kLaneChangeShortestDuration, room / v.speed);
-		}
-		v.laneChangeDuration = duration;
-		v.location = VehicleLocation::ChangingLane;
-		v.laneFrom = v.currentLane;
-		v.laneTo   = targetLane;
-		v.laneChangeBlend = 0.0f;
-		m_laneTraffic.reserve(v, targetLane);
+			const float closing=Max(0.f,follower-leader);
+			const float reserve=baseParams.s0+baseParams.T*follower;
+			return actual >= reserve+Max(duration*closing,closing*closing/(2*baseParams.b));
+		};
+		if (pair.front && !safe(gap(*pair.front),v.speed,pair.front->speed)) { return false; }
+		const float slow=current.front ? Min(current.front->speed,v.speed) : v.speed;
+		if (pair.rear && !safe(gap(*pair.rear),pair.rear->speed,slow)) { return false; }
+		v.laneChangeDuration=duration;
+		v.location=VehicleLocation::ChangingLane;
+		v.laneFrom=v.currentLane; v.laneTo=target; v.laneChangeBlend=0;
+		m_laneTraffic.reserve(v,target);
 		return true;
 	};
-
-	// ===== 2. 経路駆動車線変更（urgency モデル + 段階的緩和 = 強引モード） =====
-	if (routeNeeded > 0)
+	if (wanted>=0 && wanted!=v.currentLane)
 	{
-		// 経路に必要な車線へ間に合わせることを最優先し、出口が近いほど
-		// 安全余裕を段階的に緩めてでも寄せに行く。
-		const float spaceNeeded = static_cast<float>(routeNeeded) * kLaneChangePerNeedDist;
-		const float urgency     = 1.0f - distToExit / spaceNeeded;
-		const int   targetLane  = v.currentLane + ((routeTargetLane > v.currentLane) ? +1 : -1);
-
-		// urgency kUrgencyRelaxStart 〜 kUrgencyAggressive: マージンを段階的に縮小して試行
-		IDMParams params = baseParams;
-		if (urgency >= kUrgencyRelaxStart)
-		{
-			const float t     = (urgency - kUrgencyRelaxStart) / (kUrgencyAggressive - kUrgencyRelaxStart);
-			const float scale = Math::Lerp(1.0f, kUrgencyMinScale, t);
-			params.s0 *= scale;
-			params.T  *= scale;
-		}
-
-		float frontGap, rearGap;
-		m_laneTraffic.measureGaps(v.id, v.currentEdge, targetLane,
-		            v.arcPos, fwdLane, frontGap, rearGap);
-		if (isLaneChangeSafe(*edge, targetLane, fwdLane, frontGap, rearGap, params))
-			beginLaneChange(targetLane, true);
-		// 経路駆動を試みた場合はここで終了（気まぐれ変更には進まない）
+		begin(v.currentLane+(wanted>v.currentLane ? 1 : -1));
 		return;
 	}
-
-	if (v.goalArc >= 0 && v.currentEdge == v.goalEdgeId) { return; }
-	// ===== 3. 経路駆動不要: 気まぐれ車線変更（追い越し / キープレフト） =====
-	if (!RandomBool(kLaneChangeProbability)) return;
-	if (distToExit < kLaneChangeMinExitDist) { return; }
-	// 既に進路に合う車線にいる場合は、追い越した後で元の車線に戻れる距離も残す。
-	if (routeTargetLane == v.currentLane)
+	if (goal || room<distance+kLaneChangeMinExitDist) { return; }
+	const int left=fwdLane ? -1 : 1;
+	// 戻った先で直ちに同じ車を追い越すことのないよう、先行車の速度も見る。
+	const auto slower=[&](const LaneVehicleIndex::Neighbors& lane)
 	{
-		const float speed = Max(v.speed, baseParams.v0);
-		const float change = laneChangeDuration(speed) * speed;
-		if (distToExit < change + Max(change, kLaneChangePerNeedDist) + kLaneChangeMinExitDist) { return; }
-	}
-
-	// 経路制約がない時だけ、追い越しやキープレフトで交通流をばらけさせる。
-	float frontGapCurrent = 1e9f, rearGapDummy = 1e9f;
-	m_laneTraffic.measureGaps(v.id, v.currentEdge, v.currentLane,
-	            v.arcPos, fwdLane, frontGapCurrent, rearGapDummy);
-
-	auto tryTarget = [&](int targetLane) -> bool
-	{
-		float frontGap, rearGap;
-		m_laneTraffic.measureGaps(v.id, v.currentEdge, targetLane,
-		            v.arcPos, fwdLane, frontGap, rearGap);
-		if (!isLaneChangeSafe(*edge, targetLane, fwdLane, frontGap, rearGap, baseParams))
-			return false;
-		return beginLaneChange(targetLane, false);
+		return lane.front && lane.front->speed+2.f<baseParams.v0
+			&& gap(*lane.front)<baseParams.s0+baseParams.T*v.speed+duration*Max(1.f,v.speed-lane.front->speed);
 	};
-
-	// キープレフト優先（左へ）
-	if (v.currentLane > 0 && tryTarget(v.currentLane - 1))
-		return;
-
-	// 追い越し: 前方が詰まっていれば右へ
-	if (frontGapCurrent < baseParams.s0 * kRightLaneGapMultiplier)
-		tryTarget(v.currentLane + 1);
+	const int keep=v.currentLane+left;
+	if (TrafficSpawn::laneOpen(*edge,keep) && !slower(m_laneTraffic.neighbors(v.currentEdge,keep,v.arcPos,fwdLane,v.id))
+		&& begin(keep)) { return; }
+	if (slower(current) && RandomBool(kLaneChangeProbability)) { begin(v.currentLane-left); }
 }
 
 // ===== 信号機 =====

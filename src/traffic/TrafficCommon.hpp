@@ -15,11 +15,14 @@ namespace TrafficConfig
 
 	// ── 車線変更 ──
 	constexpr float kLaneChangeProbability  = 0.01f;  ///< フレームあたり試行確率
-	constexpr float kLaneChangeMinDuration  = 1.5f;   ///< 低速時の車線変更時間 [s]
-	constexpr float kLaneChangeDurationPerSpeed = 0.09f; ///< 速度 1m/s あたりの追加時間 [s]（100km/h で約 4s・110m）
-	constexpr float kLaneChangeMaxDuration  = 4.5f;   ///< 車線変更時間の上限 [s]
-	constexpr float kLaneChangeShortestDuration = 0.8f; ///< 出口が迫るときに縮める下限 [s]
-	constexpr float kRightLaneGapMultiplier = 4.0f;   ///< 右車線変更 gap 閾値倍率
+	constexpr float kLaneChangeMinDuration = 3.2f;
+	constexpr float kLaneChangeDurationPerSpeed = .048f;
+	constexpr float kLaneChangeMaxDuration = 5.f;
+	/// @brief 渋滞で縦方向に進めない間は横移動も進めない。車体が真横へ滑るのを防ぐ。
+	inline float laneChangeRate(float speed,float duration)
+	{
+		return Min(1.f/Max(.1f,duration),Max(0.f,speed)/16.f);
+	}
 
 	// ── 速度低減 ──
 	constexpr float kConnectionSpeedFactor = 0.9f;  ///< 交差点進入時
@@ -69,12 +72,6 @@ namespace TrafficCommon
 	constexpr float kYieldDist      = 20.0f;  ///< 譲れ検出距離 [m]
 	constexpr float kStopSignWait   = 1.5f;   ///< 一時停止の待機時間 [game sec]
 	constexpr float kLaneChangeMinExitDist = 30.0f;  ///< 気まぐれ車線変更を行う出口までの最小距離 [m]
-	constexpr float kLaneChangePerNeedDist = 60.0f;  ///< 経路駆動車線変更: 1 車線変更あたりの余裕距離 [m]
-	// 経路駆動車線変更の urgency 閾値（plan/19_vehicle_movement_spec.md §7 参照）
-	constexpr float kUrgencyRelaxStart = 0.3f;  ///< これ以上で安全マージンを段階的に縮小開始
-	constexpr float kUrgencyAggressive = 0.7f;  ///< これ以上で強引モード（安全チェックスキップ）
-	constexpr float kUrgencyForce      = 1.0f;  ///< これを超えたら強制スイッチ（距離不足）
-	constexpr float kUrgencyMinScale   = 0.3f;  ///< 段階的緩和の安全マージン縮小下限
 	constexpr float kFreeFlowGap   = 500.0f;  ///< 前方車両が遠い場合のフリーフロー閾値 [m]
 
 	// ========== 車線判定 ==========
@@ -138,7 +135,7 @@ namespace TrafficCommon
 
 		return params.aMax * (
 			1.0f - vRatio * vRatio * vRatio * vRatio
-			- (sStar / safeGap) * (sStar / safeGap));
+			- (sStar / safeGap) * (sStar / safeGap));
 	}
 
 	/// @brief IDM 加速度を計算する [m/s^2]
@@ -222,24 +219,6 @@ namespace TrafficCommon
 			if (delta > 0.0f) outFrontGap = Min(outFrontGap, delta);
 			else              outRearGap  = Min(outRearGap, -delta);
 		}
-	}
-
-	/// @brief 車線変更先が安全かどうかを判定する
-	inline bool isLaneChangeSafe(const SimGraph::Edge& edge, int targetLane,
-	                             bool fwdLane, float frontGap, float rearGap,
-	                             const IDMParams& params)
-	{
-		if (targetLane < 0 || targetLane >= static_cast<int>(edge.lanes.size())) return false;
-		const Lane& tgt = edge.lanes[targetLane];
-		if (!(edge.isRoadbedBuilt() && (tgt.allows(TransportMode::Road) && (tgt.op == OpState::Open || tgt.op == OpState::Provisional))))
-			return false;
-		const LaneDir dir = fwdLane ? LaneDir::Forward : LaneDir::Backward;
-		if (tgt.dir != dir) return false;
-
-		constexpr float kDeltaVMax  = 15.0f;
-		const float safetyFront = params.s0 + 8.0f;
-		const float safetyRear  = params.s0 + params.T * kDeltaVMax + 8.0f;
-		return (frontGap >= safetyFront) && (rearGap >= safetyRear);
 	}
 
 	// ========== 旋回分類 (45° ルール) ==========
