@@ -44,7 +44,6 @@ GameScene::GameScene(const InitData& init)
 	m_trainNetwork.bind(&m_network);
 	m_trainManager.init(&m_trainNetwork);
 
-	m_roadRenderer.loadAssets();
 
 	m_sandboxActive = getData().sandboxMode;
 

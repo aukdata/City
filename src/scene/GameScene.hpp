@@ -108,6 +108,8 @@ private:
 	/// @details Loading 中は通常更新を止め、get() 後にメインスレッドで GPU 資源を準備する。
 	/// 破棄時にも完了を待ち、ワーカが参照するワールドの寿命を守る。
 	std::future<void> m_generationFuture;
+	std::function<void()> m_pendingLoadingPipeline;
+	bool m_loadingFrameDrawn = false;
 	bool m_buildingModelsPreloaded = false; ///< 建物模型は生成と並行して一度だけ読み込む。
 	bool m_singleConstructionActive = false; ///< 計画に属さない工事中の道路があるか。
 	std::atomic<bool> m_railReady{false};   ///< 生成スレッドが線路を確定し、以後は読むだけになった。

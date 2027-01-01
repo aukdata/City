@@ -40,11 +40,6 @@ void GameScene::initNewGame()
 {
 	m_worldRenderer.setWoodlandEnabled(getData().generation.enabled(GenerationOptions::Element::Trees));
 	// 新規ゲーム開始時は地形から建物配置までの生成パイプラインを非同期ロード段階へ載せる。
-	const auto initResult = MapGenerator::initWorld(getData().seed, m_world);
-	m_placeNames = std::move(initResult.placeNames);
-
-	m_world.reserveChunks();
-
 	const float worldCenter = WORLD_SIZE * 0.5f;
 	m_camera.setFocus(Vec3{ worldCenter, 0.0, worldCenter });
 
@@ -52,6 +47,10 @@ void GameScene::initNewGame()
 
 	startLoadingPhase(LoadingTask::NewGame, U"マップ生成中...", U"地形生成中", [this]()
 	{
+		auto initResult = MapGenerator::initWorld(getData().seed, m_world);
+		m_placeNames = std::move(initResult.placeNames);
+		m_world.reserveChunks();
+
 		using Element = GenerationOptions::Element;
 		const auto& options = getData().generation;
 		// どの段階に時間がかかったかを毎回残す。
@@ -213,7 +212,8 @@ void GameScene::startLoadingPhase(LoadingTask task, StringView title, StringView
 	m_genProgress.store(0.0f);
 	m_railReady = false;
 	m_railGeometryPreloaded = false;
-	m_generationFuture = std::async(std::launch::async, std::move(pipeline));
+	m_pendingLoadingPipeline = std::move(pipeline);
+	m_loadingFrameDrawn = false;
 	m_phase = GamePhase::Loading;
 }
 
@@ -265,6 +265,21 @@ bool GameScene::prepareNextLoadingAsset()
 
 void GameScene::updateLoading()
 {
+	if (m_pendingLoadingPipeline)
+	{
+		if (!m_loadingFrameDrawn)
+		{
+			drawLoadingScreen(0.f);
+			if (getData().captureCityRenders) { ScreenCapture::SaveCurrentFrame(U"generation_opening.png"); }
+			m_loadingFrameDrawn = true;
+			return;
+		}
+		m_roadRenderer.loadAssets();
+		auto pipeline = std::exchange(m_pendingLoadingPipeline, {});
+		m_generationFuture = std::async(std::launch::async, std::move(pipeline));
+		drawLoadingScreen(0.f);
+		return;
+	}
 	// Only consumed futures may leave this scene: the pipeline captures this.
 	if (m_loadingFailed && !m_generationFuture.valid())
 	{
