@@ -81,7 +81,11 @@ void registerMapTransportTests(TestRunner& runner)
 		{
 			if (node.id < 0 || node.attachments.size() != 1) { continue; }
 			const auto* edge = roads.getEdge(node.attachments.front().edgeId);
-			if (edge && edge->roadType == RoadType::Expressway && edge->lanes.size() >= 2 && OutsideConnections::borderDistance(node.position) < 60) { ends << node.position; }
+			if (!edge || edge->roadType != RoadType::Expressway) { continue; }
+			const bool external = edge->lanes.size() >= 2 && edge->length >= OutsideConnections::kMinimumEdgeLength
+				&& OutsideConnections::borderDistance(node.position) <= GenerationSettings::get().traffic_outsideBorderDistance;
+			context.expect(external, U"{}: motorway dead end at {}"_fmt(label, node.position));
+			if (external) { ends << node.position; }
 		}
 		double span = 0;
 		for (const auto& a : ends) for (const auto& b : ends) { span = Max(span, Vec2{ a.x - b.x, a.z - b.z }.length()); }
@@ -222,7 +226,7 @@ void registerMapTransportTests(TestRunner& runner)
 		}
 		context.expect(overheadExits == 0, U"{}: ordinary exits have their own roadside board, without a straight-ahead board beside it ({} on gantries)"_fmt(label, overheadExits));
 		context.expect(exitBoards >= 3 && upsideDown == 0, U"{}: destinations stand above the exit row ({} of {} inverted)"_fmt(label, upsideDown, exitBoards));
-		context.expect(notices >= 1 && noses == summary.interchanges * 2, U"{}: 2 km notices and one board at every exit nose ({} notices, {} noses, {} interchanges)"_fmt(label, notices, noses, summary.interchanges));
+		context.expect(notices >= 1 && noses == (summary.interchanges - summary.terminals) * 2, U"{}: 2 km notices and one board at every exit nose ({} notices, {} noses, {} interchanges)"_fmt(label, notices, noses, summary.interchanges));
 		context.expect(summary.services == 0 || restNoses > 0, U"{}: rest areas have P boards ({} noses, {} entrances)"_fmt(label, restNoses, restEntrances));
 		context.expect(summary.services == 0 || (restNotices > 0 && restEntrances > 0), U"{}: rest areas are announced with facility marks ({} notices, {} entrances)"_fmt(label, restNotices, restEntrances));
 		context.expect(summary.junctions == 0 || (junctionBoards >= 3 && junctionGantries >= 2), U"{}: junctions are announced on gantries ({} boards, {} overhead)"_fmt(label, junctionBoards, junctionGantries));

@@ -16,6 +16,7 @@ namespace ExpresswayNetwork
 	{
 		int lines = 0;
 		int interchanges = 0;
+		int terminals = 0; ///< IC のうち本線がそのまま料金所に至る終点。
 		int junctions = 0;
 		int services = 0;
 		int mainlineEdges = 0;

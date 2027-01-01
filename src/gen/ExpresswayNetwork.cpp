@@ -662,7 +662,7 @@ namespace
 	}
 
 	Optional<Carriageway> buildCarriageway(RoadNetwork& roads, const World& world, const Line& line, const Array<double>& stations,
-		int side, const HeightOffset& offset, Array<int>& created)
+		int side, const HeightOffset& offset, Array<int>& created, bool startBorder, bool endBorder)
 	{
 		Carriageway result;
 		result.side = side;
@@ -670,6 +670,21 @@ namespace
 		if (side < 0) { result.stations.reverse(); }
 		Array<Vec3> points;
 		for (const double s : result.stations) { points << carriagewayPoint(line, s, side, offset); }
+		// 外部接続は探索用の陸側余白を抜け、各車道の接線上で地図の縁まで走れるようにする。
+		const auto extend = [&](Vec3& p, Vec2 direction)
+		{
+			double reach = Math::Inf;
+			for (const auto& [axis, d] : { std::pair{p.x, direction.x}, std::pair{p.z, direction.y} })
+			{
+				if (Abs(d) > 1e-6) { reach = Min(reach, ((d > 0 ? WORLD_SIZE - .01 : .01) - axis) / d); }
+			}
+			if (reach > 0 && reach <= settings().expressway_nodeSpacing*.5)
+			{
+				p = lift(flat(p) + direction*reach, p.y);
+			}
+		};
+		if (startBorder) { extend(side > 0 ? points.front() : points.back(), -line.tangent(0)); }
+		if (endBorder) { extend(side > 0 ? points.back() : points.front(), line.tangent(line.length())); }
 		// 接線は隣の節点ではなく中心線の向きから取る。IC の分合流点で節点の間隔が不揃いでも曲率が跳ねない。
 		Array<CubicBezier> curves;
 		for (size_t i = 0; i + 1 < points.size(); ++i)
@@ -1732,6 +1747,7 @@ namespace
 		Array<Interchange> services;   ///< PA/SA（station・最寄りの町・名称）
 		Optional<Junction> branch;     ///< この路線から分かれる JCT（本線側）
 		bool startsAtJunction = false; ///< 支線。始点の上下線は高さを分ける
+		bool inland = false; ///< 海・山で地図端へ抜けられず、最後の IC で一般道に移る支線。
 		Carriageway forward, backward;
 		String name;
 		int number = 0;
@@ -2343,7 +2359,7 @@ namespace ExpresswayNetwork
 		return none;
 	}
 
-	Summary generate(uint64 seed, World& world, RoadNetwork& roads, const Array<MapGenerator::Settlement>& settlements)
+	static Optional<Summary> tryGenerate(uint64 seed, World& world, RoadNetwork& original, const Array<MapGenerator::Settlement>& settlements, bool allowBranch)
 	{
 		const Stopwatch timer{ StartImmediately::Yes };
 		const auto& c = settings();
@@ -2351,10 +2367,10 @@ namespace ExpresswayNetwork
 		if (!c.expressway_enabled || c.expressway_maximumLines <= 0 || settlements.isEmpty()) { return summary; }
 
 		// 既存道路の立体交差判定と土工の除外範囲は、高速道路を足す前の道路網で作る。
-		const TransportClearance crossings{ &roads, world };
-		const AvoidanceGrid avoid{ settlements, roads };
+		const TransportClearance crossings{ &original, world };
+		const AvoidanceGrid avoid{ settlements, original };
 		OccupiedGround occupied;
-		for (const auto& edge : roads.edges()) { if (edge.id >= 0 && edge.hasRoadLanes()) { if (const auto curve = roads.getBezier(edge.id)) { occupied.addCurve(*curve); } } }
+		for (const auto& edge : original.edges()) { if (edge.id >= 0 && edge.hasRoadLanes()) { if (const auto curve = original.getBezier(edge.id)) { occupied.addCurve(*curve); } } }
 
 		// 本線は必ず地図端から地図端へ抜け、IC を 1 つ以上持つ。成立しなければ通過点・着地点・勾配を緩めて計画し直す。
 		Array<Route> routes;
@@ -2383,7 +2399,7 @@ namespace ExpresswayNetwork
 			}
 
 			// ---- JCT: 本線から離れた町へ支線を出す（Y 型の片方向 JCT） ----
-			if (c.expressway_maximumLines >= 2 && !lastAttempt)
+			if (allowBranch && c.expressway_maximumLines >= 2 && !lastAttempt)
 			{
 				int target = -1; double farthest = c.expressway_junctionTargetDistance;
 				for (size_t i = 0; i < settlements.size(); ++i)
@@ -2456,13 +2472,15 @@ namespace ExpresswayNetwork
 					const Vec2 site = interchangeSite(town, junction.origin);
 					Array<Vec2> stops{ site };
 					const Vec2 onward = (town.center - center).normalized();
-					if (const auto border = borderLanding(world, site, onward)) { stops << *border; }
+					const auto border = borderLanding(world, site, onward);
+					if (border) { stops << *border; }
 					else { stops << site + onward * c.expressway_lineEndLead; }
 					if (auto line = routeBranch(world, avoid, junction.origin, junction.direction, stops))
 					{
 						Route branch;
 						branch.line = std::move(*line);
 						branch.startsAtJunction = true;
+						branch.inland = !border;
 						branch.primaryTown = target;
 						routes.front().branch = junction;
 						routes << std::move(branch);
@@ -2523,10 +2541,15 @@ namespace ExpresswayNetwork
 			{
 				const double start = mainRoute.line.height(junction.station) + option.separation * .5;
 				if (grade <= 0 || !solveProfile(branch.line, world, crossings, start, end, grade, option.separation)) { continue; }
-				branch.interchanges = chooseInterchanges(world, branch.line, settlements, { 0.0 }, true, crossings);
+				branch.interchanges = chooseInterchanges(world, branch.line, settlements, { 0.0 }, !branch.inland, crossings);
 				dropUnbuildableInterchanges(branch.line, world, crossings, settlements, branch.interchanges);
 				if (branch.interchanges.isEmpty()
 					&& !addFallbackInterchange(branch.line, world, crossings, settlements, { 0.0 }, branch.interchanges)) { continue; }
+				if (branch.inland)
+				{
+					branch.interchanges.sort_by([](const auto& a, const auto& b) { return a.station < b.station; });
+					if (branch.interchanges.back().station < splitLength + TrumpetLayout::make().auxiliaryReach()) { continue; }
+				}
 				junctionRamps = option;
 				DBG_LOG(U"[ExpresswayJunction] name={} station={:.0f} separation={:.1f} cost={:.0f} divergeGrade={:.4f} mergeGrade={:.4f}"_fmt(
 					junction.name, option.crossingStation, option.separation, option.cost, maximumGrade(option.diverge), maximumGrade(option.merge)));
@@ -2543,6 +2566,12 @@ namespace ExpresswayNetwork
 		const HeightOffset branchOut = [=](double s) { return -splitOffset(s, separation); };
 		const HeightOffset branchIn = [=](double s) { return splitOffset(s, separation); };
 
+		// 分岐・料金所・取付道が揃うまで既存網を変更しない。土工は接続確認後に限る。
+		RoadNetwork roads = original;
+		const bool requiresAccess = std::any_of(original.edges().begin(), original.edges().end(), [](const RoadEdge& edge)
+		{
+			return edge.id >= 0 && edge.hasRoadLanes() && edge.roadType != RoadType::Expressway;
+		});
 		// ---- 上下線の構築 ----
 		Array<int> mainlineEdges, rampEdges, accessEdges;
 		HashSet<int> plazaEdges;  ///< 料金所広場とその前後（取付道路に接するが、盛土・切土で地上に置く）
@@ -2592,11 +2621,25 @@ namespace ExpresswayNetwork
 			}
 			if (route.startsAtJunction) { forced << splitLength; }
 			const auto stations = nodeStations(route.line, forced, optional, crossingStations);
+			auto forwardStations = stations, backwardStations = stations;
+			if (route.inland)
+			{
+				// 最後の IC で出路は流出ランプへ、帰路は流入ランプから直結する。
+				// ランプの接点は上下線で異なる。両方を同じ位置で切ると逆側に行き止まりが残る。
+				const auto& last = route.interchanges.back();
+				const auto geometry = trumpetGeometry(route.line, last.station, settlements[last.town].center, plannedWay(route.line), world, crossings);
+				const auto& plan = geometry.plan;
+				const double out = last.station + (geometry.townSide > 0 ? plan.loopLead : -plan.nearRamp);
+				const double in = last.station - (geometry.townSide > 0 ? plan.nearRamp : plan.farMerge);
+				forwardStations.remove_if([&](double station) { return station > out + .01; });
+				backwardStations.remove_if([&](double station) { return station > in + .01; });
+				route.services.remove_if([&](const auto& stop) { return stop.station + c.expressway_serviceLength*.5 >= Min(out,in); });
+			}
 			const auto forwardOffset = route.startsAtJunction ? branchOut : HeightOffset{};
 			const auto backwardOffset = route.startsAtJunction ? branchIn : HeightOffset{};
-			auto forward = buildCarriageway(roads, world, route.line, stations, 1, forwardOffset, mainlineEdges);
-			auto backward = buildCarriageway(roads, world, route.line, stations, -1, backwardOffset, mainlineEdges);
-			if (!forward || !backward) { DBG_LOG(U"[Expressway] carriageway build failed route={}"_fmt(index)); return summary; }
+			auto forward = buildCarriageway(roads, world, route.line, forwardStations, 1, forwardOffset, mainlineEdges, !route.startsAtJunction, !route.inland);
+			auto backward = buildCarriageway(roads, world, route.line, backwardStations, -1, backwardOffset, mainlineEdges, !route.startsAtJunction, !route.inland);
+			if (!forward || !backward) { DBG_LOG(U"[Expressway] carriageway build failed route={}"_fmt(index)); return none; }
 			route.forward = std::move(*forward); route.backward = std::move(*backward);
 			const auto& town = settlements[Max(0, route.primaryTown)];
 			route.number = routeNumber(roads, route.line, seed + index * 31, usedNumbers);
@@ -2605,12 +2648,19 @@ namespace ExpresswayNetwork
 			Array<int> routeEdges = route.forward.edges;
 			routeEdges.append(route.backward.edges);
 			roads.addRoute(RoadRouteKind::Expressway, route.name, std::move(routeEdges), route.number);
-			summary.lengthKm += route.line.length() / 1000.0;
+			summary.lengthKm += (route.forward.arcs.back() + route.backward.arcs.back()) / 2000.0;
 			++summary.lines;
 			DBG_LOG(U"[ExpresswayLine] name={} lengthKm={:.1f} nodes={} interchanges={} branch={}"_fmt(
-				route.name, route.line.length() / 1000.0, stations.size(), route.interchanges.size(), route.startsAtJunction));
+				route.name, (route.forward.arcs.back() + route.backward.arcs.back()) / 2000.0, route.forward.nodes.size(), route.interchanges.size(), route.startsAtJunction));
 		}
 
+		const auto signRoute = [&](size_t index)
+		{
+			const auto& route = routes[index];
+			const String name = route.name.includes(U' ') ? route.name.substr(route.name.indexOf(U' ') + 1) : route.name;
+			const String reading = route.primaryTown >= 0 ? settlements[static_cast<size_t>(route.primaryTown)].reading : String{};
+			return SignRoute{ U"E{}"_fmt(route.number), ExpresswayNetwork::displayName(name), reading.uppercased() + U" EXPWY" };
+		};
 		// ---- IC（トランペット型: 遠い側の流出はループ、連絡路は本線を跨いで料金所へ） ----
 		// ---- 変速車線: 分流点の手前に減速車線、合流点の先に加速車線（平行式、すり付け付き） ----
 		// 本線エッジごとに A 端・B 端の変速車線の幅を集め、路側設備を作り直すときに断面へ反映する。
@@ -2677,8 +2727,10 @@ namespace ExpresswayNetwork
 			auto& route = routes[index];
 			for (const auto& ic : route.interchanges)
 			{
+				const bool terminal = route.inland && &ic == &route.interchanges.back();
 				const auto geometry = trumpetGeometry(route.line, ic.station, settlements[ic.town].center, [&](double station, int side) -> Optional<Vec3>
 				{
+					if (terminal) { return carriagewayPoint(route.line, station, side, {}); }
 					const int node = (side > 0 ? route.forward : route.backward).nodeAt(station);
 					return node < 0 ? Optional<Vec3>{} : Optional<Vec3>{ roads.getNode(node)->position };
 				}, world, crossings);
@@ -2699,7 +2751,10 @@ namespace ExpresswayNetwork
 				const auto position = [&](int node) { return roads.getNode(node)->position; };
 				// 節点を作り、曲線ごとに 1 車線のランプを張る。
 				const auto node = [&](Vec3 p) { return roads.addNode(p, NodeType::Joint); };
-				const int entry = node(loopEntry), loopA = node(loopRight), loopB = node(loopTop), sbTop = node(southboundTop), nbTop = node(northboundTop), above = node(overLoop);
+				const bool loopExit = !terminal || townSide > 0, bridgeEntry = !terminal || townSide < 0;
+				const int entry = loopExit ? node(loopEntry) : -1, loopA = loopExit ? node(loopRight) : -1;
+				const int loopB = loopExit ? node(loopTop) : -1, sbTop = loopExit ? node(southboundTop) : -1;
+				const int nbTop = bridgeEntry ? node(northboundTop) : -1, above = bridgeEntry ? node(overLoop) : -1;
 				const int sbFoot = node(southboundFoot), nbFoot = node(northboundFoot), plaza = node(plazaStart);
 				const Array<std::pair<int, int>> links{ { farDiverge, entry }, { entry, loopA }, { loopA, loopB }, { loopB, sbTop }, { sbTop, sbFoot }, { nbFoot, nbTop },
 					{ nbTop, above }, { above, farMerge }, { nearDiverge, sbFoot }, { nbFoot, nearMerge } };
@@ -2707,6 +2762,8 @@ namespace ExpresswayNetwork
 				Array<Optional<int>> ramps;
 				for (size_t i = 0; i < links.size(); ++i)
 				{
+					// 反対方向から来る本線のない終点では、未使用のループ・跨道橋を作らない。
+					if (links[i].first < 0 || links[i].second < 0) { ramps << none; continue; }
 					const bool loop = pieces[i].key.starts_with(U"loop");
 					const float speed = loop ? c.expressway_trumpetLoopSpeed : c.expressway_rampSpeed;
 					const bool stem = pieces[i].key == U"southbound" || pieces[i].key == U"northbound";
@@ -2807,11 +2864,19 @@ namespace ExpresswayNetwork
 					summary.guideSigns += addTollLaneSigns(roads, *booths);
 					++summary.tollGates;
 				}
-				if (ramps[0]) { addDivergeBlinker(roads, *ramps[0], farTravel, flat(position(farDiverge))); }
-				if (ramps[8]) { addDivergeBlinker(roads, *ramps[8], nearTravel, flat(position(nearDiverge))); }
-				addAuxiliary(farWay, farDiverge, false); addAuxiliary(farWay, farMerge, true);
-				addAuxiliary(nearWay, nearDiverge, false); addAuxiliary(nearWay, nearMerge, true);
-				shiftRamp(ramps[0], false); shiftRamp(ramps[7], true); shiftRamp(ramps[8], false); shiftRamp(ramps[9], true);
+				if (!terminal)
+				{
+					if (ramps[0]) { addDivergeBlinker(roads, *ramps[0], farTravel, flat(position(farDiverge))); }
+					if (ramps[8]) { addDivergeBlinker(roads, *ramps[8], nearTravel, flat(position(nearDiverge))); }
+					addAuxiliary(farWay, farDiverge, false); addAuxiliary(farWay, farMerge, true);
+					addAuxiliary(nearWay, nearDiverge, false); addAuxiliary(nearWay, nearMerge, true);
+					shiftRamp(ramps[0], false); shiftRamp(ramps[7], true); shiftRamp(ramps[8], false); shiftRamp(ramps[9], true);
+				}
+				else
+				{
+					auxiliaryNodes.insert(route.forward.nodes.back());
+					auxiliaryNodes.insert(route.backward.nodes.front());
+				}
 				for (size_t i = rampStart; i < rampEdges.size(); ++i) { motorway.add(roads, rampEdges[i]); }
 				// 町側へ 24m の取付道路（往復 1+1）を延ばし、最寄りの一般道へつなぐ。料金所側だけ片側 2 車線にすると
 				// 平地でも登坂車線のように見えるため、全区間を 1+1 にする。
@@ -2823,6 +2888,11 @@ namespace ExpresswayNetwork
 				const auto accessId = addBypass(roads, middle, nearTerminal, ExpresswayCrossSection::BypassVariant::OneOne, accessEdges);
 				addBypass(roads, outer, middle, ExpresswayCrossSection::BypassVariant::OneOne, accessEdges);
 				const auto connectedRoute = connectAccess(roads, world, outer, outward, motorway, accessEdges, ic.name);
+				if (terminal && requiresAccess && !connectedRoute)
+				{
+					DBG_LOG(U"[ExpresswayTerminal] skipped name={} reason=no-local-access"_fmt(ic.name));
+					return none;
+				}
 				roads.addNamedDestination(nearTerminal, ic.name, ic.reading, 1);
 				++summary.interchanges;
 				const size_t farIndex = index * 2 + (townSide > 0 ? 0 : 1), nearIndex = index * 2 + (townSide > 0 ? 1 : 0);
@@ -2830,6 +2900,25 @@ namespace ExpresswayNetwork
 				// 出口標識には路線ごとの IC 番号（起点側から 1, 2, …）を添える。
 				const String number = Format(&ic - route.interchanges.data() + 1);
 				const SignPlace exitPlace = signPlace(ic.name, ic.reading);
+				if (terminal)
+				{
+					++summary.terminals;
+					const double end = route.forward.arcs.back();
+					for (const double lead : { 1000., 500., 150. })
+					{
+						summary.guideSigns += placeRoadside(roads, route.forward, end-lead, exitNotice(number, exitPlace, lead));
+					}
+					if (accessId)
+					{
+						const auto* access = roads.getEdge(*accessId);
+						summary.guideSigns += placeFace(roads, *accessId, access->nodeA, 20.,
+							entranceDirection(signRoute(index), number, exitPlace), -access->totalWidth()*.45f) >= 0;
+					}
+					builtExits[index] << BuiltExit{ s, number, exitPlace, placeOf(static_cast<size_t>(ic.town)) };
+					DBG_LOG(U"[ExpresswayTerminal] name={} connected={} entry={} exit={} plaza={}"_fmt(
+						ic.name, connectedRoute.has_value(), route.backward.nodes.front(), route.forward.nodes.back(), plazaPoint));
+					continue;
+				}
 				const auto destinations = exitPlaces(static_cast<size_t>(ic.town), plazaPoint);
 				for (const auto& [carriageway, signNode] : { std::pair{ farIndex, farSignNode }, std::pair{ nearIndex, nearSignNode } })
 				{
@@ -2943,14 +3032,6 @@ namespace ExpresswayNetwork
 		}
 
 		// ---- 標識 ----
-		// 路線番号と路線名（「E158 波島自動車道」→ E158・波島道・HASHIMA EXP）。
-		const auto signRoute = [&](size_t index)
-		{
-			const auto& route = routes[index];
-			const String name = route.name.includes(U' ') ? route.name.substr(route.name.indexOf(U' ') + 1) : route.name;
-			const String reading = route.primaryTown >= 0 ? settlements[static_cast<size_t>(route.primaryTown)].reading : String{};
-			return SignRoute{ U"E{}"_fmt(route.number), ExpresswayNetwork::displayName(name), reading.uppercased() + U" EXPWY" };
-		};
 		// 路線の端の町（地図端に最も近い町）。先に IC がないときの行き先。
 		const auto endPlace = [&](size_t index, bool atEnd)
 		{
@@ -3078,6 +3159,22 @@ namespace ExpresswayNetwork
 		HashSet<int> earthwork;
 		Array<int> generated = mainlineEdges;
 		generated.append(rampEdges);
+		// 短い作りかけのランプを外部流入と誤認しない。単独端が許されるのは地図端の本線だけ。
+		for (const int id : generated)
+		{
+			const auto* edge = roads.getEdge(id);
+			if (!edge) { return none; }
+			for (const int nodeId : { edge->nodeA, edge->nodeB })
+			{
+				const auto* node = roads.getNode(nodeId);
+				if (!node) { return none; }
+				if (node->attachments.size() > 1) { continue; }
+				if (edge->length >= OutsideConnections::kMinimumEdgeLength && edge->speedLimit >= c.expressway_speed - .5f
+					&& OutsideConnections::borderDistance(node->position) <= c.traffic_outsideBorderDistance) { continue; }
+				DBG_LOG(U"[Expressway] rejected road={} node={} position={} reason=dead-end"_fmt(id, nodeId, node->position));
+				return none;
+			}
+		}
 		OccupiedGround access;
 		const HashSet<int> rampSet(rampEdges.begin(), rampEdges.end());
 		RoadSpans rampSpans;
@@ -3216,6 +3313,14 @@ namespace ExpresswayNetwork
 		DBG_LOG(U"[Expressway] lines={} lengthKm={:.1f} interchanges={} junctions={} services={} mainlineEdges={} rampEdges={} accessEdges={} tollGates={} signs={} earthworkEdges={} grounded={} elevated={} tunnels={} pierEdges={} maxGrade={:.4f} roadConflicts={} ms={:.0f}"_fmt(
 			summary.lines, summary.lengthKm, summary.interchanges, summary.junctions, summary.services, summary.mainlineEdges, summary.rampEdges, summary.accessEdges,
 			summary.tollGates, summary.guideSigns, earthwork.size(), grounded, elevated, tunnels, piers, steepest, conflicts, timer.msF()));
+		original = std::move(roads);
 		return summary;
+	}
+
+	Summary generate(uint64 seed, World& world, RoadNetwork& roads, const Array<MapGenerator::Settlement>& settlements)
+	{
+		if (auto result = tryGenerate(seed, world, roads, settlements, true)) { return *result; }
+		// 内陸の終点を一般道まで通せない場合は、支線なしの本線を計画し直す。
+		return tryGenerate(seed, world, roads, settlements, false).value_or(Summary{});
 	}
 }
