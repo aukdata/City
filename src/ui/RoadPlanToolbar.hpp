@@ -9,7 +9,7 @@ namespace RoadPlanToolbar
 	{
 		None, Local, Collector, Arterial, OneWay, RailBallast, RailSlab, Tram,
 		Generate, Snap, Undo, Redo, Lower, Ground, Raise, Construct, Clear,
-		Single, Double, Quadruple, Concrete, Timber, NewRail, Standard, Weathered
+		Single, Double, Quadruple, Island, Concrete, Timber, NewRail, Standard, Weathered
 	};
 
 	struct State
@@ -47,7 +47,7 @@ namespace RoadPlanToolbar
 	};
 
 	inline constexpr int kRailWidth = 358, kRailHeight = 144;
-	[[nodiscard]] std::array<RailButton, 11> railButtons(int width, const RailProfile& rail);
+	[[nodiscard]] std::array<RailButton, 12> railButtons(int width, const RailProfile& rail);
 	[[nodiscard]] Action drawRailOptions(const Font& font, int width, const RailProfile& rail);
 	/// @brief 変更した項目以外の線数・材質・状態は保持する。
 	bool selectRail(Action action, RailProfile& rail);

@@ -23,6 +23,7 @@ JSON TrainNetwork::saveState() const
 		JSON item; item[U"id"] = node.id; item[U"type"] = static_cast<int>(node.type); item[U"name"] = node.name;
 		item[U"stationKind"] = static_cast<int>(node.stationKind);
 		if (node.entrance) { item[U"entrance"] = vectorJson(*node.entrance); }
+		if (node.innerStop[0] || node.innerStop[1]) { item[U"innerStop"] = int(node.innerStop[0]) + 2 * int(node.innerStop[1]); }
 		if (node.terminalSite)
 		{
 			item[U"terminalSite"] = Array<double>{node.terminalSite->platformWidth,node.terminalSite->hallLength};
@@ -119,6 +120,12 @@ bool TrainNetwork::restoreState(const JSON& state)
 			const int kind=item[U"stationKind"].getOr<int>(0);
 			if (!InRange(kind,0,static_cast<int>(StationKind::Portal))) { return false; }
 			node->stationKind=static_cast<StationKind>(kind);
+			if (item.contains(U"innerStop"))
+			{
+				const int mask = item[U"innerStop"].get<int>();
+				if (!InRange(mask,0,3)) { return false; }
+				node->innerStop = {bool(mask & 1),bool(mask & 2)};
+			}
 			if (item.contains(U"entrance"))
 			{
 				const Vec3 entrance=readVector(item[U"entrance"]);

@@ -70,6 +70,10 @@ namespace RailwaySite
 	inline constexpr double kPlatformClearance = 1.85;
 	inline constexpr double kLocalWidth = 4.30;
 	/// @brief 配線・ホーム端・駅舎の正本。列車用の運行車線選択に依存しない。
+	[[nodiscard]] bool islandStation(const TrainNetwork& network, const TrackNode& node);
+	/// @brief 出発側の辺を基準に進入・退出両方を同じ停車線に揃える。
+	[[nodiscard]] int stopDirection(const TrackNode& node, const TrackEdge& edge, bool forward);
+	[[nodiscard]] bool innerLane(const TrackEdge& edge, int index);
 	[[nodiscard]] Optional<StationLayout> stationLayout(const TrainNetwork& network, int station);
 	/// @brief 駅前広場に面する地表の出入口。
 	[[nodiscard]] Vec3 stationEntrance(const World& world, const StationLayout& layout, const TrackNode& node);

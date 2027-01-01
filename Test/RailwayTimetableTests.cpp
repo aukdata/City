@@ -506,6 +506,7 @@ void registerRailwayTimetableTests(TestRunner& runner)
 				&& network.saveState().formatMinimum()==original,U"Road or terrain conflicts leave no partial track or station mutations");
 		}
 	});
+	runner.add(U"Railway.TerminalIslandStops",StationTerminalTests::islandStops);
 	runner.add(U"Railway.TerminalClearanceAndAccess",StationTerminalTests::terminals);
 	runner.add(U"Railway.TerminalSiteAndTaper",StationTerminalTests::limits);
 	runner.add(U"Railway.TerminalReservedPlatforms",StationTerminalTests::reservedPlatforms);
@@ -521,12 +522,14 @@ void registerRailwayTimetableTests(TestRunner& runner)
 		StationTerminalTests::flatLand(world);
 		const Size size{1440,900};
 		const RenderTexture target{size,TextureFormat::R8G8B8A8_Unorm_SRGB,HasDepth::Yes};
-		for (const bool elevated : {false,true})
+		for (const int kind : {0,1,2})
 		{
+			const bool elevated = kind==1;
 			TrainNetwork network;
 			auto& roads = network.infrastructure();
-			const int id = StationTerminalTests::terminal(network,elevated,2);
-			StationTerminalTests::street(roads,{350,20,565},{750,20,565});
+			const int id = kind==2 ? StationTerminalTests::islandLine(network,false,true) : StationTerminalTests::terminal(network,elevated,2);
+			const double streetZ = kind==2 ? 415. : 565.;
+			StationTerminalTests::street(roads,{350,20,streetZ},{750,20,streetZ});
 			RailwaySite::prepareConcourses(network,world,roads);
 			RailwaySite::prepareForecourts(network,world,roads);
 			const auto& node = *network.getNode(id);
@@ -538,8 +541,10 @@ void registerRailwayTimetableTests(TestRunner& runner)
 			for (const bool front : {false,true})
 			{
 				// 視点・注視点は地盤基準で固定し、同じ構図で高さの差と乗降端を比べる。
-				const Vec3 eye = front ? Vec3{412,35,502} : Vec3{404,56,571};
-				const Vec3 look = front ? Vec3{468,26,500} : Vec3{475,26,510};
+				const Vec3 eye = kind==2 ? (front ? Vec3{562,32,500} : Vec3{530,73,410})
+					: front ? Vec3{412,35,502} : Vec3{404,56,571};
+				const Vec3 look = kind==2 ? (front ? Vec3{510,21,500} : Vec3{450,22,500})
+					: front ? Vec3{468,26,500} : Vec3{475,26,510};
 				const BasicCamera3D camera{size,40_deg,eye,look};
 				Array<Image> images;
 				for (int pass=0; pass<3; ++pass)
@@ -574,7 +579,7 @@ void registerRailwayTimetableTests(TestRunner& runner)
 				}
 				context.expect(changed>9000,U"共通路盤と地盤の上にターミナルを描画");
 				if (front) { context.expect(tactile>30,U"線路方向からホームの誘導帯が見える"); }
-				const FilePath name=U"terminal_{}_{}.png"_fmt(elevated ? U"elevated" : U"ground",front ? U"tracks" : U"entrance");
+				const FilePath name=U"terminal_{}_{}.png"_fmt(kind==2 ? U"island" : elevated ? U"elevated" : U"ground",front ? U"tracks" : U"entrance");
 				context.expect(images.back().save(directory+U"Screenshot/"+name),U"同条件での地上・高架の比較画像を保存");
 			}
 		}

@@ -10,10 +10,17 @@ namespace TransportCrossSection
 	inline constexpr float kRailLaneWidth = 3.2f;
 	inline constexpr float kShoulder = 2.4f; ///< 最外軌道の中心から路盤端まで [m]
 
+	inline constexpr float kIslandOffset = 5.8f; ///< 中央島の両側を通る軌道の中心。
+	inline float islandShift(const RailProfile& profile)
+	{
+		return profile.island && profile.tracks == RailTracks::Quadruple && profile.bed != RailBed::Pavement
+			? kIslandOffset - kTrackSpacing * .5f : 0.f;
+	}
+
 	/// @brief 普通車線を併設する場合も外側へ等間隔で並べる。
 	[[nodiscard]] inline float halfWidth(const RailProfile& profile)
 	{
-		return kShoulder + (static_cast<int>(profile.tracks) - 1) * kTrackSpacing * .5f
+		return kShoulder + islandShift(profile) + (static_cast<int>(profile.tracks) - 1) * kTrackSpacing * .5f
 			+ (profile.bed == RailBed::Pavement ? kRailLaneWidth : 0.0f);
 	}
 
@@ -53,7 +60,7 @@ namespace TransportCrossSection
 		if (street) { append(-streetCenter, LaneDir::Forward, LaneType::Normal); }
 		for (int i = 0; i < count; ++i)
 		{
-			const float center = (i - (count - 1) * .5f) * kTrackSpacing;
+			const float center = (i - (count - 1) * .5f) * kTrackSpacing + (i < 2 ? -1.f : 1.f) * islandShift(profile);
 			append(center, center <= 0 ? LaneDir::Forward : LaneDir::Backward, LaneType::Rail);
 		}
 		if (street) { append(streetCenter, LaneDir::Backward, LaneType::Normal); }

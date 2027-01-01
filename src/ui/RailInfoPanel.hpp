@@ -9,6 +9,8 @@ namespace RailInfoPanel
 		String title;
 		Array<String> lines;
 		bool canFollow = false;
+		std::array<String,2> directions{};
+		bool locked = false;
 	};
 	/// @brief 実際の先頭車両の位置を追跡する。編成が未配置なら列車中心を使う。
 	Vec3 followPosition(const Train& vehicle, const TrainNetwork& network);
@@ -16,6 +18,7 @@ namespace RailInfoPanel
 	Summary station(int stationId, const TrainNetwork& network);
 	constexpr int kWidth = 300;
 	int height(const Summary& summary);
+	RectF stopButton(const Summary& summary, int direction);
 	RectF followButton(const Summary& summary);
 	RectF timetableButton(const Summary& summary);
 	void draw(const Summary& summary, bool tracking, const Font& font);

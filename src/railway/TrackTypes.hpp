@@ -94,6 +94,7 @@ struct TrackNode
 	StationKind stationKind = StationKind::Local;
 	Optional<Vec3> entrance; ///< 地上の徒歩入口。ホームとの上下移動を徒歩リンクで接続する。
 	Optional<StationConcourse> concourse; ///< ホームが十分高い駅の、線路の下の駅ビル。
+	std::array<bool,2> innerStop{}; ///< 駅両端の出発方向別に中央島を使用する。
 	Optional<TerminalSite> terminalSite; ///< 生成時に街路・地形と徒歩利用圏から決めた規模。
 	Optional<StationForecourt> forecourt; ///< 地形・道路と干渉しない駅前広場。旧セーブでは未設定。
 

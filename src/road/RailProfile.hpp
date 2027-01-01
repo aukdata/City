@@ -18,4 +18,5 @@ struct RailProfile
 	RailBed bed = RailBed::Ballast;
 	SleeperMaterial sleeper = SleeperMaterial::Concrete;
 	RailCondition condition = RailCondition::Standard;
+	bool island = false; ///< 地上駅の中央ホーム用に上下線を離す。
 };

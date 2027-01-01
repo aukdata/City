@@ -130,6 +130,16 @@ void GameScene::drawRailInfoPanel()
 	{
 		return;
 	}
+	if (!summary.locked && !summary.directions[0].isEmpty())
+	{
+		for (int i=0; i<2; ++i)
+		{
+			if (!RailInfoPanel::stopButton(summary,i).mouseOver()) { continue; }
+			auto& inner = m_trainNetwork.getNode(m_selection.id)->innerStop[i];
+			inner = !inner;
+			return;
+		}
+	}
 	if (summary.canFollow && RailInfoPanel::followButton(summary).mouseOver())
 	{
 		m_trackingTrain = !m_trackingTrain;

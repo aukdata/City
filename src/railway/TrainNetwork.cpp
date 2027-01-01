@@ -131,9 +131,9 @@ Optional<int> TrainNetwork::availableLane(int edgeId, int trainId, bool forward,
 	if (!edge || trainId < 0) { return none; }
 
 	// ホームの途中で分割された短い閉塞も、駅側と同じく外側に限定する。
-	const auto alongPlatform = [&](int nodeId)
+	const auto alongPlatform = [&](int nodeId) -> Optional<bool>
 	{
-		if (stops.isEmpty() || edge->lanes.size() <= 2 || edge->depotTrack) { return false; }
+		if (stops.isEmpty() || edge->lanes.size() <= 2 || edge->depotTrack) { return none; }
 		int previous = edgeId;
 		double distance = 0;
 		while (distance < RailwaySite::kPlatformLength - .01)
@@ -142,8 +142,9 @@ Optional<int> TrainNetwork::availableLane(int edgeId, int trainId, bool forward,
 			if (!node) { break; }
 			if (node->type == TrackNodeType::Station)
 			{
-				return node->isPassengerStation()
-					&& stops.any([&](const StopEntry& stop) { return stop.stationNodeId == nodeId; });
+				if (!node->isPassengerStation() || !stops.any([&](const StopEntry& stop) { return stop.stationNodeId == nodeId; })) { return none; }
+				return previous==edgeId && RailwaySite::islandStation(*this,*node)
+					&& node->innerStop[RailwaySite::stopDirection(*node,*edge,forward)];
 			}
 			if (node->edgeIds.size() != 2) { break; }
 			const auto* next = getEdge(node->edgeIds[0] == previous ? node->edgeIds[1] : node->edgeIds[0]);
@@ -152,12 +153,13 @@ Optional<int> TrainNetwork::availableLane(int edgeId, int trainId, bool forward,
 			previous = next->id;
 			nodeId = next->nodeA == nodeId ? next->nodeB : next->nodeA;
 		}
-		return false;
+		return none;
 	};
-	const bool atA = alongPlatform(edge->nodeA), atB = alongPlatform(edge->nodeB);
+	const auto atA = alongPlatform(edge->nodeA), atB = alongPlatform(edge->nodeB);
 	const auto usable = [&](int index)
 	{
-		return (!atA || besidePlatform(*edge, index, 0.0f)) && (!atB || besidePlatform(*edge, index, 1.0f));
+		return (!atA || (*atA ? RailwaySite::innerLane(*edge,index) : besidePlatform(*edge,index,0.f)))
+			&& (!atB || (*atB ? RailwaySite::innerLane(*edge,index) : besidePlatform(*edge,index,1.f)));
 	};
 
 	for (int i = 0; i < static_cast<int>(edge->lanes.size()); ++i)

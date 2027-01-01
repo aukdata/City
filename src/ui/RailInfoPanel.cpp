@@ -43,6 +43,22 @@ namespace RailInfoPanel
 							: node->stationKind == StationKind::Terminal ? U"ターミナル駅"
 																		 : U"地上駅")
 					 << U"ホーム  {}面"_fmt(RailwaySite::stationPaths(network, stationId).size());
+		if (RailwaySite::islandStation(network,*node))
+		{
+			result.lines[1] = U"3面4線　停車線を選択";
+			for (const int id : node->edgeIds)
+			{
+				const auto& edge = *network.getEdge(id);
+				const bool forward = edge.nodeA==stationId;
+				const int d = RailwaySite::stopDirection(*node,edge,forward);
+				const auto curve = *network.getBezier(id);
+				const Vec3 v = curve.tangentAt(forward ? 0.f : curve.totalLength)*(forward ? 1. : -1.);
+				const auto label = Abs(v.x)>Abs(v.z) ? (v.x>0 ? U"東" : U"西") : (v.z>0 ? U"北" : U"南");
+				result.directions[d] = U"{}行  {}"_fmt(label,node->innerStop[d] ? U"中央島" : U"外側");
+				result.locked |= edge.lanes.any([](const Lane& lane) { return lane.reservedBy>=0; });
+			}
+			if (result.locked) { result.lines << U"列車の予約中は変更できません"; }
+		}
 		for (const auto& service : network.schedules())
 		{
 			bool stops = false;
@@ -63,7 +79,11 @@ namespace RailInfoPanel
 	}
 	int height(const Summary& summary)
 	{
-		return static_cast<int>(summary.lines.size()) * 25 + 56;
+		return static_cast<int>(summary.lines.size()) * 25 + 56 + (summary.directions[0].isEmpty() ? 0 : 38);
+	}
+	RectF stopButton(const Summary& summary, int direction)
+	{
+		return {8 + direction*142,height(summary)-78,130,30};
 	}
 	RectF followButton(const Summary& summary)
 	{
@@ -89,6 +109,10 @@ namespace RailInfoPanel
 		if (summary.canFollow)
 		{
 			button(followButton(summary), tracking ? U"追跡をやめる" : U"追跡");
+		}
+		if (!summary.directions[0].isEmpty())
+		{
+			for (int i=0; i<2; ++i) { button(stopButton(summary,i),summary.directions[i]); }
 		}
 		button(timetableButton(summary), U"ダイヤを開く");
 	}

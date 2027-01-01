@@ -180,7 +180,7 @@ namespace RailwaySite
 
 		/// @brief 分割点の両断面と、同じ駅端を共用する全路線の外包を調べる。
 		Optional<PlatformPoint> outermost(const Array<Approach>& approaches, const Frame& frame,
-			double distance, double direction, double side)
+			double distance, double direction, double side, bool island)
 		{
 			Optional<PlatformPoint> result;
 			double farthest = -Math::Inf;
@@ -198,7 +198,9 @@ namespace RailwaySite
 				{
 					const auto& lane = edge.lanes[laneIndex];
 					if (lane.type != LaneType::Rail) { continue; }
+					if (island && !innerLane(edge,static_cast<int>(laneIndex))) { continue; }
 					const Vec3 track = TransportCrossSection::lanePosition(edge,part.curve,arc,static_cast<int>(laneIndex));
+					if (island && (track-part.curve.positionAt(arc)).dot(outward)>=0) { continue; }
 					const double width = Abs(Math::Lerp(lane.offsetA_R-lane.offsetA_L,lane.offsetB_R-lane.offsetB_L,fraction));
 					constexpr double kShoulder = .25;
 					const Vec3 inner = track + outward * Max(kPlatformClearance,width*.5+kShoulder);
@@ -262,6 +264,63 @@ namespace RailwaySite
 		}
 	}
 
+	bool innerLane(const TrackEdge& edge, int index)
+	{
+		return Abs(Abs(edge.lanes[index].centerAt(0.f))-TransportCrossSection::kIslandOffset)<.01f;
+	}
+
+	int stopDirection(const TrackNode& node, const TrackEdge& edge, bool forward)
+	{
+		const bool first = edge.id == Min(node.edgeIds[0],node.edgeIds[1]);
+		return first == (forward == (edge.nodeA == node.id)) ? 0 : 1;
+	}
+
+	/// @brief 両端にホーム長を確保できる、連続した地上の広幅複々線に限定する。
+	bool islandStation(const TrainNetwork& network, const TrackNode& node)
+	{
+		if (!node.isPassengerStation() || node.stationKind == StationKind::Underground || node.concourse
+			|| node.edgeIds.size()!=2) { return false; }
+		Vec3 first{};
+		for (const int id : node.edgeIds)
+		{
+			const auto* edge = network.getEdge(id);
+			if (!edge || edge->depotTrack || edge->useElevation || edge->tunnel || edge->length < kPlatformLength
+				|| edge->lanes.size()!=4) { return false; }
+			// 一閉塞に別駅のホームが重なると一方の指定で他方に着けなくなる。
+			int previous = id;
+			int next = edge->nodeA==node.id ? edge->nodeB : edge->nodeA;
+			for (double run=0; run<kPlatformLength-.01;)
+			{
+				const auto* joint = network.getNode(next);
+				if (!joint || joint->isPassengerStation()) { return false; }
+				if (joint->edgeIds.size()!=2 || joint->isPortal()) { break; }
+				const auto* part = network.getEdge(joint->edgeIds[0]==previous ? joint->edgeIds[1] : joint->edgeIds[0]);
+				if (!part || part->length<.01 || part->id==id) { return false; }
+				run += part->length;
+				previous = part->id;
+				next = part->nodeA==next ? part->nodeB : part->nodeA;
+			}
+			int seen = 0;
+			for (const auto& lane : edge->lanes)
+			{
+				const float x = lane.centerAt(0.f);
+				const float delta = Abs(x)-TransportCrossSection::kIslandOffset;
+				if (lane.type!=LaneType::Rail || lane.bidirectional || lane.dir!=(x<0 ? LaneDir::Forward : LaneDir::Backward)
+					|| Abs(x-lane.centerAt(1.f))>.01f || (Abs(delta)>.01f && Abs(delta-TransportCrossSection::kTrackSpacing)>.01f))
+				{ return false; }
+				seen |= 1 << ((x<0 ? 0 : 2) + (delta>1.f ? 1 : 0));
+			}
+			if (seen!=15) { return false; }
+			const auto curve = network.getBezier(id);
+			if (!curve) { return false; }
+			const bool fromA = edge->nodeA==node.id;
+			const Vec3 tangent = curve->tangentAt(fromA ? 0.f : curve->totalLength)*(fromA ? 1. : -1.);
+			if (id==node.edgeIds.front()) { first=tangent.normalized(); }
+			else if (first.dot(tangent.normalized())>-.9999) { return false; }
+		}
+		return stationMinimumRadius(network,node.id)>=kStationMinimumRadius;
+	}
+
 	Optional<StationLayout> stationLayout(const TrainNetwork& network, int station)
 	{
 		const auto frame = stationFrame(network,station);
@@ -319,10 +378,14 @@ namespace RailwaySite
 		layout.tracks.sort_by([](const auto& a, const auto& b) { return a.center < b.center; });
 		const bool terminal = node.stationKind == StationKind::Terminal;
 		const double width = terminal ? node.terminalSite.value_or(TerminalSite{}).platformWidth : kLocalWidth;
-		for (const double side : {-1.,1.})
+		const bool wide = islandStation(network,node);
+		for (const int face : {-1,2,-2,1})
 		{
+			const bool island = Abs(face)==2;
+			if (island && !wide) { continue; }
+			const double side = face<0 ? -1. : 1.;
 			if (side > 0 && layout.tracks.size() < 2) { continue; }
-			Platform platform{side,width,{},{}};
+			Platform platform{side,island ? TransportCrossSection::kIslandOffset-kPlatformClearance : width,{},{}};
 			for (size_t index = 0; index < ends.size(); ++index)
 			{
 				const auto& end = ends[index];
@@ -343,12 +406,12 @@ namespace RailwaySite
 				{
 					if (Abs(run-last)<.01) { continue; }
 					const double direction = index == 0 ? -1. : 1.;
-					auto point = outermost(end,*frame,run,direction,side);
+					auto point = outermost(end,*frame,run,direction,side,island);
 					if (!point) { continue; }
 					if (last >= 0)
 					{
 						const double distance = (last+run)*.5;
-						const auto mid = outermost(end,*frame,distance,direction,side);
+						const auto mid = outermost(end,*frame,distance,direction,side,island);
 						if (!mid) { return none; }
 						platform.segments << Platform::Segment{mid->edgeId,mid->lane,distance};
 					}
@@ -364,7 +427,7 @@ namespace RailwaySite
 			if (platform.sections.size() > 1) { layout.platforms << std::move(platform); }
 		}
 		if (layout.platforms.isEmpty()) { return none; }
-		if (terminal) { layout.hall = terminalHall(layout,node); }
+		if (terminal || wide) { layout.hall = terminalHall(layout,node); }
 		return layout;
 	}
 
@@ -607,7 +670,8 @@ namespace RailwaySite
 			if (node->stationKind == StationKind::Terminal)
 			{
 				node->terminalSite = surveyTerminal(*layout,roads,world,occupied,clearance);
-				for (auto& platform : layout->platforms) { platform.width = node->terminalSite->platformWidth; }
+				layout->platforms.front().width = node->terminalSite->platformWidth;
+				layout->platforms.back().width = node->terminalSite->platformWidth;
 				DBG_LOG(U"[TerminalSite] id={} position={} tracks={} bed=[{:.2f},{:.2f}] platforms={} width={:.2f} hall={:.1f}"_fmt(
 					id,node->position,layout->tracks.size(),layout->bedLeft,layout->bedRight,layout->platforms.size(),
 					node->terminalSite->platformWidth,node->terminalSite->hallLength));

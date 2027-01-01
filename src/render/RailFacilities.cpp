@@ -855,6 +855,7 @@ namespace RailFacilities
 			const auto& platform = layout.platforms[index];
 			const auto& base = layout.frame;
 			const bool underground = node.stationKind == StationKind::Underground;
+			const bool island = index>0 && index+1<layout.platforms.size();
 			const double side = platform.side, width = platform.width;
 			constexpr double kFloor = RailwaySite::kPlatformHeight;
 			const double fence = width-.13, column = width-1.25;
@@ -876,7 +877,7 @@ namespace RailFacilities
 				};
 				// 地表から橋上階へ入る扉の正面だけ、ホーム床と外柵を欠き取る。
 				const double endZ = (b.inner-base.origin).dot(base.along);
-				const bool streetLift = layout.hall && !layout.hall->below && (side<0 || layout.hall->oppositeExit());
+				const bool streetLift = !island && layout.hall && !layout.hall->below && (side<0 || layout.hall->oppositeExit());
 				const double cut = streetLift ? layout.hall->gateZ : Math::Inf;
 				const auto slab = [&](double from, double to, bool opening)
 				{
@@ -889,7 +890,7 @@ namespace RailFacilities
 					};
 					const double half = (opening ? width-2.14 : width)*.5;
 					part(Concrete,half,half,kFloor,-.38);
-					if (!opening)
+					if (!opening && !island)
 					{
 						for (const double height : {1.60,2.13}) { part(Steel,fence,.035,height+.035,height-.035); }
 					}
@@ -897,7 +898,7 @@ namespace RailFacilities
 				slab(z,Min(endZ,cut-.98),false);
 				slab(Max(z,cut-.98),Min(endZ,cut+.98),true);
 				slab(Max(z,cut+.98),endZ,false);
-				if (Abs(z-cut)>1.) { box(geometry.parts[Steel],local,{side*fence,1.60,0},{.09,1.15,.09}); }
+				if (!island && Abs(z-cut)>1.) { box(geometry.parts[Steel],local,{side*fence,1.60,0},{.09,1.15,.09}); }
 				strip(Tactile,.38,.34,kFloor+.016,kFloor);
 				const bool elevator = layout.hall && layout.hall->nearLift(z);
 				const bool bridge = layout.hall && !layout.hall->below && middle > layout.hall->start-2. && middle < layout.hall->end+2.;
@@ -1365,7 +1366,7 @@ namespace RailFacilities
 		Geometry geometry; const auto* node = network.getNode(stationId);
 		const auto layout = RailwaySite::stationLayout(network,stationId);
 		if (!node || !layout) { return geometry; }
-		const auto base = (node->stationKind==StationKind::Local && !node->concourse) ? layout->localBuilding() : layout->frame;
+		const auto base = (node->stationKind==StationKind::Local && !node->concourse && !layout->hall) ? layout->localBuilding() : layout->frame;
 		const bool urban = layout->platforms.size()>1 || node->edgeIds.size()>1;
 		const bool underground = node->stationKind == StationKind::Underground;
 		for (size_t i = 0; i < layout->platforms.size(); ++i)

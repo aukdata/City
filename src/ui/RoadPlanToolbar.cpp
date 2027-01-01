@@ -139,10 +139,15 @@ namespace RoadPlanToolbar
 		{
 		case Action::Single: rail.tracks = RailTracks::Single; break;
 		case Action::Double: rail.tracks = RailTracks::Double; break;
-		case Action::Quadruple: rail.tracks = RailTracks::Quadruple; break;
+		case Action::Quadruple: rail.tracks = RailTracks::Quadruple; rail.island = false; break;
+		case Action::Island:
+			rail.tracks = RailTracks::Quadruple;
+			rail.island = true;
+			if (rail.bed == RailBed::Pavement) { rail.bed = RailBed::Ballast; }
+			break;
 		case Action::RailBallast: rail.bed = RailBed::Ballast; break;
 		case Action::RailSlab: rail.bed = RailBed::Slab; break;
-		case Action::Tram: rail.bed = RailBed::Pavement; break;
+		case Action::Tram: rail.bed = RailBed::Pavement; rail.island = false; break;
 		case Action::Concrete: rail.sleeper = SleeperMaterial::Concrete; break;
 		case Action::Timber: rail.sleeper = SleeperMaterial::Timber; break;
 		case Action::NewRail: rail.condition = RailCondition::New; break;
@@ -153,11 +158,18 @@ namespace RoadPlanToolbar
 		return true;
 	}
 
-	std::array<RailButton, 11> railButtons(int width, const RailProfile& rail)
+	std::array<RailButton, 12> railButtons(int width, const RailProfile& rail)
 	{
 		constexpr int kPad = 8, kGap = 4, kRow = 36, kButtonHeight = 31, kTop = 34;
 		const auto rect = [=](int row, int column)
 		{
+			if (row==0)
+			{
+				constexpr int stops[]{0,30,47,68,100};
+				const int span = width-2*kPad+kGap;
+				const int left = span*stops[column]/100;
+				return Rect{kPad+left,kTop,span*stops[column+1]/100-left-kGap,kButtonHeight};
+			}
 			const int columns = row == 2 ? 5 : 3;
 			const int split = row == 2 ? 8 : 0;
 			const int span = width - 2 * kPad + kGap - split;
@@ -169,7 +181,8 @@ namespace RoadPlanToolbar
 		return {{
 			{rect(0,0), U"単線・双方向", Action::Single, true, rail.tracks == RailTracks::Single},
 			{rect(0,1), U"複線", Action::Double, true, rail.tracks == RailTracks::Double},
-			{rect(0,2), U"複々線", Action::Quadruple, true, rail.tracks == RailTracks::Quadruple},
+			{rect(0,2), U"複々線", Action::Quadruple, true, rail.tracks == RailTracks::Quadruple && !rail.island},
+			{rect(0,3), U"複々線・島式", Action::Island, true, rail.tracks == RailTracks::Quadruple && rail.island},
 			{rect(1,0), U"バラスト", Action::RailBallast, true, rail.bed == RailBed::Ballast},
 			{rect(1,1), U"スラブ", Action::RailSlab, true, rail.bed == RailBed::Slab},
 			{rect(1,2), U"車道併設", Action::Tram, true, !exposed},

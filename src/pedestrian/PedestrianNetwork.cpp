@@ -36,10 +36,14 @@ Array<int> PedestrianStation::trainNodes(const TrainNetwork& network, const Arra
 		const auto* edge = network.getEdge(route[index]);
 		if (!edge || (edge->nodeA != at && edge->nodeB != at)) { break; }
 		const bool forward = (edge->nodeA == at) == departure;
+		const auto* station = network.getNode(stationId);
+		const bool island = at==stationId && station && RailwaySite::islandStation(network,*station);
 		const auto lanes = edge->openLanes(forward ? LaneDir::Forward : LaneDir::Backward,0,TransportMode::Rail);
 		for (const auto& bay : boarding)
 		{
 			if (bay.edgeId != edge->id || bay.distance > length || !lanes.contains(bay.lane)) { continue; }
+			if (island && trainId<0 && RailwaySite::innerLane(*edge,bay.lane)
+				!= station->innerStop[RailwaySite::stopDirection(*station,*edge,forward)]) { continue; }
 			if (trainId >= 0 && edge->lanes[bay.lane].reservedBy != trainId) { continue; }
 			result << bay.node;
 		}
