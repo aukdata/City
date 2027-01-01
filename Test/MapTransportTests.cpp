@@ -1,4 +1,5 @@
-﻿#include "TestCases.hpp"
+﻿#include "../src/world/ServiceArea.hpp"
+#include "TestCases.hpp"
 #include "TestRunner.hpp"
 #include "../src/ui/WorldMapView.hpp"
 #include "../src/ui/LocalMapView.hpp"
@@ -433,6 +434,18 @@ void registerMapTransportTests(TestRunner& runner)
 		people.initialize(world,roads,cars.buildingAccess(),rail,0);
 		HashTable<int,int> phase;
 		HashSet<int> facilities;
+		bool truckReturned=false, carReturned=false;
+		HashTable<int64,ServiceArea> areas;
+		for (const auto& obj : roads.objects())
+		{
+			if (obj.id<0 || obj.type!=RoadObjectType::ServiceArea) { continue; }
+			const auto* edge=roads.getEdge(obj.parentEdgeId);
+			const auto curve=roads.getBezier(obj.parentEdgeId);
+			if (!edge || !curve) { continue; }
+			if (const auto a=ServiceArea::layout(*edge,*curve,obj,world)) { areas.emplace(edge->id,*a); }
+		}
+		TextWriter trace{U"TestResults/rest_visits.csv"};
+		trace << U"seconds,vehicle,truck,edge,bay,phase";
 		for (int frame=0;frame<2000;++frame)
 		{
 			cars.update(.2,.2*frame,graph,roads,{});
@@ -443,12 +456,29 @@ void registerMapTransportTests(TestRunner& runner)
 				if (p.state==PedestrianState::Inside) { continue; }
 				if (!occupied.insert(p.space).second) { context.expect(false,U"double booking"); return; }
 				auto& step=phase[p.parkedVehicle];
+				const auto previous=step;
 				if (!step && p.state==PedestrianState::RidingCar) { step=1; }
 				if (step==1 && p.state==PedestrianState::Parking) { step=2; }
-				if (step==2 && p.state==PedestrianState::Walking && !p.returning) { step=3; }
+				if (step==2 && p.state==PedestrianState::Walking && !p.returning)
+				{
+					const auto& a=areas.at(p.destination);
+					const int idx=static_cast<int>(p.space&255);
+					const bool truck=p.parkedType==VehicleType::LargeTruck;
+					Array<Vehicle> parked;
+					people.appendParkingCars(parked);
+					const Vec3 center=a.at(a.bay(idx),truck ? a.truckRow : a.row);
+					const Vec3 axis=truck ? a.along*.6+a.left*.8 : a.left;
+					context.expect(a.heavy(idx)==truck && parked.any([&](const Vehicle& v)
+					{
+						return v.id==p.parkedVehicle && v.type==p.parkedType && v.position.distanceFrom(center)<.05
+							&& axis.dot(Vec3{Sin(v.heading),0,Cos(v.heading)})>.999;
+					}),U"vehicle {} parked inside the correct bay {} facing along the markings"_fmt(p.parkedVehicle,idx));
+					step=3;
+				}
 				if (step==3 && p.state==PedestrianState::Resting && p.visit.shop) { step=4; }
 				if (step==4 && p.state==PedestrianState::Walking && p.returning) { step=5; }
 				if (step==5 && p.state==PedestrianState::LeavingParking) { step=6; }
+				if (step!=previous) { trace << U"{:.1f},{},{},{},{},{}"_fmt(.2*frame,p.parkedVehicle,p.parkedType==VehicleType::LargeTruck,p.destination,p.space&255,step); }
 			}
 			for (const auto& v : cars.vehicles())
 			{
@@ -456,10 +486,14 @@ void registerMapTransportTests(TestRunner& runner)
 				if (e && phase[v.id]==6 && e->lanes.size()>=2 && e->roadType==RoadType::Expressway)
 				{
 					phase[v.id]=7;
+					trace << U"{:.1f},{},{},{},-,7"_fmt(.2*frame,v.id,v.type==VehicleType::LargeTruck,v.currentEdge);
 					facilities.insert(v.routeWaypoints.front().edgeId);
+					truckReturned |= v.type==VehicleType::LargeTruck;
+					carReturned |= v.type==VehicleType::PassengerCar;
 				}
 			}
 		}
+		context.expect(truckReturned && carReturned,U"both freight and passenger vehicles visit the shop and rejoin the mainline");
 		context.expect(facilities.size()>=2,U"cars returning to the mainline after a shop visit at {} facilities"_fmt(facilities.size()));
 	});
 	runner.add(U"Expressway.TrafficKeepsMainlineSpeed", [=](TestContext& context)

@@ -15,7 +15,7 @@ namespace
 {
 	/// @brief 施設ごとの材質。
 	enum FacilityMaterial : size_t { Canopy, Steel, Concrete, Booth, Etc, General, Housing, LampUpper, LampLower, Asphalt, Paint, Frame, Wall, Roof, Glass, CushionRed, CushionWhite,
-		Fascia, Soffit, Downlight, IslandTop, Yellow, Black, SignalGreen, MaterialCount };
+		Fascia, Soffit, Downlight, IslandTop, Yellow, Black, SignalGreen, Turf, Leaves, Shade, RestPavement, MaterialCount };
 
 	/// @brief 取付部の各車線の左右端と中心線をたどり、拡幅・合流の標示を実際の舗装に投影する。
 	void appendTollGuidance(std::array<MeshData,MaterialCount>& meshes,const RoadNetwork& roads,
@@ -376,7 +376,7 @@ namespace
 	}
 
 	/// @brief 休憩施設の一方通行の車路、前向き駐車列、歩道と売店。車体は駐車中も交通側が描く。
-	void appendServiceArea(std::array<MeshData, MaterialCount>& meshes, const ServiceArea& a, double length)
+	void appendServiceArea(std::array<MeshData, MaterialCount>& meshes, const ServiceArea& a, double length, const Lane& laneInfo)
 	{
 		const float yaw = static_cast<float>(Atan2(a.along.z,a.along.x));
 		const auto box = [&](size_t mat,double x,double z,double bottom,double w,double d,double h)
@@ -398,54 +398,189 @@ namespace
 			box(Steel,x,z,.53,w,.1,.22);
 			for (int i=0;i<=Ceil(w/3.);++i) { box(Steel,x-w*.5+i*w/Ceil(w/3.),z,0,.09,.09,.73); }
 		};
-		const double span=2*a.gate()+3.;
-		box(Asphalt,0,4.5,-5,span,5.,5.);
-		box(Asphalt,0,13.5,-5,span,13.,5.);
-		box(Concrete,0,17.8,-.02,span,4.4,.13);
-		box(Concrete,0,3.,0,span-25,1.5,.13);
-		fence(0,3.,span-26.);
+		// 舗装の両端をランプへ絞る。横断勾配の変化点で床版を分割。
+		const double half=a.halfRow();
+		for (double x=-a.gate();x<a.gate();x+=2.)
+		{
+			const double end=Min(x+2.,a.gate());
+			for (const auto [z0,z1] : {std::pair{1.8,2.},std::pair{2.,12.},std::pair{12.,42.}})
+			{
+				if (Max(a.boundary(x),a.boundary(end))<=z0) { continue; }
+				auto slab=MeshData::Box(Float3{0,0,0},Float3{1,1,1});
+				for (auto& v : slab.vertices)
+				{
+					const double u=v.pos.x<0 ? x : end;
+					const double z=Min(a.boundary(u),v.pos.z<0 ? z0 : z1);
+					v.pos=Float3{a.at(u,z,v.pos.y<0 ? -5. : 0.)};
+					const auto n=v.normal;
+					v.normal=Float3{a.along*n.x+a.left*n.z+Vec3{0,n.y,0}};
+				}
+				MeshGeometry::appendMeshData(meshes[RestPavement],slab);
+			}
+		}
+		const auto segment=[&](Vec2 p,Vec2 q,double w)
+		{
+			const Vec2 d=q-p,side=Vec2{-d.y,d.x}.normalized()*(w*.5);
+			auto& mesh=meshes[Paint];
+			const auto base=static_cast<uint32>(mesh.vertices.size());
+			for (Vec2 v : {p-side,p+side,q-side,q+side})
+			{
+				mesh.vertices << Vertex3D{Float3{a.at(v.x,v.y,.026)},Float3{0,1,0},Float2{0,0}};
+			}
+			mesh.indices << TriangleIndex32{base,base+1,base+2} << TriangleIndex32{base+2,base+1,base+3};
+		};
+		const auto stripe=[&](Vec2 p,Vec2 q,double w=.17)
+		{
+			// 横断勾配の変わり目をまたぐ斜線が舗装面に潜らないようにする。
+			if (p.y>q.y) { std::swap(p,q); }
+			for (double z : {2.,12.})
+			{
+				if (p.y<z && z<q.y)
+				{
+					const Vec2 split=p.lerp(q,(z-p.y)/(q.y-p.y));
+					segment(p,split,w);
+					p=split;
+				}
+			}
+			segment(p,q,w);
+		};
+		const auto tree=[&](double x,double z)
+		{
+			const double size=1.55+.32*Sin(x);
+			box(Housing,x,z,.1,.24,.24,2.8);
+			for (int i=0;i<10;++i)
+			{
+				const double angle=i*2.4+x;
+				auto clump=MeshData::Sphere(size*(i ? .68+.14*Sin(angle*3.) : 1.),5);
+				for (auto& v : clump.vertices)
+				{
+					v.pos*=static_cast<float>(1.+.12*Sin(v.pos.x*13.+v.pos.z*6.+angle));
+				}
+				clump.translate(Float3{a.at(x+(i ? Cos(angle) : 0.),z+(i ? Sin(angle) : 0.),i ? 3.3+.35*Sin(angle) : 4.3)});
+				MeshGeometry::appendMeshData(meshes[i%3 ? Leaves : Shade],clump);
+			}
+		};
 		for (double sign : {-1.,1.})
 		{
-			const double run=(length-span)*.5;
-			fence(sign*(span+run)*.5,3.,run);
-			fence(sign*(span+a.shopWidth)*.25,19.7,(span-a.shopWidth)*.5);
+			const double run=Max(0.,length*.5-a.gate()-1.);
+			fence(sign*(a.gate()+run*.5),3.,run);
+			fence(sign*(half+a.shopWidth*.5)*.5,a.door-.2,half-a.shopWidth*.5);
+			const double laneEdge=-laneInfo.offsetA_L;
+			if (laneInfo.lineLeft==LineType::None && run>0.)
+			{
+				stripe({sign*length*.5,laneEdge},{sign*a.gate(),laneEdge},.2);
+			}
+			for (double u=2.;u<=a.taper;u+=2.)
+			{
+				const double x=sign*(a.gate()-u);
+				const auto outline=[&](double d){ return a.boundary(d)-(a.boundary(a.gate())-laneEdge); };
+				stripe({x,outline(x)},{x+sign*2,outline(x+sign*2)},.2);
+			}
+			// 入口は車種別に分岐し、出口では両通路が合流。進路の間に残る面だけを島にする。
+			const auto nose=[&](double t,double side)
+			{
+				const double u=28.+t*36.;
+				return Vec2{sign*(a.gate()-u),a.truckRow*a.blend(u/a.taper)+side*5.5*Min(1.,t*2.2)};
+			};
+			for (int i=0;i<18;++i)
+			{
+				const double t=i/18.,next=(i+1)/18.;
+				for (double side : {-1.,1.}) { stripe(nose(t,side),nose(next,side),.24); }
+				if (a.garden && i>=9) { continue; }
+				stripe(nose(t,-.94),nose(next,.94),.52);
+			}
+			stripe(nose(1.,-1.),nose(1.,1.),.24);
+			if (a.garden)
+			{
+				const double x=sign*(half+15.);
+				box(Concrete,x,a.truckRow,0.,16.,7.4,.14);
+				box(Turf,x,a.truckRow,.14,15.6,7.,.08);
+				for (double dx : {-5.,0.,5.}) { tree(x+dx,a.truckRow+Sin(dx)); }
+			}
+			// 施設前の歩道の端に植込み。店舗入口と各車室からの徒歩経路は空ける。
+			for (double u=a.shopWidth*.5+4.;u<half;u+=8.)
+			{
+				box(Turf,u*sign,a.door-1.,.11,6.,1.6,.15);
+				tree(u*sign,a.door-1.);
+			}
 		}
-		for (int i=0;i<=a.count;++i)
+		box(Concrete,0,a.walk+.6,-.02,2*half+9,4.8,.13);
+		box(Yellow,0,a.walk-.8,.114,2*half+9,.18,.012);
+		for (int i=0;i<a.count();++i)
 		{
-			box(Paint,i*a.pitch-a.halfRow(),a.row,.012,.12,ParkingLayout::kBayDepth,.016);
-			if (i==a.count) { break; }
-			for (const double side : {-.74,.74}) { box(Concrete,a.bay(i)+side,14.32,0,.58,.16,.12); }
+			const double x=a.bay(i);
+			const bool heavy=a.heavy(i);
+			const double w=heavy ? a.truckPitch : a.pitch;
+			const Vec2 delta=heavy ? a.truckAxis*a.truckHalf : Vec2{0,ParkingLayout::kBayDepth*.5};
+			const Vec2 center{x,heavy ? a.truckRow : a.row};
+			const bool first=i==0 || i==a.cars;
+			const double gap=first ? 0. : x-a.bay(i-1)-w;
+			if (first || gap>.1)
+			{
+				const Vec2 start=center-Vec2{w*.5,0};
+				stripe(start-delta,start+delta);
+			}
+			if (a.garden && !first && gap>5.9 && a.bay(i-1)*x>0)
+			{
+				const double mid=x-w*.5-3.;
+				box(Concrete,mid,center.y,0.,4.8,heavy ? 2.2 : 5.3,.14);
+				box(Turf,mid,center.y,.14,4.5,heavy ? 1.9 : 5.,.08);
+				tree(mid,center.y);
+			}
+			const Vec2 end=center+Vec2{w*.5,0};
+			stripe(end-delta,end+delta);
+			if (!heavy)
+			{
+				for (double side : {-.74,.74}) { box(Concrete,x+side,a.row+1.52,0,.58,.16,.12); }
+				box(Paint,x,a.row+2.65,.012,w,.12,.016);
+			}
 		}
-		// 歩行者の通る車止めの間と、車路の端に暗い縁取りを残す。
-		box(Paint,0,15.45,.01,2*a.halfRow(),.12,.02);
-		box(Yellow,0,15.83,.12,span,.16,.012);
-		for (double x=-a.halfRow();x<a.halfRow();x+=14)
+		for (double z=23.6;z<37.;z+=.86) { box(Paint,0,z,.02,3.8,.42,.014); }
+		for (double lane : {a.truckAisle,a.aisle})
 		{
-			box(Paint,x,a.aisle,.014,2.8,.16,.015);
-			for (int i=0;i<6;++i) { box(Paint,x+1.4-i*.14,a.aisle,.014,.15,.17+i*.17,.015); }
+			for (double x=-half-8.;x<half+10.;x+=20.)
+			{
+				if (Abs(x)<5.) { continue; }
+				box(Paint,x,lane,.014,3.8,.22,.015);
+				for (double sign : {-1.,1.}) { stripe({x+.35,lane+sign*.62},{x+1.9,lane},.23); }
+			}
 		}
 		const double width=a.shopWidth;
-		box(Concrete,0,25,-5,width+1,10,5.11);
-		box(Wall,0,25,.11,width,10,4.);
-		box(Roof,0,25,4.11,width+.6,10.6,.42);
-		box(Glass,0,19.93,.65,width-2,.14,2.35);
-		box(Housing,0,19.8,.11,3.7,.2,2.95);
-		box(Glass,0,19.67,.14,3.3,.08,2.62);
-		box(Steel,0,19.58,.11,.07,.06,2.72);
+		box(Concrete,0,a.door+5.,-5,width+1,10,5.11);
+		box(Wall,0,a.door+5.,.11,width,10,4.);
+		box(Wall,-width*.25,a.door+11.,-2.,width*.46,4.,5.4);
+		box(Roof,-width*.25,a.door+11.,3.4,width*.46+.6,4.6,.32);
+		box(Wall,width*.24,a.door+5.,4.52,width*.44,9.8,.78);
+		box(IslandTop,width*.24,a.door+5.,5.3,width*.45,10.2,.24);
+		for (double x=-width*.45;x<width*.45;x+=2.5)
+		{
+			box(Steel,x,a.door+5.,x>0 ? 5.55 : 4.54,.08,9.9,.05);
+		}
+		box(Roof,0,a.door+5.,4.11,width+.6,10.6,.42);
+		box(Glass,0,a.door-.07,.65,width-2,.14,2.35);
+		box(Housing,0,a.door-.2,.11,3.7,.2,2.95);
+		box(Glass,0,a.door-.33,.14,3.3,.08,2.62);
+		box(Steel,0,a.door-.42,.11,.07,.06,2.72);
 		for (double x=2.;x<width*.5-.6;x+=2.)
 		{
-			for (double sign : {-1.,1.}) { box(Booth,x*sign,19.8,.1,.14,.24,3.2); }
+			for (double sign : {-1.,1.}) { box(Booth,x*sign,a.door-.2,.1,.14,.24,3.2); }
 		}
-		box(Soffit,0,18.9,3.18,width+1,3.,.25);
-		box(General,0,17.38,3.4,width+1,.16,.56);
-		box(Booth,0,17.26,3.5,4,.14,.36);
+		box(Soffit,0,a.door-1.1,3.18,width+1,3.,.25);
+		box(General,0,a.door-2.62,3.4,width+1,.16,.56);
+		box(Booth,0,a.door-2.74,3.5,4,.14,.36);
 		for (double sign : {-1.,1.})
 		{
-			box(Steel,sign*(width*.5-.4),17.8,.11,.2,.2,3.1);
-			box(Steel,sign*width*.29,25,4.53,2.3,1.8,.78);
-			box(Steel,sign*(a.halfRow()+3),15.9,.11,.16,.16,6.);
-			box(IslandTop,sign*(a.halfRow()+3),15.2,6.,.44,1.6,.17);
-			box(Downlight,sign*(a.halfRow()+3),14.7,5.96,.36,.52,.04);
+			box(Steel,sign*(width*.5-.4),a.door-2.2,.11,.2,.2,3.1);
+			for (double offset : {-1.1,1.1})
+			{
+				const double x=sign*width*.29;
+				const double base=sign>0 ? 5.55 : 4.54;
+				box(Steel,x,a.door+5.+offset,base,2.3,1.8,.78);
+				box(Frame,x,a.door+5.+offset,base+.78,1.4,1.35,.05);
+			}
+			box(Steel,sign*(a.halfRow()+3),a.walk-1.,.11,.16,.16,6.);
+			box(IslandTop,sign*(a.halfRow()+3),a.walk-1.7,6.,.44,1.6,.17);
+			box(Downlight,sign*(a.halfRow()+3),a.walk-2.2,5.96,.36,.52,.04);
 		}
 	}
 
@@ -500,7 +635,7 @@ Array<RoadRenderer::FacilityMesh> RoadRenderer::buildFacilityMeshes(const RoadNe
 		}
 		else if (object.type == RoadObjectType::ServiceArea)
 		{
-			if (const auto a=ServiceArea::layout(edge,*curve,object,world)) { appendServiceArea(meshes,*a,curve->totalLength); }
+			if (const auto a=ServiceArea::layout(edge,*curve,object,world)) { appendServiceArea(meshes,*a,curve->totalLength,edge.lanes.front()); }
 		}
 		else { appendBlinker(meshes, base, tangent); }
 	}
@@ -509,13 +644,14 @@ Array<RoadRenderer::FacilityMesh> RoadRenderer::buildFacilityMeshes(const RoadNe
 		ColorF{ .42, .20, .55 }, ColorF{ .10, .50, .26 }, ColorF{ .73, .50, .06 }, ColorF{ 1 }, ColorF{ 1 },
 		ColorF{ .19, .19, .20 }, ColorF{ .92, .92, .90 },
 		ColorF{ .12, .13, .16 }, ColorF{ .86, .82, .74 }, ColorF{ .30, .31, .33 }, ColorF{ .36, .48, .56 }, ColorF{ .78, .10, .08 }, ColorF{ .93, .93, .91 },
-		ColorF{ .94, .94, .92 }, ColorF{ .78, .79, .78 }, ColorF{ 1.0, .98, .90 }, ColorF{ .72, .72, .69 }, ColorF{ .95, .76, .05 }, ColorF{ .08, .08, .09 }, ColorF{ .15, .95, .45 } };
+		ColorF{ .94, .94, .92 }, ColorF{ .78, .79, .78 }, ColorF{ 1.0, .98, .90 }, ColorF{ .72, .72, .69 }, ColorF{ .95, .76, .05 }, ColorF{ .08, .08, .09 }, ColorF{ .15, .95, .45 },
+		ColorF{ .43, .52, .30 }, ColorF{ .30, .45, .25 }, ColorF{ .21, .35, .22 }, ColorF{ 1. } };
 	Array<FacilityMesh> result;
 	for (size_t i = 0; i < meshes.size(); ++i)
 	{
 		if (meshes[i].indices.isEmpty()) { continue; }
 		const int phase = i == LampUpper ? 0 : i == LampLower ? 1 : -1;
-		result << FacilityMesh{ Mesh{ meshes[i] }, kColors[i].removeSRGBCurve(), phase };
+		result << FacilityMesh{ Mesh{ meshes[i] }, kColors[i].removeSRGBCurve(), phase, i==RestPavement };
 	}
 	return result;
 }
@@ -532,6 +668,13 @@ void RoadRenderer::drawFacilities(const RoadNetwork& network, const RoadEdge& ed
 	const int lit = static_cast<int>(Math::Floor(Scene::Time() / .5)) & 1;
 	for (const auto& facility : found->second)
 	{
+		if (facility.asphalt)
+		{
+			const auto& def=m_partRegistry.get(U"roadbed_asphalt");
+			const PartMeshEntry surface{{},def.color,def.texture ? &*def.texture : nullptr,RoadPartType::Roadbed,true};
+			drawSurface(surface,facility.mesh);
+			continue;
+		}
 		if (facility.blinkPhase < 0) { facility.mesh.draw(facility.color); continue; }
 		facility.mesh.draw(facility.blinkPhase == lit ? ColorF{ 1.0, .57, .025 }.removeSRGBCurve() : ColorF{ .10, .055, .012 }.removeSRGBCurve());
 	}

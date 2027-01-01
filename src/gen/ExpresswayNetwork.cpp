@@ -3103,8 +3103,8 @@ namespace ExpresswayNetwork
 					const Vec3 a = roads.getNode(diverge)->position, b = roads.getNode(merge)->position;
 					// 本線沿いの候補を地盤高とランプ曲率で比較し、舗装の下に大きな切盛土が出る場所を避ける。
 					Vec3 aisleStart{}, aisleEnd{}; CubicBezier lead, back; double bestScore = Math::Inf;
-					for (const double offset : { c.expressway_serviceOffset, c.expressway_serviceOffset * .8, c.expressway_serviceOffset * 1.2 })
-					for (const double fraction : { .22, .3, .38, .46 })
+					for (const double offset : { c.expressway_serviceOffset * .4, c.expressway_serviceOffset * .55, c.expressway_serviceOffset * .7 })
+					for (const double fraction : { .24, .26, .29, .31 })
 					{
 						const double inner = c.expressway_serviceLength * fraction;
 						const Vec3 p = aisle(s - side * (half - inner),offset), q = aisle(s + side * (half - inner),offset);
@@ -3113,18 +3113,25 @@ namespace ExpresswayNetwork
 						const auto out = rampCurve(q, direction, b, travelOut + rightOf(travelOut) * angle, Math::Lerp(q.y, b.y, 1.0 / 3), Math::Lerp(q.y, b.y, 2.0 / 3));
 						const double radius = Min(in.minimumHorizontalRadius(), out.minimumHorizontalRadius());
 						const double room = p.xz().distanceFrom(q.xz())*.5;
-						const double span = Min(room-7.,(large ? 28. : 12.) * 1.5 + 14.);
-						if (span < 21.) { continue; }
+						const double span = Min(room-7.,large ? 146. : 117.);
+						if (span < 98.) { continue; }
 						const Vec2 center = (flat(p)+flat(q))*.5;
 						const Vec2 left = -rightOf(direction);
 						double earthwork = 0.;
 						int samples = 0;
 						for (double run=-span; run<=span; run+=5.)
 						{
-							for (double depth : {0.,8.,16.,24.,30.})
+							for (double depth : {0.,8.,16.,24.,32.,42.,54.})
 							{
-								if (depth>20. && Abs(run)>(large ? 15. : 8.)) { continue; }
+								if (depth>42. && Abs(run)>(large ? 30. : 15.)) { continue; }
+								if (Abs(run)>span-55. && depth>5.+.7*(span-Abs(run))) { continue; }
 								const Vec2 point = center+direction*run+left*depth;
+								if (!landAt(world,point) || crossings.interval(point,5.).second>-1e8
+									|| (depth==0. && (point-flat(carriagewayPoint(route.line,s+side*run,side,{}))).dot(left)<13.))
+								{
+									earthwork=Math::Inf;
+									break;
+								}
 								const double level = Math::Lerp(p.y,q.y,Clamp(.5+run/(2*room),0.,1.));
 								earthwork += Square(groundAt(world,point)-level);
 								++samples;
@@ -3132,7 +3139,7 @@ namespace ExpresswayNetwork
 						}
 						const double required = ExpresswayNetwork::minimumCurveRadius(c.expressway_rampSpeed);
 						const double score = earthwork / Max(1,samples) + 800.*Square(Max(0.,1.-radius/required))
-							+ Square(offset-c.expressway_serviceOffset)*.2;
+							+ Square(offset-c.expressway_serviceOffset*.4)*.003 + Square(Max(0.,(large ? 154. : 125.)-room))*.003;
 						if (score >= bestScore) { continue; }
 						bestScore = score; aisleStart = p; aisleEnd = q; lead = in; back = out;
 					}
@@ -3146,6 +3153,8 @@ namespace ExpresswayNetwork
 					shiftRamp(first, false); shiftRamp(last, true);
 					if (middle)
 					{
+						// 施設側の外側線は入口と出口を横切らず、拡幅した舗装の縁に沿わせる。
+						roads.getEdge(*middle)->lanes.front().lineLeft=LineType::None;
 						RoadObject area;
 						area.parentEdgeId = *middle; area.arcPos = static_cast<float>(straight.totalLength * .5);
 						area.type = RoadObjectType::ServiceArea;

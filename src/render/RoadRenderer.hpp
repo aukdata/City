@@ -451,7 +451,13 @@ private:
 	                                                float marginA, float marginB) const;
 
 	/// @brief 料金所・分岐点滅灯などエッジ所有の高速道路施設。点滅灯は描画時に色を切り替える。
-	struct FacilityMesh { Mesh mesh; ColorF color{ 1 }; int blinkPhase = -1; };
+	struct FacilityMesh
+	{
+		Mesh mesh;
+		ColorF color{1};
+		int blinkPhase=-1;
+		bool asphalt=false; ///< 休憩施設の舗装には接続する道路の路盤材とシェーダを使う。
+	};
 	Array<FacilityMesh> buildFacilityMeshes(const RoadNetwork& network, const RoadEdge& edge, const World& world) const;
 	void drawFacilities(const RoadNetwork& network, const RoadEdge& edge, const World& world);
 

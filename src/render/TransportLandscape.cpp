@@ -32,8 +32,13 @@ Array<ParcelGeometry::Quad> TransportLandscape::footprints(const TrainNetwork& r
 		if (const auto a=ServiceArea::layout(*road,*curve,object,world))
 		{
 			const RailwaySite::Frame frame{a->center,a->along,-a->left};
-			result<<RailwaySite::rectangle(frame,-21.,0.,-a->gate()-2,a->gate()+2);
-			result<<RailwaySite::rectangle(frame,-31.,-17.,-a->shopWidth*.5-1,a->shopWidth*.5+1);
+			// すり付け外側の林は残す。施設の舗装外周と同じ形で樹木を除外。
+			for (double x=-a->gate();x<a->gate();x+=6.)
+			{
+				const double end=Min(x+6.,a->gate());
+				result<<RailwaySite::rectangle(frame,-Max(a->boundary(x),a->boundary(end))-1.,0.,x,end);
+			}
+			result<<RailwaySite::rectangle(frame,-a->door-14.,-a->walk,-a->shopWidth*.5-2,a->shopWidth*.5+2);
 		}
 	}
 	for (const auto& edge : roads.edges())
