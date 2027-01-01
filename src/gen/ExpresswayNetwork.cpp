@@ -3093,27 +3093,50 @@ namespace ExpresswayNetwork
 					const int diverge = way.nodeAt(from), merge = way.nodeAt(to);
 					if (diverge < 0 || merge < 0) { continue; }
 					const auto outward = [&](double station) { return -rightOf(route.line.tangent(station) * side); };
-					const auto aisle = [&](double station)
+					const bool large = service.name.ends_with(U"SA");
+					const auto aisle = [&](double station, double offset)
 					{
 						const Vec3 carriageway = carriagewayPoint(route.line, station, side, {});
-						return lift(flat(carriageway) + outward(station) * c.expressway_serviceOffset, carriageway.y);
+						return lift(flat(carriageway) + outward(station) * offset, carriageway.y);
 					};
 					const Vec2 travelIn = route.line.tangent(from) * side, travelOut = route.line.tangent(to) * side;
 					const Vec3 a = roads.getNode(diverge)->position, b = roads.getNode(merge)->position;
-					// 出入りの曲線がランプの最小曲線半径を守るまで、駐車場沿いの通路を短くして取付区間を延ばす（曲線区間の SA）。
-					Vec3 aisleStart{}, aisleEnd{}; CubicBezier lead, back; double bestRadius = -1;
+					// 本線沿いの候補を地盤高とランプ曲率で比較し、舗装の下に大きな切盛土が出る場所を避ける。
+					Vec3 aisleStart{}, aisleEnd{}; CubicBezier lead, back; double bestScore = Math::Inf;
+					for (const double offset : { c.expressway_serviceOffset, c.expressway_serviceOffset * .8, c.expressway_serviceOffset * 1.2 })
 					for (const double fraction : { .22, .3, .38, .46 })
 					{
 						const double inner = c.expressway_serviceLength * fraction;
-						const Vec3 p = aisle(s - side * (half - inner)), q = aisle(s + side * (half - inner));
+						const Vec3 p = aisle(s - side * (half - inner),offset), q = aisle(s + side * (half - inner),offset);
 						const Vec2 direction = (flat(q) - flat(p)).normalized();
 						const auto in = rampCurve(a, travelIn - rightOf(travelIn) * angle, p, direction, Math::Lerp(a.y, p.y, 1.0 / 3), Math::Lerp(a.y, p.y, 2.0 / 3));
 						const auto out = rampCurve(q, direction, b, travelOut + rightOf(travelOut) * angle, Math::Lerp(q.y, b.y, 1.0 / 3), Math::Lerp(q.y, b.y, 2.0 / 3));
 						const double radius = Min(in.minimumHorizontalRadius(), out.minimumHorizontalRadius());
-						if (radius <= bestRadius) { continue; }
-						bestRadius = radius; aisleStart = p; aisleEnd = q; lead = in; back = out;
-						if (radius >= ExpresswayNetwork::minimumCurveRadius(c.expressway_rampSpeed)) { break; }
+						const double room = p.xz().distanceFrom(q.xz())*.5;
+						const double span = Min(room-7.,(large ? 28. : 12.) * 1.5 + 14.);
+						if (span < 21.) { continue; }
+						const Vec2 center = (flat(p)+flat(q))*.5;
+						const Vec2 left = -rightOf(direction);
+						double earthwork = 0.;
+						int samples = 0;
+						for (double run=-span; run<=span; run+=5.)
+						{
+							for (double depth : {0.,8.,16.,24.,30.})
+							{
+								if (depth>20. && Abs(run)>(large ? 15. : 8.)) { continue; }
+								const Vec2 point = center+direction*run+left*depth;
+								const double level = Math::Lerp(p.y,q.y,Clamp(.5+run/(2*room),0.,1.));
+								earthwork += Square(groundAt(world,point)-level);
+								++samples;
+							}
+						}
+						const double required = ExpresswayNetwork::minimumCurveRadius(c.expressway_rampSpeed);
+						const double score = earthwork / Max(1,samples) + 800.*Square(Max(0.,1.-radius/required))
+							+ Square(offset-c.expressway_serviceOffset)*.2;
+						if (score >= bestScore) { continue; }
+						bestScore = score; aisleStart = p; aisleEnd = q; lead = in; back = out;
 					}
+					if (!IsFinite(bestScore)) { continue; }
 					const int start = roads.addNode(aisleStart, NodeType::Joint), end = roads.addNode(aisleEnd, NodeType::Joint);
 					const CubicBezier straight{ aisleStart, aisleStart.lerp(aisleEnd, 1.0 / 3), aisleStart.lerp(aisleEnd, 2.0 / 3), aisleEnd };
 					const auto first = addRamp(roads, world, diverge, start, lead, c.expressway_rampSpeed, rampEdges);

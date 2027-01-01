@@ -405,6 +405,8 @@ String GameScene::captureFileName(int index) const
 	case 34: return U"city_render_35_rural_house.png";
 	case 35: return U"city_render_36_mountain_river.png";
 	case 36: return U"city_render_37_mountain_village.png";
+	case 38: return U"city_render_39_parking_area.png";
+	case 39: return U"city_render_40_service_area.png";
 	case 37: return U"city_render_38_levee_road.png";
 	default: return U"city_render_done.png";
 	}
@@ -456,7 +458,7 @@ void GameScene::updateStreamingBenchmark()
 
 void GameScene::updateCaptureCityRenders()
 {
-	const int kCaptureCount = getData().captureRoadRenders ? 6 : 38;
+	const int kCaptureCount = getData().captureRoadRenders ? 6 : 40;
 	const int warmupFrames = m_captureIndex == 22 ? 240 : 80;
 
 	m_clock.speed = TimeSpeed::Paused;
@@ -781,6 +783,28 @@ void GameScene::updateCaptureCityRenders()
 			}
 			m_camera.setCaptureState(leveeRoad,280.0f,static_cast<float>(-48.0_deg),static_cast<float>(55.0_deg));
 			DBG_LOG(U"[PhotoReferenceCapture] leveeRoad=({}, {}, {}) score={}"_fmt(leveeRoad.x,leveeRoad.y,leveeRoad.z,best));
+			break;
+		}
+		case 38: case 39:
+		{
+			const bool large = m_captureIndex==39;
+			double best = -1.;
+			for (const auto& object : m_network.objects())
+			{
+				if (object.id<0 || object.type!=RoadObjectType::ServiceArea || (object.scale>1.2f)!=large) { continue; }
+				const auto curve = m_network.getBezier(object.parentEdgeId);
+				if (!curve) { continue; }
+				const Vec3 center = curve->positionAt(object.arcPos);
+				const Vec2 tangent = curve->tangentAt(object.arcPos).xz().normalized();
+				const auto height = [&](Vec2 point) { return m_world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.y)); };
+				const Vec2 outward{-tangent.y,tangent.x};
+				const double relief = Abs(height(center.xz()+outward*160.)-height(center.xz()));
+				const double score = large ? curve->totalLength : relief;
+				if (score<=best) { continue; }
+				best = score;
+				m_camera.setCaptureState(center,large ? 420.f : 360.f,static_cast<float>(Atan2(tangent.x,tangent.y)),static_cast<float>(58_deg));
+			}
+			if (best<0) { m_camera.setCaptureState(focus,600,0,-.8f); }
 			break;
 		}
 		case 30: case 31: case 32: case 33: case 34:

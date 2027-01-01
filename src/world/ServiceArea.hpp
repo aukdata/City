@@ -28,14 +28,14 @@ struct ServiceArea
 		if (edge.lanes.size()!=1 || edge.lanes.front().dir!=LaneDir::Forward || !isPassable(edge,0)) { return none; }
 		const float s = object.arcPos;
 		const double room = Min(s-edge.cutoffA,curve.totalLength-s-edge.cutoffB);
-		const int bays = Min(object.scale>1.2f ? 28 : 16, static_cast<int>((room-21.)*2/pitch));
+		const int bays = Min(object.scale>1.2f ? 28 : 12, static_cast<int>((room-21.)*2/pitch));
 		if (bays<4) { return none; }
 		Vec3 center = curve.positionAt(s);
 		const Vec3 tangent = curve.tangentAt(s), left = -tangentToRight(tangent);
 		const Vec3 along{left.z,0,-left.x};
 		const auto ground = [&](Vec3 p) { return world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z)); };
 		center.y = RoadGeometry::markingY(edge,center,ground(center));
-		ServiceArea area{center,along,left,s,tangent.y/Max(.001,tangent.xz().length()),0.,Min(bays*pitch,object.scale*19.),bays};
+		ServiceArea area{center,along,left,s,tangent.y/Max(.001,tangent.xz().length()),0.,Min(bays*pitch,object.scale>1.2f ? 32. : 15.),bays};
 		for (double x : {-area.gate(),area.gate()})
 		{
 			const Vec3 p = curve.positionAt(static_cast<float>(s+x));
