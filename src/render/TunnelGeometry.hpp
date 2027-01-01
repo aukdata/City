@@ -7,7 +7,14 @@
 class RoadNetwork;
 namespace TunnelGeometry
 {
-	struct Opening { Array<Vec2> footprint; RectF bounds; float floor=0; Array<MeshBoolean::HalfSpace> planes; };
+	struct Opening
+	{
+		Array<Vec2> footprint;
+		RectF bounds;
+		float floor=0;
+		Array<MeshBoolean::HalfSpace> planes;
+		Optional<float> openRise; ///< 道路の切通しのみ。重ね代を含む切削矩形の始端から終端までの高低差。
+	};
 	struct Geometry { MeshData lining, lights; Array<Opening> openings; };
 	struct Section { Vec3 center; double radius=0; Geometry geometry; };
 	/// @brief 道路グラフの地下交差点に分岐空間を作り、各坑道の壁を開口する。

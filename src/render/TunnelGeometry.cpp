@@ -122,6 +122,7 @@ static TunnelGeometry::Geometry buildSection(const CubicBezier& curve, const Wor
 		if (a.xz().distanceFromSq(b.xz()) < 1e-8) { continue; }
 		const Vec3 rightA=tangentToRight(curve.tangentAt(start)),rightB=tangentToRight(curve.tangentAt(end));
 		const bool enclosed=covered(middle);
+		auto opening = passage(a, b, half + kCutClearance, crown + kCutClearance, enclosed);
 		if (enclosed)
 		{
 			BridgeStructure::append(result.lining,lining(a,b,rightA,rightB,halfA,crown,false,halfB));
@@ -137,16 +138,47 @@ static TunnelGeometry::Geometry buildSection(const CubicBezier& curve, const Wor
 		}
 		else
 		{
+			if (road)
+			{
+				// 屋外は地面を抜かずに路床まで切り下げる。矩形の重なりも弦の勾配を延ばしておく。
+				const double excess = (b-a).normalized().y * kCutOverlap;
+				opening.openRise = static_cast<float>(b.y - a.y + 2*excess);
+				opening.floor = static_cast<float>(Min(a.y-excess,b.y+excess) - .12);
+			}
 			for (const int side : {-1,1})
 			{
 				const Vec3 p=a+rightA*(halfA*side),q=b+rightB*(halfB*side);
+				if (road)
+				{
+					// ガードレールや法面パーツの帯には路盤がない場合がある。点検路は実際の舗装端と重ねる。
+					const auto shoulder = [&](float arc, Vec3 right, Vec3 outer)
+					{
+						const auto range = RoadGeometry::roadbedRangeAt(*road, arc / curve.totalLength);
+						return range.valid ? curve.positionAt(arc) + Vec3{0,surfaceLift,0}
+							+ right * ((side < 0 ? range.left : range.right) - side * .06) : outer - right * (side * kMaintenanceWidth);
+					};
+					const Vec3 down{0,.035,0}, u = shoulder(start,rightA,p)-down, v = shoulder(end,rightB,q)-down;
+					BridgeStructure::quad(result.lining,u,v,q-down,p-down);
+					BridgeStructure::quad(result.lining,p-down,q-down,v,u);
+				}
 				Vec3 topP=p,topQ=q;
 				topP.y=Max(p.y,static_cast<double>(world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z))))+.15;
 				topQ.y=Max(q.y,static_cast<double>(world.sampleHeight(static_cast<float>(q.x),static_cast<float>(q.z))))+.15;
-				BridgeStructure::quad(result.lining,p,q,topQ,topP);BridgeStructure::quad(result.lining,topP,topQ,q,p);
+				const Vec3 skirt{0,road ? .34 : 0.,0};
+				BridgeStructure::quad(result.lining,p-skirt,q-skirt,topQ,topP);
+				BridgeStructure::quad(result.lining,topP,topQ,q-skirt,p-skirt);
+				if (road)
+				{
+					// 切削の余幅を覆う笠石。外側は地形に差し込み、坑口の通行断面へは張り出さない。
+					const Vec3 outerP=topP+rightA*(side*(half-halfA+kCutClearance+.25));
+					const Vec3 outerQ=topQ+rightB*(side*(half-halfB+kCutClearance+.25));
+					BridgeStructure::quad(result.lining,topP,topQ,outerQ,outerP);
+					BridgeStructure::quad(result.lining,outerP,outerQ,topQ,topP);
+					BridgeStructure::quad(result.lining,outerP,outerQ,q-skirt,p-skirt);
+				}
 			}
 		}
-		result.openings << passage(a, b, half + kCutClearance, crown + kCutClearance, enclosed);
+		result.openings << std::move(opening);
 		if (enclosed && i%8==0)
 		{
 			for (const int side : {-1,1})

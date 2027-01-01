@@ -181,6 +181,9 @@ private:
 		TerrainSurfaceGeometry::RoadbedGrade grade{}; ///< 設計勾配のある路床。bedBottomY は低い側の高さ。
 	};
 
+	/// @brief 開放された切通しだけは設計勾配の路床を残す。坑内は覆工形状で切削する。
+	static TerrainSubtractionQuad tunnelCut(const TunnelGeometry::Opening& opening);
+
 	struct TerrainMeshData
 	{
 		int      materialKey = 0;

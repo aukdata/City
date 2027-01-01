@@ -567,6 +567,13 @@ Optional<WorldRenderer::TerrainNodeSubtractor> WorldRenderer::makeTerrainNodeSub
 		const auto* road = network.getEdge(link.edgeId);
 		return road && RoadEnvironment::bridgeApproach(network, *road);
 	});
+	// 坑口へ続く地上の継ぎ目では、トンネルの切削が始まる手前にも擁壁が必要。
+	// 桁の支持地盤は作らず、地形に露出した切断面だけを閉じる。
+	const bool mouth = layout.elevated && layout.groundConnected && node->attachments.any([&](const auto& link)
+	{
+		const auto* road = network.getEdge(link.edgeId);
+		return road && road->tunnel;
+	});
 	// 一本道の継ぎ目では、両側の舗装が終わる横断面をそのまま路床にも使う。
 	// 交差点や急な折れは従来どおり舗装の最低点と地形で切る。
 	const auto* joint = [&]() -> const JunctionGeometry::Corner*
@@ -682,7 +689,7 @@ Optional<WorldRenderer::TerrainNodeSubtractor> WorldRenderer::makeTerrainNodeSub
 				quad.bedBottomY = bottom;
 			}
 		}
-		quad.bridgeApproach = approach;
+		quad.bridgeApproach = approach || mouth;
 		quad.seat = seat;
 		subtractor.quads << quad;
 
@@ -769,6 +776,24 @@ const WorldRenderer::TerrainNodeSubtractor* WorldRenderer::getTerrainNodeSubtrac
 	return subtractor ? &m_nodeSubtractorCache.emplace(nodeId, std::move(*subtractor)).first->second : nullptr;
 }
 
+WorldRenderer::TerrainSubtractionQuad WorldRenderer::tunnelCut(const TunnelGeometry::Opening& opening)
+{
+	TerrainSubtractionQuad cut;
+	cut.footprint = opening.footprint;
+	cut.bounds = opening.bounds;
+	cut.bedBottomY = opening.floor;
+	if (!opening.openRise || cut.footprint.size() != 4)
+	{
+		cut.cutPlanes = opening.planes;
+		return cut;
+	}
+	if (signedAreaXZ(cut.footprint) < 0.f) { cut.footprint.reverse(); }
+	const auto& p = cut.footprint;
+	cut.designGrade = true;
+	cut.grade = RoadbedGrade::between(p[0],p[0],p[3]-p[0],p[1],p[2]-p[1],*opening.openRise);
+	return cut;
+}
+
 const Array<WorldRenderer::TerrainSubtractionQuad>& WorldRenderer::getChunkSubtractionQuads(
 	const RoadNetwork& network, Point chunkCoord)
 {
@@ -791,7 +816,7 @@ const Array<WorldRenderer::TerrainSubtractionQuad>& WorldRenderer::getChunkSubtr
 	}
 
 	Array<TerrainSubtractionQuad> assembled;
-	for (const auto& opening : m_tunnelOpenings) { if (opening.bounds.intersects(chunkBounds)) { assembled << TerrainSubtractionQuad{opening.footprint,opening.bounds,opening.floor,opening.planes}; } }
+	for (const auto& opening : m_tunnelOpenings) { if (opening.bounds.intersects(chunkBounds)) { assembled << tunnelCut(opening); } }
 	Array<int> edgeContributors;
 	for (const auto& entry : m_edgeSubtractorCache)
 	{
@@ -910,7 +935,7 @@ void WorldRenderer::primeAllChunkSubtractorCaches(const RoadNetwork& network)
 	{
 		for (int z=Max(0,static_cast<int>(opening.bounds.y/CHUNK_SIZE));z<=Min(WORLD_CHUNKS-1,static_cast<int>(opening.bounds.br().y/CHUNK_SIZE));++z)
 			for (int x=Max(0,static_cast<int>(opening.bounds.x/CHUNK_SIZE));x<=Min(WORLD_CHUNKS-1,static_cast<int>(opening.bounds.br().x/CHUNK_SIZE));++x)
-				m_chunkSubtractorCache[chunkCoordToKey({x,z})] << TerrainSubtractionQuad{opening.footprint,opening.bounds,opening.floor,opening.planes};
+				m_chunkSubtractorCache[chunkCoordToKey({x,z})] << tunnelCut(opening);
 	}
 	m_chunkSubtractorPrimed = true;
 }

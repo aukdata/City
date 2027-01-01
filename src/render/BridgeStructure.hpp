@@ -377,8 +377,9 @@ namespace BridgeStructure
 				result.deck = deckAlong(curve, spanAt, endArc, startArc, (layout.terminalA && !layout.approachA) || startArc > .001,
 					(layout.terminalB && !layout.approachB) || endArc < curve.totalLength - .001);
 				abutments(result.deck, edge, curve, layout, startArc, endArc);
+				// 坑口では橋の割付がなく、既定の主桁を作ると切通しの路肩にフランジが現れる。
+				result.girders = girdersAlong(curve, spanAt, endArc, startArc, layout);
 			}
-			result.girders = girdersAlong(curve, spanAt, endArc, startArc, layout);
 		}
 
 		result.steel.vertices.reserve(layout.members.size() * 24);
