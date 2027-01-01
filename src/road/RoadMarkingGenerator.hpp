@@ -369,8 +369,13 @@ private:
 		{
 			constexpr float kSeamOverlap = .1f;
 			const auto* node = network.getNode(id);
-			return node && node->attachments.size() >= 3 && !NodeMarkings::localOutlines(edge) && !NodeMarkings::applies(network, *node)
-				&& !RoadPriority::through(network, *node) ? 0.f : kSeamOverlap;
+			if (node && node->attachments.size() >= 3)
+			{
+				if (node->signalPlacement) { return 0.f; }
+				if (!NodeMarkings::localOutlines(edge) && !NodeMarkings::applies(network,*node)
+					&& !RoadPriority::through(network,*node)) { return 0.f; }
+			}
+			return kSeamOverlap;
 		};
 		const float overlapA = overlapAt(edge.nodeA), overlapB = overlapAt(edge.nodeB);
 		for (const auto& boundary : boundaries)

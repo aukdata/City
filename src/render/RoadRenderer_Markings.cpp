@@ -1092,7 +1092,6 @@ namespace
 	{
 		using namespace JunctionGuidance::Detail;
 		const Vec2 p = center.point;
-		const double radius = Max(center.a.length(), center.b.length());
 		const Vec2 a = center.a.normalized(), b = center.b.normalized();
 		const Vec2 normal = (a + b * .45).normalized();
 		const double pitch = Min(.76, (Abs(normal.dot(center.a)) + Abs(normal.dot(center.b))) * .42);
@@ -1118,30 +1117,6 @@ namespace
 				last = next;
 			}
 
-			// 入口側から中心の直近内側へ回る短い矢印。対角線を延ばした横断予告記号にはしない。
-			const Vec2 from = x.normalized(), to = y.normalized();
-			const double scale = Clamp(radius * .65, 1., 1.45);
-			const Vec2 start = p + from * (radius + scale) + to * (.20 * scale);
-			const Vec2 tip = p + from * (radius - .25 * scale) + to * (1.07 * scale);
-			const Vec2 control = start - from * (.75 * scale) + to * (.24 * scale);
-			const Vec2 forward = (tip - control).normalized();
-			const Vec2 base = tip - forward * (.59 * scale);
-			const Vec2 wing = right(forward) * (.20 * scale);
-			fillGuidance(paint.arrows, { base + wing, tip, base - wing });
-			constexpr double kShaft = .085;
-			const Vec2 end = tip - forward * (.40 * scale);
-			Vec2 before = start;
-			Vec2 side = right((control - start).normalized()) * (kShaft * scale);
-			for (int step = 1; step <= kSteps; ++step)
-			{
-				const double t = static_cast<double>(step) / kSteps;
-				const Vec2 first = start.lerp(control, t), second = control.lerp(end, t);
-				const Vec2 after = first.lerp(second, t);
-				const Vec2 nextSide = right((second - first).normalized()) * (kShaft * scale);
-				fillGuidance(paint.arrows, { before + side, after + nextSide, after - nextSide, before - side });
-				before = after;
-				side = nextSide;
-			}
 		}
 	}
 }
@@ -1182,7 +1157,7 @@ JunctionGuidance::Paint JunctionGuidance::meshes(const RoadNetwork& network, con
 	for (const auto& zone : plan.islands) { paintIsland(paint.islands, zone); }
 	if (plan.center) { paintCenter(paint, *plan.center); }
 	appendExtensions(layout.asphalt, network, node, world);
-	for (auto* mesh : { &paint.outlines, &paint.dashes, &paint.waits, &paint.islands, &paint.diamond, &paint.arrows })
+	for (auto* mesh : { &paint.outlines, &paint.dashes, &paint.waits, &paint.islands, &paint.diamond })
 	{
 		*mesh = RoadGeometry::projectMarking(*mesh, layout.asphalt);
 	}
@@ -1215,7 +1190,6 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildNodeCapLaneLines(
 		appendMeshData(paint.outlines, paint.waits);
 		appendMeshData(paint.outlines, paint.islands);
 		appendMeshData(paint.outlines, paint.diamond);
-		appendMeshData(paint.outlines, paint.arrows);
 		if (paint.outlines.indices.isEmpty()) { return {}; }
 		return { LaneLineBatch{ ColorF{ 1 }, paint.outlines } };
 	}

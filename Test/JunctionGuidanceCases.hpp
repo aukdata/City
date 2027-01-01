@@ -189,7 +189,7 @@ namespace GuidanceCases
 		}
 		for (const auto& batch : stops) { protectedPaint.append(projection(batch.mesh)); }
 		Array<Triangle> previous;
-		for (const auto* mesh : { &paint.outlines, &paint.dashes, &paint.waits, &paint.islands, &paint.diamond, &paint.arrows })
+		for (const auto* mesh : { &paint.outlines, &paint.dashes, &paint.waits, &paint.islands, &paint.diamond })
 		{
 			const auto triangles = projection(*mesh);
 			context.expect(separate(triangles, protectedPaint), U"交差点の白線は横断歩道と停止線の実メッシュに重ならない");
@@ -204,8 +204,7 @@ namespace GuidanceCases
 			}), U"平地で舗装面上の既定の高さ");
 			previous.append(triangles);
 		}
-		context.expect(plan.center.has_value() == !paint.diamond.indices.isEmpty()
-			&& plan.center.has_value() == !paint.arrows.indices.isEmpty(), U"中央の斜線入りひし形と誘導矢印がともに投影される");
+		context.expect(plan.center.has_value() == !paint.diamond.indices.isEmpty(), U"余白のある場合に中央のひし形を投影する");
 		context.expect(!previous.isEmpty(), U"投影後に標示が残る");
 		const auto checkArea = [&](const MeshData& mesh, const Array<Line>& lines, double width)
 		{

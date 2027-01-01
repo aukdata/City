@@ -34,7 +34,7 @@ namespace JunctionGuidance
 	/// @brief 描画と CPU 試験が共用する、実際の路面へ投影した三角形。
 	struct Paint
 	{
-		MeshData outlines, dashes, waits, islands, diamond, arrows;
+		MeshData outlines, dashes, waits, islands, diamond;
 	};
 
 	[[nodiscard]] Paint meshes(const RoadNetwork& network, const RoadNode& node, const World& world);
