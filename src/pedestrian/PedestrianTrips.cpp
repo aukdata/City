@@ -317,7 +317,11 @@ void PedestrianManager::advance(
 				m_busyJunctions.contains(link.crossingNode))) { break; }
 			travel = Min(travel, person.speed * static_cast<float>(m_stepDt));
 		}
-		const float amount = Min(travel, link.length - person.distance);
+		float amount = Min(travel, link.length - person.distance);
+		for (const auto& gate : roads.levelCrossings)
+		{
+			if (gate.closed()) { amount = gate.walk(person.position,m_walk.position(step,person.distance+amount),amount); }
+		}
 		person.distance += amount;
 		travel -= amount;
 		const Vec3 before = person.position;

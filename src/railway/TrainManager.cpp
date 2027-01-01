@@ -77,6 +77,22 @@ void TrainManager::update(double dt, GameTime now)
 	for (double remaining = dt; remaining > 0; remaining -= Min(kMaximumStep, remaining))
 	{
 		const double step = Min(kMaximumStep, remaining);
+		for (auto& gate : m_network->infrastructure().levelCrossings)
+		{
+			gate.requested = false;
+			for (const auto& train : m_trains)
+			{
+				if (train.currentEdge!=gate.rail) { continue; }
+				const auto* edge = m_network->getEdge(gate.rail);
+				if (!edge) { continue; }
+				const float distance = (train.forward ? gate.railArc : edge->length-gate.railArc)-train.arcPos;
+				if (distance >= -TrainConsist::length(train.type)-8 && distance<=Max(80.f,train.speed*10.f))
+				{
+					gate.requested = true;
+				}
+			}
+			gate.warning = Clamp(gate.warning+(gate.requested ? step : -step),0.,4.);
+		}
 		for (auto& train : m_trains)
 		{
 			if (train.currentEdge >= 0) { updateTrain(train, step); }
@@ -132,6 +148,12 @@ void TrainManager::advanceTrain(Train& train, double dt)
 		const auto* edge = m_network->getEdge(train.currentEdge);
 		const int end = train.forward ? edge->nodeB : edge->nodeA;
 		const float remaining = Max(0.0f, edge->length - train.arcPos);
+		for (const auto& gate : m_network->infrastructure().levelCrossings)
+		{
+			if (edge->id!=gate.rail || (gate.arm()>=1 && !gate.occupied)) { continue; }
+			const float distance=(train.forward ? gate.railArc : edge->length-gate.railArc)-train.arcPos-10.f;
+			if (distance>=0 && travel>=distance) { travel=distance; train.speed=0; }
+		}
 		const float move = Min(remaining, travel);
 		train.arcPos += move;
 		travel -= move;
@@ -182,6 +204,12 @@ float TrainManager::targetSpeed(const Train& train) const
 	constexpr float kKmhPerMetrePerSecond = 3.6f;
 	float speed = Min(current->speedLimit, TrainConsist::profile(train.type).maximumSpeed) / kKmhPerMetrePerSecond;
 	const auto stop = nextStop(train);
+	for (const auto& gate : m_network->infrastructure().levelCrossings)
+	{
+		if (gate.rail!=current->id || !gate.occupied) { continue; }
+		const float remaining = (train.forward ? gate.railArc : current->length-gate.railArc)-train.arcPos-10.f;
+		if (remaining>0) { speed=Min(speed,brakingSpeed(remaining,kMaxDecel)); }
+	}
 	float distance = -train.arcPos;
 	auto offset = exitOffset(*current, train);
 	int start = train.forward ? current->nodeA : current->nodeB;

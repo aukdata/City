@@ -1009,6 +1009,15 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 		break;
 	}
 
+	Optional<float> gateLimit;
+	for (const auto& gate : network.levelCrossings)
+	{
+		if (const auto limit = gate.stop(v.currentEdge,v.arcPos,fwdLane,stopLength*.5f))
+		{
+			gateLimit = Min(gateLimit.value_or(Math::InfF),*limit);
+			accel = Min(accel,idmFollowingAcceleration(v.speed,params,*limit+params.s0,0));
+		}
+	}
 	v.speed = static_cast<float>(Clamp(
 		static_cast<double>(v.speed) + accel * dt,
 		0.0, static_cast<double>(Max(params.v0, v.speed))));
@@ -1016,6 +1025,7 @@ void VehicleManager::advanceOnLane(Vehicle& v, double dt,
 	avoidDrivenVehicle(v,dt,network);
 	float advance = Min(v.speed * static_cast<float>(dt), Max(0.0f, gap - .15f));
 	if (signalLimit) { advance = Min(advance, *signalLimit); }
+	if (gateLimit) { advance = Min(advance,*gateLimit); }
 	if (dt > 0) { v.speed = Min(v.speed, advance / static_cast<float>(dt)); }
 	if (v.goalArc >= 0 && v.currentEdge == v.goalEdgeId && v.currentLane == v.goalLane)
 	{

@@ -1,4 +1,5 @@
 ﻿#include "TestCases.hpp"
+#include "src/traffic/VehicleManager.hpp"
 #include "TestRunner.hpp"
 #include "RailProfileTests.hpp"
 #include "StationTerminalTests.hpp"
@@ -512,6 +513,98 @@ void registerRailwayTimetableTests(TestRunner& runner)
 	runner.add(U"Railway.TerminalReservedPlatforms",StationTerminalTests::reservedPlatforms);
 	runner.add(U"Railway.TerminalReleasedPlatforms",StationTerminalTests::releasedPlatforms);
 	runner.add(U"Railway.SubwayGenerationAndService",StationTerminalTests::subway);
+	runner.add(U"Railway.LevelCrossing",[](TestContext& context)
+	{
+		World world;
+		StationTerminalTests::flatLand(world);
+		TrainNetwork network;
+		auto& roads=network.infrastructure();
+		const int road=StationTerminalTests::street(roads,{450,20,350},{450,20,650});
+		const int a=network.addNode({250,20,500}), b=network.addNode({650,20,500});
+		const int rail=network.addEdge(a,b,{380,20,500},{520,20,500},60,false);
+		network.getEdge(rail)->useElevation=true;
+		network.synchronize();
+		context.expect(roads.levelCrossings.isEmpty(),U"高架は除外");
+		network.getEdge(rail)->useElevation=false;
+		context.expect(!roads.resolveIntersections(),U"道路と線路のノードを分離");
+		network.synchronize();
+		if (roads.levelCrossings.size()!=1) { context.expect(false,U"単線と生活道路の地上交差を検出"); return; }
+		auto& gate=roads.levelCrossings.front();
+		TrainManager trains;
+		trains.init(&network);
+		Train train;
+		train.routeEdges={rail};
+		train.currentEdge=rail;
+		train.arcPos=100;
+		train.speed=12;
+		trains.addTrain(train);
+		const auto graph=SimGraph::build(roads);
+		VehicleManager cars;
+		cars.init(graph,roads);
+		cars.spawnOnEdge(road,graph,VehicleType::PassengerCar,road);
+		if (cars.vehicles().isEmpty()) { context.expect(false,U"踏切に接近する車"); return; }
+		auto& car=const_cast<Vehicle&>(cars.vehicles().front());
+		const bool forward=roads.getEdge(road)->lanes[car.currentLane].dir==LaneDir::Forward;
+		car.arcPos=gate.roadArc+(forward ? -22.f : 22.f);
+		car.speed=6;
+		car.routeRequested=true;
+		gate.occupied=true;
+		for (int i=0;i<100;++i)
+		{
+			trains.update(.1,i*.1);
+			cars.update(.1,i*.1,graph,roads,{});
+		}
+		context.expect(gate.arm()==1 && !trains.trains().isEmpty() && trains.trains().front().arcPos<=190.01,
+			U"残留中は列車が手前で待機");
+		context.expect(!cars.vehicles().isEmpty() && cars.vehicles().front().speed<.5
+			&& (gate.roadArc-cars.vehicles().front().arcPos)*(forward ? 1 : -1)>5.5,U"車が遮断機の手前で停止");
+		gate.occupied=false;
+		trains.update(7,10);
+		context.expect(gate.closed() && !trains.trains().isEmpty() && trains.trains().front().arcPos>gate.railArc,U"列車通過中は遮断を維持");
+		const Vec3 from=gate.center-gate.along*12, to=gate.center+gate.along*12;
+		context.expect(Abs(gate.walk(from,to,24)-7)<.01 && gate.walk(gate.center,to,12)==12,U"歩行者は手前で待ち残留者は退出");
+		RegisterAssets();
+		const FilePath directory=FileSystem::CurrentDirectory();
+		struct RestorePath { FilePath value; ~RestorePath(){ FileSystem::ChangeCurrentDirectory(value); } } restore{directory};
+		FileSystem::ChangeCurrentDirectory(directory+U"../../App/");
+		RoadRenderer renderer;
+		context.expect(renderer.loadAssets(),U"道路素材");
+		renderer.setCacheBuildBudget(Math::Inf);
+		TrainRenderer tracks;
+		const Size size{1280,720};
+		const RenderTexture target{size,TextureFormat::R8G8B8A8_Unorm_SRGB,HasDepth::Yes};
+		for (int view=0;view<2;++view)
+		{
+			const Vec3 eye=gate.center-gate.along*12+Vec3{0,1.65,0};
+			const BasicCamera3D camera{size,58_deg,eye,gate.center+Vec3{0,1.55,0}};
+			for (int pass=0;pass<3;++pass)
+			{
+				tracks.prepareFacilityTextures();
+				{
+					const ScopedRenderTarget3D scope{target.clear(ColorF{.50,.69,.85})};
+					const ScopedRenderStates3D states{DepthStencilState::DepthTestWrite,RasterizerState::SolidCullBack};
+					Graphics3D::SetCameraTransform(camera);
+					Graphics3D::SetGlobalAmbientColor(ColorF{.65});
+					Graphics3D::SetSunDirection(Vec3{-1,2,1}.normalized());
+					Box{450,19.48,500,600,1,500}.draw(ColorF{.19,.28,.09});
+					renderer.render(roads,world,ViewFrustum{camera,24000},eye);
+					tracks.renderTracks(network,world,eye,roads);
+					tracks.renderTrains(trains.trains(),network,eye);
+				}
+				Graphics3D::Flush();
+			}
+			Image pixels;
+			target.readAsImage(pixels);
+			context.expect(pixels.save(directory+U"Screenshot/crossing_{}.png"_fmt(view)),U"地上視点");
+			if (view==0)
+			{
+				trains.update(20,17);
+				context.expect(!gate.closed() && gate.walk(from,to,24)==24,U"車尾通過後に開放");
+				for (int i=0;i<65;++i) { cars.update(.1,30+i*.1,graph,roads,{}); }
+				context.expect(!cars.vehicles().isEmpty() && (cars.vehicles().front().arcPos-gate.roadArc)*(forward ? 1 : -1)>0,U"車が再発進して踏切を通過");
+			}
+		}
+	});
 	runner.add(U"Railway.TerminalComparisonGpuReview",[](TestContext& context)
 	{
 		RegisterAssets();

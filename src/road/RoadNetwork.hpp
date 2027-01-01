@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "RoadTypes.hpp"
+#include "LevelCrossing.hpp"
 #include "BezierUtil.hpp"
 #include "IdTable.hpp"
 #include "SharedPages.hpp"
@@ -13,6 +14,7 @@ namespace GuideSign { class AutoPlacementClearance; class DestinationRouter; }
 class RoadNetwork
 {
 public:
+	Array<LevelCrossing> levelCrossings; ///< 共通網の同期時に再構築する踏切。
 	static constexpr int kMaxEdgesPerNode = 6; ///< 建設と復元で共通に使う接続上限。
 
 	/// @brief ノードを追加し、割り当てた id を返す

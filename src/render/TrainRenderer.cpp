@@ -128,7 +128,11 @@ namespace
 			const double mid=(span+.5)/spans;
 			const Vec3 center=position(mid),across=right(mid);
 			// 短い接続片や分岐の中央には柱を増設しない。ホーム上の柱は点字ブロックの外へ寄せる。
-			const bool support=length>=18 && !edge.depotTrack;
+			const bool support=length>=18 && !edge.depotTrack
+				&& network.infrastructure().levelCrossings.none([&](const LevelCrossing& gate)
+				{
+					return gate.rail==edge.id && Abs(length*mid-gate.railArc)<gate.halfWidth+2.;
+				});
 			if (support)
 			{
 				const bool platform=length*mid<fromA || length*(1.-mid)<fromB;
@@ -275,9 +279,77 @@ Mesh TrainRenderer::buildTrackMesh(const TrainNetwork& network,const TrackEdge& 
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+namespace
+{
+	/// @brief 道路の両端に警報機と遮断機を置き、非常ボタンの正面を進入側へ向ける。
+	void drawLevelCrossing(const LevelCrossing& gate, const World& world)
+	{
+		const Vec3 up{0,1,0};
+		const ColorF black{.025}, yellow{1.,.63,.015}, red{.95,.015,.005};
+		const auto deckYaw = Quaternion::RotateY(Math::Atan2(gate.along.x,gate.along.z));
+		const double width = gate.halfWidth*2.;
+		OrientedBox{gate.center+up*.07,Vec3{width,.16,.88},deckYaw}.draw(ColorF{.135});
+		for (double side : {-1.,1.})
+		{
+			const Vec3 front = gate.along*side, across = tangentToRight(front);
+			OrientedBox{gate.center+front*1.56+up*.07,Vec3{width,.16,1.76},deckYaw}.draw(ColorF{.135});
+			const auto slope = Quaternion::RotateX(side*Math::Atan2(.14,2.6))*deckYaw;
+			OrientedBox{gate.center+front*3.74+up*.04,Vec3{width,.08,2.61},slope}.draw(ColorF{.105});
+			OrientedBox{gate.center+front*5.4+up*.025,Vec3{width-.8,.025,.28},deckYaw}.draw(ColorF{.85});
+			const auto yaw = Quaternion::RotateY(Math::Atan2(front.x,front.z));
+			Vec3 base = gate.center+front*4.3-across*(gate.halfWidth+.38);
+			base.y = world.sampleHeight(static_cast<float>(base.x),static_cast<float>(base.z));
+			const auto box = [&](Vec3 offset, Vec3 size, ColorF color)
+			{
+				OrientedBox{base+across*offset.x+up*offset.y+front*offset.z,size,yaw}.draw(color);
+			};
+			box({0,.12,0},{.54,.24,.55},ColorF{.4});
+			for (int i=0;i<16;++i)
+			{
+				Cylinder{base+up*(.2*i),base+up*(.2*i+.2),.073}.draw(i%2 ? yellow : black);
+			}
+			for (double sign : {-1.,1.})
+			{
+				const Vec3 center = base+up*3.+front*(.09+.03*sign);
+				const Vec3 bar = across*.5+up*(sign*.44);
+				Cylinder{center-bar,center+bar,.086}.draw(yellow);
+				Cylinder{center-bar*.76,center-bar*.48,.09}.draw(black);
+				Cylinder{center+bar*.48,center+bar*.76,.09}.draw(black);
+				const Vec3 lamp = base+up*2.31+across*(.2*sign);
+				Cylinder{lamp,lamp+front*.24,.176}.draw(black);
+				const bool flash = gate.closed() && ((static_cast<int>(Scene::Time()*2.5)%2==0)==(sign>0));
+				Cylinder{lamp+front*.24,lamp+front*.265,.133}.draw(flash ? red : ColorF{.12,.006,.003});
+			}
+			box({0,1.18,.17},{.33,.46,.21},yellow);
+			box({0,1.18,.28},{.26,.31,.025},black);
+			Cylinder{base+up*1.18+front*.29,base+up*1.18+front*.35,.098}.draw(red);
+			box({0,1.78,.14},{.54,.32,.055},red);
+			constexpr int letters[]{7,4,7,1,7, 7,5,5,5,7, 7,4,7,1,7};
+			for (int i=0;i<15;++i)
+			for (int j=0;j<3;++j)
+			{
+				if (letters[i] & (4>>j)) { box({(5-i/5*4-j)*.041,1.78+(2-i%5)*.043,.173},{.042,.044,.012},ColorF{1.}); }
+			}
+			box({0,.66,-.41},{.46,.86,.44},ColorF{.35});
+			const Vec3 hinge = base+up*.92-front*.43+across*.2;
+			const double angle=(1.-gate.arm())*85_deg;
+			const Vec3 boom=(across*Cos(angle)+up*Sin(angle))*(gate.halfWidth*2.+.24);
+			const int sections=static_cast<int>(Ceil(boom.length()/.42));
+			for (int i=0;i<sections;++i)
+			{
+				Cylinder{hinge+boom*(double(i)/sections),hinge+boom*(double(i+1)/sections),.055}.draw(i%2 ? black : yellow);
+			}
+		}
+	}
+}
+
 void TrainRenderer::renderTracks(const TrainNetwork& network,const World& world,Vec3 eye,[[maybe_unused]] const RoadNetwork& roads)
 {
 	drawInfrastructure(network,world,eye,0);
+	for (const auto& gate : roads.levelCrossings)
+	{
+		if (gate.center.distanceFromSq(eye)<Square(230.)) { drawLevelCrossing(gate,world); }
+	}
 	renderTrains(m_parkedTrains,network,eye);
 }
 

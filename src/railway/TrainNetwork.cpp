@@ -1,4 +1,5 @@
 ﻿#include "TrainNetwork.hpp"
+#include "../road/LevelCrossingSite.hpp"
 #include <bit>
 #include "RailTimetable.hpp"
 #include "RailwaySite.hpp"
@@ -58,6 +59,35 @@ void TrainNetwork::synchronize()
 	// Slot reuse must not reverse station orientation when rebuilding rail references.
 	m_edgeIds.sort();
 	for (auto& node : m_nodes) { node.edgeIds.sort(); }
+	auto& crossings = infrastructure().levelCrossings;
+	Array<LevelCrossing> previous;
+	previous.swap(crossings);
+	for (const auto& rail : edges())
+	{
+		if (rail.lanes.size()!=1 || rail.useElevation || rail.tunnel || rail.depotTrack || !rail.isRoadbedBuilt()) { continue; }
+		const auto track = getBezier(rail.id);
+		if (!track || rail.length<180) { continue; }
+		for (const auto& road : infrastructure().edges())
+		{
+			if (road.id<0 || !road.hasRoadLanes() || !road.isRoadbedBuilt()) { continue; }
+			const auto* start = infrastructure().getNode(road.nodeA);
+			if (!start || start->position.distanceFromSq(track->p0)>Square(rail.length+road.length+1.)) { continue; }
+			const auto curve = infrastructure().getBezier(road.id);
+			if (!curve) { continue; }
+			auto site = levelCrossingSite(rail,*track,road,*curve);
+			if (!site) { continue; }
+			auto& gate = *site;
+			for (const auto& old : previous)
+			{
+				if (old.road==road.id && old.rail==rail.id && old.center.distanceFrom(gate.center)<1.)
+				{
+					gate.warning=old.warning;
+					gate.requested=old.requested;
+				}
+			}
+			crossings << gate;
+		}
+	}
 }
 
 int TrainNetwork::addNode(Vec3 pos, TrackNodeType type, const String& name)

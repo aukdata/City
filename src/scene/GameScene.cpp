@@ -297,6 +297,18 @@ void GameScene::update()
 
 		// 地図外と直通する路線は、街の人口（需要）に応じて運行間隔を変える。
 		RailTimetable::applyOutsideDemand(m_trainNetwork, m_economy.population);
+		for (auto& gate : m_network.levelCrossings)
+		{
+			gate.occupied = m_vehicleManager.vehicles().any([&](const Vehicle& car)
+			{
+				return car.currentEdge==gate.road && Abs(car.arcPos-gate.roadArc)<5.47+car.contactSize().y*.5;
+			}) || m_pedestrianManager.people().any([&](const Pedestrian& person)
+			{
+				const Vec3 offset = person.position-gate.center;
+				return person.state==PedestrianState::Walking && Abs(offset.y)<2. && Abs(offset.dot(gate.along))<4.9
+					&& Abs(offset.dot(tangentToRight(gate.along)))<gate.halfWidth+1.;
+			});
+		}
 		m_trainManager.update(simulationDt, m_clock.now);
 		if (m_simGraph && (getData().generation.enabled(GenerationOptions::Element::Pedestrians)
 			|| getData().generation.enabled(GenerationOptions::Element::Cars)))

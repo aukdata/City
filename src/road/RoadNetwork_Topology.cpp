@@ -1,4 +1,5 @@
-﻿#include "RoadNetwork.hpp"
+﻿#include "LevelCrossingSite.hpp"
+#include "RoadNetwork.hpp"
 #include "RoadGeometry.hpp"
 #include "../debug/DebugLog.hpp"
 #include "../world/World.hpp"
@@ -1237,6 +1238,8 @@ bool RoadNetwork::resolveIntersections(int sinceEdgeId, Array<int>* trackedEdges
 
 				const CubicBezier first{na1->position,e1->ctrlA,e1->ctrlB,nb1->position};
 				const CubicBezier second{na2->position,e2->ctrlA,e2->ctrlB,nb2->position};
+				if ((e1->hasRailLanes() && levelCrossingSite(*e1,first,*e2,second))
+					|| (e2->hasRailLanes() && levelCrossingSite(*e2,second,*e1,first))) { continue; }
 				const bool measureGap = crossings && (!trackedEdges || trackedEdges->contains(dirtyId) || trackedEdges->contains(otherId));
 				const auto checkLevels = [&](Vec3 p, Vec3 q)
 				{
