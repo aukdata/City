@@ -139,6 +139,56 @@ namespace RailTimetable
 		schedule.headwaySec = static_cast<float>(Clamp(std::ceil((journeySeconds(network, schedule) + 15) / 30) * 30, 120.0, 1440.0));
 		return schedule;
 	}
+	Array<TrainSchedule> makeLocalServices(const TrainNetwork& network, const Array<std::pair<int,int>>& connections)
+	{
+		HashTable<int, Array<size_t>> incident;
+		for (size_t i = 0; i < connections.size(); ++i)
+		{
+			const auto [a,b] = connections[i];
+			incident[a] << i;
+			incident[b] << i;
+		}
+
+		Array<TrainSchedule> services;
+		Array<bool> used(connections.size(), false);
+		for (size_t i = 0; i < connections.size(); ++i)
+		{
+			if (used[i]) { continue; }
+			const auto [a,b] = connections[i];
+			auto schedule = makeDefault(network,a,b);
+			used[i] = true;
+
+			for (const bool prepend : {true,false})
+			{
+				while (schedule.stops.size() < kMaximumStops)
+				{
+					const int end = (prepend ? schedule.stops.front() : schedule.stops.back()).stationNodeId;
+					const auto& links = incident.at(end);
+					if (links.size() != 2) { break; }
+					const auto link = std::find_if(links.begin(),links.end(),[&](size_t index) { return !used[index]; });
+					if (link == links.end()) { break; }
+					const auto [from,to] = connections[*link];
+					const int next = from == end ? to : from;
+					auto candidate = schedule;
+					candidate.stops.insert(prepend ? candidate.stops.begin() : candidate.stops.end(), StopEntry{next,2});
+					if (!validate(network,candidate).isEmpty()) { break; }
+					// 区間便をつないだことで、元の区間の運行間隔を広げない。
+					candidate.headwaySec = Min(schedule.headwaySec,makeDefault(network,from,to).headwaySec);
+					schedule = std::move(candidate);
+					used[*link] = true;
+				}
+			}
+			if (schedule.stops.size() > 2)
+			{
+				const auto* first = network.getNode(schedule.stops.front().stationNodeId);
+				const auto* last = network.getNode(schedule.stops.back().stationNodeId);
+				schedule.name = U"{}・{}線"_fmt(first->name,last->name);
+			}
+			services << std::move(schedule);
+		}
+		return services;
+	}
+
 	Optional<GameTime> dueDeparture(const TrainSchedule& schedule, GameTime now)
 	{
 		if (!schedule.enabled || !validTimes(schedule) || !std::isfinite(now)) { return none; }

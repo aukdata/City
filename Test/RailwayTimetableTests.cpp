@@ -104,6 +104,37 @@ void registerRailwayTimetableTests(TestRunner& runner)
 		const int remote = network.addStation({2000,20,200}, U"未接続"); backtrack.stops = {{0,1},{remote,1}};
 		context.expect(!RailTimetable::validate(network, backtrack).isEmpty(), U"Disconnected stations provide an error before applying");
 	});
+	runner.add(U"Railway.GeneratedLocalThroughService", [](TestContext& context)
+	{
+		TrainNetwork network;
+		const int a = network.addStation({0,20,0},U"西");
+		const int b = network.addStation({500,20,0},U"中央");
+		const int c = network.addStation({1000,20,0},U"東");
+		const int branch = network.addStation({900,20,300},U"支線");
+		network.addEdge(a,b,{150,20,0},{350,20,0});
+		const int second = network.addEdge(b,c,{650,20,0},{850,20,0});
+		network.addEdge(b,branch,{630,20,0},{760,20,280});
+
+		const auto services = RailTimetable::makeLocalServices(network,{{b,c},{a,b}});
+		context.expectEqual(services.size(),size_t{1},U"連続する2区間を1路線にまとめる");
+		if (services.size()!=1 || services.front().stops.size()!=3) { return; }
+		network.addSchedule(services.front());
+		TrainManager manager;
+		manager.init(&network);
+		bool continued = false;
+		const double start = RailTimetable::nextDeparture(services.front(),0).value_or(0);
+		for (int tick=0;tick<320;++tick)
+		{
+			manager.update(.25,start+tick*.25);
+			continued |= manager.trains().any([&](const Train& train)
+			{
+				return train.id==0 && train.currentEdge==second && train.nextStopIdx==2;
+			});
+		}
+		context.expect(continued,U"中央駅に停車した最初の列車がそのまま東へ進む");
+		context.expectEqual(RailTimetable::makeLocalServices(network,{{a,b},{b,c},{b,branch}}).size(),size_t{3},U"分岐で区切る");
+		context.expectEqual(RailTimetable::makeLocalServices(network,{{b,c},{b,branch}}).size(),size_t{2},U"同じ側への折返しで区切る");
+	});
 	runner.add(U"Railway.ThroughJunctionDirection", [](TestContext& context)
 	{
 		TrainNetwork network;

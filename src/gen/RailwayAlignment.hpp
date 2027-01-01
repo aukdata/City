@@ -796,14 +796,18 @@ namespace RailwayAlignment
 				DBG_LOG(U"[StationHeight] pass={} station={} ground={:.1f} before={:.1f} height={:.1f} options={}"_fmt(pass,candidates[station].name,ground,before-ground,candidates[station].position.y-ground,levels.size()));
 			}
 		}
+		Array<std::pair<int,int>> localConnections;
 		for (size_t k=0;k<plans.size();++k)
 		{
 			if (!livePlans[k]) { continue; }
-			const auto built=commit(plans[k]);
-			network.addSchedule(RailTimetable::makeDefault(network,built.first,built.second));
+			localConnections << commit(plans[k]);
 			++lines;
 		}
-		// 町同士を結ぶ駅間ダイヤを残し、両側の延長線が決まってから通しのダイヤを一度だけ作る。
+		for (auto& schedule : RailTimetable::makeLocalServices(network,localConnections))
+		{
+			network.addSchedule(std::move(schedule));
+		}
+		// 地域内の運行とは別に、両側の延長線が決まってから地図外直通のダイヤを作る。
 		const int outsideLimit = GenerationSettings::get().railway_outsideConnections;
 		if (outsideLimit > 0 && (!builtStations.empty() || stations.size() == 1))
 		{
