@@ -1041,6 +1041,35 @@ namespace RailFacilities
 			for (const double liftX : hall.liftX) { lift(geometry,frame,liftX,hall.liftZ,RailwaySite::kPlatformHeight,floor); }
 		}
 
+		/// @brief 受け梁と車止標識。駅端から線路の外側に向けて据える。
+		void bufferStop(Geometry& geometry, const RailwaySite::Frame& base, double x, double beam, double post)
+		{
+			box(geometry.parts[StopBand],base,{x,1.,beam},{2.70,.43,.27});
+			for (double dx : {-.94,0.,.94}) { box(geometry.parts[WhiteLine],base,{x+dx,1.,beam+.143},{.44,.41,.02}); }
+			box(geometry.parts[Steel],base,{x,1.86,post},{.095,1.12,.095});
+			box(geometry.parts[Recess],base,{x,2.28,post+.08},{.89,.89,.09});
+			for (double slope : {-1.,1.})
+			{
+				const Vec3 center=base.point(x,2.28,post+.14);
+				const Vec3 diagonal=(base.right+Vec3{0,slope,0})*.34;
+				const Vec3 across=(Vec3{0,1,0}-base.right*slope)*.053;
+				BridgeStructure::quad(geometry.parts[WhiteLine],center-diagonal-across,center+diagonal-across,
+					center+diagonal+across,center-diagonal+across);
+			}
+		}
+
+		/// @brief 床版を伸ばす用地がない終着駅では、路盤の端に直接取り付ける。
+		void compactTrackEnd(Geometry& geometry, const RailwaySite::StationLayout& layout)
+		{
+			for (const auto& track : layout.tracks)
+			{
+				const double x = track.center;
+				box(geometry.parts[Concrete],layout.frame,{x,.50,-.43},{2.70,1.66,.48});
+				box(geometry.parts[Steel],layout.frame,{x,-.16,-.11},{2.70,.32,.24});
+				bufferStop(geometry,layout.frame,x,-.20,-.43);
+			}
+		}
+
 		/// @brief 線路が実際に終わる高架駅。既存の駐車場の上だけに床版を張り出し、車路に柱を増やさない。
 		void trackEnd(Geometry& geometry,const RailwaySite::Frame& base,double offset,double width)
 		{
@@ -1079,21 +1108,9 @@ namespace RailFacilities
 				}
 				for (double z : {-.40,-1.05}) { box(geometry.parts[Ballast],base,{x,.05,z},{1.55,.1,.15}); }
 				for (double rail : {x-.5335,x+.5335}) { box(steel,base,{rail,.125,-.63},{.14,.09,1.26}); }
-				// 停車した先頭車の前方に緩衝器、受け梁、黒地に白い交差線の車止標識。
 				box(concrete,base,{x,.69,-1.76},{2.64,1.38,1.32});
 				for (double dx : {-.76,.76}) { box(steel,base,{x+dx,.98,-.90},{.36,.35,.6}); }
-				box(geometry.parts[StopBand],base,{x,1.0,-.54},{2.70,.43,.27});
-				for (double dx : {-.94,0.,.94}) { box(geometry.parts[WhiteLine],base,{x+dx,1.,-.397},{.44,.41,.02}); }
-				box(steel,base,{x,1.86,-1.55},{.095,1.12,.095});
-				box(geometry.parts[Recess],base,{x,2.28,-1.47},{.89,.89,.09});
-				for (double slope : {-1.,1.})
-				{
-					const Vec3 center=base.point(x,2.28,-1.41);
-					const Vec3 diagonal=(base.right+Vec3{0,slope,0})*.34;
-					const Vec3 across=(Vec3{0,1,0}-base.right*slope)*.053;
-					BridgeStructure::quad(geometry.parts[WhiteLine],center-diagonal-across,center+diagonal-across,
-						center+diagonal+across,center-diagonal+across);
-				}
+				bufferStop(geometry,base,x,-.54,-1.55);
 			}
 		}
 
@@ -1394,23 +1411,24 @@ namespace RailFacilities
 			fixture(geometry,Light, surface, {-.6, 2.9, 0}, {.25, .1, 5.8});
 			return geometry;
 		}
+		// 分岐・通過線や車庫線には車止めを置かない。車道併設の電停も除く。
+		const bool stub = node->edgeIds.size() == 1 && (node->concourse || layout->hall)
+			&& !network.getEdge(node->edgeIds.front())->hasRoadLanes();
+		if (stub)
+		{
+			const double offset = -layout->tracks.front().center;
+			const double width = layout->platforms.front().width;
+			const double span = offset + RailwaySite::kPlatformClearance + width - .01;
+			const bool extended = node->concourse && layout->tracks.size() == 2 && offset > 1.5
+				&& Abs(layout->tracks.back().center - offset) < .01
+				&& layout->tracks.all([](const auto& track) { return track.width <= 3.201; })
+				&& node->concourse->yards.any([&](const StationYard& yard)
+					{ return yard.left <= -span && yard.right >= span && yard.start <= -2.9 && yard.end >= 0; });
+			if (extended) { trackEnd(geometry,base,offset,width); }
+			else { compactTrackEnd(geometry,*layout); }
+		}
 		if (node->concourse)
 		{
-			// 分岐駅では複数路線が同じ駅端を共用する。車庫線や反対側へ抜ける線路の前には置かない。
-			const double offset = layout->tracks.front().center * -1.;
-			const bool stub = node->edgeIds.size()==1 && layout->tracks.size()==2 && offset>1.5
-				&& Abs(layout->tracks.back().center-offset)<.01
-				&& layout->tracks.all([](const auto& track) { return track.width<=3.201; });
-			if (stub)
-			{
-				const double width = layout->platforms.front().width;
-				const double span = offset+RailwaySite::kPlatformClearance+width-.01;
-				if (node->concourse->yards.any([&](const StationYard& yard)
-					{ return yard.left<=-span && yard.right>=span && yard.start<=-2.9 && yard.end>=0; }))
-				{
-					trackEnd(geometry,base,offset,width);
-				}
-			}
 			concourse(geometry,world,*node,base,RailwaySite::stationPiers(network,base),stub,*layout);
 			if (node->forecourt) { forecourt(geometry,world,base,*node->forecourt,node->entrance); }
 			return geometry;

@@ -137,6 +137,14 @@ namespace StationTerminalTests
 			context.expect(network.getNode(id)->forecourt.has_value() && network.getNode(id)->entrance.has_value(),U"駅舎と地表の広場を接続");
 			context.expect(plan->hall->left<=plan->bedLeft && plan->hall->right>=plan->bedRight,U"路盤を覆う改札階");
 			const auto mesh = RailFacilities::station(network,world,id);
+			for (const auto& track : plan->tracks)
+			{
+				context.expect(mesh.parts[RailFacilities::StopBand].vertices.any([&](const auto& vertex)
+				{
+					const Vec3 delta = Vec3{vertex.pos} - plan->frame.origin;
+					return delta.dot(plan->frame.along) < 0 && Abs(delta.dot(plan->frame.right) - track.center) < 1.6;
+				}), U"終端の全軌道に停車位置より先の車止めがある");
+			}
 			bool clear = true;
 			for (const auto& part : mesh.parts)
 			for (const auto& vertex : part.vertices)
