@@ -311,7 +311,9 @@ void PedestrianRenderer::render(
 
 void PedestrianRenderer::preload()
 {
-	prepare();VehicleInstanceBatch::preloadShaders();
+	prepare();
+	VehicleInstanceBatch::preloadShaders();
+	CrowdInstanceBatch::preloadShaders();
 	for(auto& pose:m_near) for(auto& part:pose) { part.batch.append(part.source,Mat4x4::Identity());part.batch.clear(); }
 	for (auto& part : m_far) { part.batch.append(part.source,Mat4x4::Identity()); part.batch.clear(); }
 }

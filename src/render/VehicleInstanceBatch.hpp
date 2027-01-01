@@ -2,8 +2,10 @@
 #include "ShaderAsset.hpp"
 #include "ModelBatch.hpp"
 
-/// @brief 無テクスチャの遠景車両専用。頂点は不変、個体の変換行列だけGPUへ送る。
-class VehicleInstanceBatch
+/// @brief 無テクスチャの共有メッシュ。頂点を固定し、個体の変換行列と色だけをGPUへ送る。
+/// @tparam Wide 遠景の歩行者に使う大きなバッチ。車両と近景は小さなバッファを使う。
+template<bool Wide = false>
+class UntexturedInstanceBatch
 {
 public:
 	/// @brief Compile shared instance shaders before the first moving population is drawn.
@@ -43,7 +45,7 @@ public:
 		{
 			const uint32 count = static_cast<uint32>(Min<size_t>(kCapacity, m_transforms.size() - start));
 			for (uint32 i = 0; i < count; ++i) { m_instances->matrices[i] = m_transforms[start + i]; m_instances->colors[i]=m_colors[start+i]; }
-			Graphics3D::SetVSConstantBuffer(4, m_instances);
+			Graphics3D::SetVSConstantBuffer(Wide ? 5 : 4, m_instances);
 			m_mesh.drawSubset(0, count * m_triangles, PhongMaterial{m_material, HasDiffuseTexture::No}); ++calls;
 		}
 		return calls;
@@ -52,20 +54,25 @@ public:
 private:
 	static const VertexShader& instanceShader()
 	{
-		static const VertexShader shader=ShaderAsset::vertex(U"shaders/hlsl/vehicle_instances.hlsl",U"VS");
+		static const VertexShader shader=ShaderAsset::vertex(U"shaders/hlsl/vehicle_instances.hlsl", Wide ? U"CrowdVS" : U"VS");
 		if(shader.isEmpty()) { throw Error{U"車両LODの頂点シェーダーを読み込めません"}; }return shader;
 	}
 	static const PixelShader& paintShader()
 	{
 		static const PixelShader shader{ShaderAsset::pixel(U"shaders/hlsl/city_forward.hlsl",U"VehicleInstance_PS")};return shader;
 	}
-	static constexpr uint32 kCapacity = 256;
+	// CrowdVS の定数バッファと揃え、Direct3D 11 の64 KiB上限内に収める。
+	static constexpr uint32 kCapacity = Wide ? 800 : 256;
 	Mesh m_mesh;
 	Material m_material;
 	uint32 m_triangles = 0;
 	Array<Mat4x4> m_transforms;
 	struct Instances { std::array<Mat4x4,kCapacity> matrices; std::array<Float4,kCapacity> colors; };
+	static_assert(sizeof(Instances) == 80 * kCapacity && sizeof(Instances) <= 64 * 1024);
 	ConstantBuffer<Instances> m_instances;
 	Array<Float4> m_colors;
 	bool m_hasPaint=false;
 };
+
+using VehicleInstanceBatch = UntexturedInstanceBatch<>;
+using CrowdInstanceBatch = UntexturedInstanceBatch<true>;
