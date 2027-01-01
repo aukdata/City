@@ -19,9 +19,20 @@ struct PedestrianStation
 {
 	int stationId = -1, node = -1;
 	Vec3 platform;
-	/// @brief ホーム上の乗車位置と列車の進行方向。
-	struct Boarding { int node=-1; Vec3 along; };
+	/// @brief 待機列の右手が軌道になる向きと、その場所に接する実軌道。
+	struct Boarding
+	{
+		int node;
+		Vec3 along;
+		int edgeId, lane;
+		double distance; ///< 駅からの弧長 [m]。編成外の乗車位置を除く。
+	};
 	Array<Boarding> boarding;
+	/// @brief 始発は出発側、それ以外は進入側の編成長内にある乗車口。列車ID指定時はその予約線に限定。
+	[[nodiscard]] Array<int> trainNodes(const TrainNetwork& network, const Array<int>& route, bool departure,
+		float length, int trainId = -1) const;
+	/// @brief 停車時に記録した進入線の駅端に最も近い降車口。記録のない通知のみ座標で照合する。
+	[[nodiscard]] Optional<int> arrivalNode(const TrainNetwork& network, Vec3 trackEnd, int edgeId = -1, int laneIndex = -1) const;
 	int busNode=-1; ///< ロータリーの乗車位置。乗り場前の点字ブロックに沿って進む。
 	Vec3 queueDirection{0,0,0};
 	/// @brief 立ち寄り先の歩行ノードと向き。座面高は床からの実寸、0 なら立ったまま買い物をする。
@@ -75,7 +86,8 @@ public:
 		const World& world, const RoadNetwork& roads, const BuildingAccessIndex& access, const TrainNetwork& trains);
 	[[nodiscard]] Optional<Route> route(int from, int to, int expansionLimit);
 	[[nodiscard]] Vec3 position(int step, float distance) const;
-	[[nodiscard]] Optional<int> nearestNode(Vec3 point, double maximum = 800) const;
+	/// @brief 駅の出入口を既設の別駅のホームに直結しないよう、必要なら街路歩道だけを探す。
+	[[nodiscard]] Optional<int> nearestNode(Vec3 point, double maximum = 800, bool streetOnly = false) const;
 	[[nodiscard]] Optional<size_t> siteIndex(int64 key) const;
 	[[nodiscard]] Optional<size_t> stationIndex(int id) const;
 	[[nodiscard]] const Array<Node>& nodes() const { return m_nodes; }

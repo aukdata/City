@@ -121,68 +121,267 @@ namespace RailwaySite
 		}
 		return any ? minimum : 0;
 	}
+	Optional<Frame> stationFrame(const TrainNetwork& network, int station)
+	{
+		const auto* node = network.getNode(station);
+		if (!node || !node->isPassengerStation()) { return none; }
+		// 車線の開閉・テーパー・格納スロットの再利用で駅舎の向きを変えない。
+		Array<int> ids = node->edgeIds;
+		ids.sort();
+		for (const int id : ids)
+		{
+			const auto* edge = network.getEdge(id);
+			if (!edge || edge->depotTrack) { continue; }
+			const auto curve = network.getBezier(id);
+			if (!curve || curve->totalLength < .01f) { continue; }
+			const bool forward = edge->nodeA == station;
+			Vec3 tangent = curve->tangentAt(forward ? 0.f : curve->totalLength) * (forward ? 1 : -1);
+			tangent.y = 0;
+			if (tangent.lengthSq() < .001) { continue; }
+			return Frame{node->position,tangent.normalized(),tangentToRight(tangent)};
+		}
+		return none;
+	}
+
+	Frame StationLayout::localBuilding() const
+	{
+		constexpr double kStandardOuter = 7.95;
+		double left = bedLeft;
+		for (const auto& section : platforms.front().sections)
+		{
+			const double z = (section.inner-frame.origin).dot(frame.along);
+			if (z>=0 && z<=24.) { left = Min(left,(section.point(platforms.front().width)-frame.origin).dot(frame.right)); }
+		}
+		return {frame.point(Min(0.,left+kStandardOuter),0,0),frame.along,frame.right};
+	}
+
+	Vec3 Platform::at(const Frame& frame, double z, double offset, double lift) const
+	{
+		const auto depth = [&](const PlatformPoint& section) { return (section.inner - frame.origin).dot(frame.along); };
+		for (size_t i = 1; i < sections.size(); ++i)
+		{
+			const double a = depth(sections[i-1]), b = depth(sections[i]);
+			if (z > b || b <= a) { continue; }
+			return sections[i-1].point(offset,lift).lerp(sections[i].point(offset,lift),Clamp((z-a)/(b-a),0.,1.));
+		}
+		return sections.back().point(offset,lift);
+	}
+
+	namespace
+	{
+		/// @brief 駅からたどる一つの共通エッジ。start/end は駅からの距離で正負を持たない。
+		struct Approach
+		{
+			const RoadEdge* edge;
+			CubicBezier curve;
+			double start, end;
+			bool forward;
+		};
+
+		/// @brief 分割点の両断面と、同じ駅端を共用する全路線の外包を調べる。
+		Optional<PlatformPoint> outermost(const Array<Approach>& approaches, const Frame& frame,
+			double distance, double direction, double side)
+		{
+			Optional<PlatformPoint> result;
+			double farthest = -Math::Inf;
+			for (const auto& part : approaches)
+			{
+				if (distance < part.start - .001 || distance > part.end + .001) { continue; }
+				const float length = part.curve.totalLength;
+				const float run = Clamp(static_cast<float>(distance - part.start),0.f,length);
+				const float arc = part.forward ? run : length - run;
+				const float fraction = arc / length;
+				const Vec3 normal = tangentToRight(part.curve.tangentAt(arc));
+				const Vec3 outward = normal * (side * direction * (part.forward ? 1. : -1.));
+				const auto& edge = *part.edge;
+				for (size_t laneIndex = 0; laneIndex < edge.lanes.size(); ++laneIndex)
+				{
+					const auto& lane = edge.lanes[laneIndex];
+					if (lane.type != LaneType::Rail) { continue; }
+					const Vec3 track = TransportCrossSection::lanePosition(edge,part.curve,arc,static_cast<int>(laneIndex));
+					const double width = Abs(Math::Lerp(lane.offsetA_R-lane.offsetA_L,lane.offsetB_R-lane.offsetB_L,fraction));
+					constexpr double kShoulder = .25;
+					const Vec3 inner = track + outward * Max(kPlatformClearance,width*.5+kShoulder);
+					const double extent = (inner - frame.origin).dot(frame.right) * side;
+					if (extent <= farthest) { continue; }
+					farthest = extent;
+					result = PlatformPoint{edge.id,static_cast<int>(laneIndex),track,inner,outward};
+				}
+			}
+			return result;
+		}
+
+		/// @brief 高架下では最初の店舗区画を通路に、地上では橋上階の手前を改札口にする。
+		TerminalHall terminalHall(const StationLayout& layout, const TrackNode& node)
+		{
+			const auto& frame = layout.frame;
+			const auto x = [&](Vec3 p) { return (p - frame.origin).dot(frame.right); };
+			TerminalHall hall{};
+			hall.below = node.concourse && !node.concourse->spans.isEmpty();
+			if (hall.below)
+			{
+				const auto& site = *node.concourse;
+				const Vec2 span = site.spans.front();
+				hall.left = site.left;
+				hall.right = site.right;
+				hall.start = span.x;
+				hall.end = span.y;
+				const double pitch = (span.y-span.x) / Max(1,static_cast<int>((span.y-span.x)/6.+.5));
+				hall.gateZ = span.x + pitch*.27;
+				hall.liftZ = span.x + pitch*.71;
+			}
+			else
+			{
+				// 架線の門形梁（天端約7.5m）の上に床版を置く。
+				constexpr double kBridgeFloor = 8.25;
+				const auto site = node.terminalSite.value_or(TerminalSite{});
+				hall.floor = kBridgeFloor;
+				hall.left = layout.bedLeft;
+				hall.right = layout.bedRight;
+				hall.start = 3.;
+				hall.end = hall.start + site.hallLength;
+				for (const auto& platform : layout.platforms)
+				{
+					for (const auto& section : platform.sections)
+					{
+						const double z = (section.inner-frame.origin).dot(frame.along);
+						if (z < 0 || z > hall.end+4.) { continue; }
+						const double outer = x(section.point(platform.width));
+						hall.left = Min(hall.left,outer);
+						hall.right = Max(hall.right,outer);
+					}
+				}
+				hall.gateZ = hall.start + 3.;
+				hall.liftZ = hall.gateZ + Min(9.,site.hallLength*.43);
+			}
+			for (const auto& platform : layout.platforms)
+			{
+				hall.liftX << x(platform.at(frame,hall.liftZ,platform.width-1.22));
+			}
+			return hall;
+		}
+	}
+
+	Optional<StationLayout> stationLayout(const TrainNetwork& network, int station)
+	{
+		const auto frame = stationFrame(network,station);
+		if (!frame) { return none; }
+		const auto& node = *network.getNode(station);
+		StationLayout layout{};
+		layout.frame = *frame;
+		layout.bedLeft = Math::Inf;
+		layout.bedRight = -Math::Inf;
+		std::array<Array<Approach>,2> ends;
+		Array<int> incident = node.edgeIds;
+		incident.sort();
+		for (const int id : incident)
+		{
+			const auto* edge = network.getEdge(id);
+			if (!edge || edge->depotTrack) { continue; }
+			const auto first = network.getBezier(id);
+			if (!first || first->totalLength < .01f) { continue; }
+			const bool fromA = edge->nodeA == station;
+			const double sign = first->tangentAt(fromA ? 0.f : first->totalLength).dot(frame->along) < 0 ? -1. : 1.;
+			const double direction = fromA ? sign : -sign;
+			const auto [left,right] = edge->structuralSpanAt(fromA ? 0.f : 1.f);
+			layout.bedLeft = Min(layout.bedLeft,sign > 0 ? left * sign : right * sign);
+			layout.bedRight = Max(layout.bedRight,sign > 0 ? right * sign : left * sign);
+			for (size_t i = 0; i < edge->lanes.size(); ++i)
+			{
+				const auto& lane = edge->lanes[i];
+				if (lane.type != LaneType::Rail) { continue; }
+				const double center = lane.centerAt(fromA ? 0.f : 1.f) * sign;
+				const double width = Abs(fromA ? lane.offsetA_R-lane.offsetA_L : lane.offsetB_R-lane.offsetB_L);
+				// 往復の連続線や共用端を別の番線として数えない。
+				if (layout.tracks.none([&](const StationTrack& track) { return Abs(track.center-center)<.05; }))
+				{
+					layout.tracks << StationTrack{id,static_cast<int>(i),center,width};
+				}
+			}
+			auto& end = ends[direction > 0 ? 1 : 0];
+			double run = 0;
+			int current = station;
+			HashSet<int> seen;
+			while (edge && !edge->depotTrack && run < kPlatformLength-.01 && seen.insert(edge->id).second)
+			{
+				const auto curve = network.getBezier(edge->id);
+				if (!curve || curve->totalLength < .01f) { break; }
+				const bool forward = edge->nodeA == current;
+				const double nextRun = Min(kPlatformLength,run + curve->totalLength);
+				end << Approach{edge,*curve,run,nextRun,forward};
+				current = forward ? edge->nodeB : edge->nodeA;
+				run = nextRun;
+				const auto* next = network.getNode(current);
+				if (!next || next->type == TrackNodeType::Station || next->edgeIds.size() != 2) { break; }
+				edge = network.getEdge(next->edgeIds[0] == edge->id ? next->edgeIds[1] : next->edgeIds[0]);
+			}
+		}
+		layout.tracks.sort_by([](const auto& a, const auto& b) { return a.center < b.center; });
+		const bool terminal = node.stationKind == StationKind::Terminal;
+		const double width = terminal ? node.terminalSite.value_or(TerminalSite{}).platformWidth : kLocalWidth;
+		for (const double side : {-1.,1.})
+		{
+			if (side > 0 && layout.tracks.size() < 2) { continue; }
+			Platform platform{side,width,{},{}};
+			for (size_t index = 0; index < ends.size(); ++index)
+			{
+				const auto& end = ends[index];
+				if (end.isEmpty()) { continue; }
+				// 併用軌道では車線を塞ぐ相対式ホームを設けない。
+				if (end.any([](const Approach& part) { return part.edge->hasRoadLanes(); })) { continue; }
+				Array<double> samples{0.};
+				constexpr double kPitch = 4.;
+				for (const auto& part : end)
+				{
+					const int steps = Max(1,static_cast<int>(Ceil((part.end-part.start)/kPitch)));
+					for (int i = 1; i <= steps; ++i) { samples << Math::Lerp(part.start,part.end,static_cast<double>(i)/steps); }
+				}
+				samples.sort();
+				if (index == 0) { samples.reverse(); }
+				double last = -1;
+				for (const double run : samples)
+				{
+					if (Abs(run-last)<.01) { continue; }
+					const double direction = index == 0 ? -1. : 1.;
+					auto point = outermost(end,*frame,run,direction,side);
+					if (!point) { continue; }
+					if (last >= 0)
+					{
+						const double distance = (last+run)*.5;
+						const auto mid = outermost(end,*frame,distance,direction,side);
+						if (!mid) { return none; }
+						platform.segments << Platform::Segment{mid->edgeId,mid->lane,distance};
+					}
+					last = run;
+					if (index==1 && run == 0 && !platform.sections.isEmpty())
+					{
+						auto& previous = platform.sections.back();
+						if ((point->inner-previous.inner).dot(frame->right)*side > 0) { previous = *point; }
+					}
+					else { platform.sections << *point; }
+				}
+			}
+			if (platform.sections.size() > 1) { layout.platforms << std::move(platform); }
+		}
+		if (layout.platforms.isEmpty()) { return none; }
+		if (terminal) { layout.hall = terminalHall(layout,node); }
+		return layout;
+	}
+
 	Array<Array<Vec3>> stationPaths(const TrainNetwork& network, int station)
 	{
 		Array<Array<Vec3>> paths;
-		const auto* node = network.getNode(station); if (!node) { return paths; }
-		// Storage slots can reorder incident edges during synchronize. Keep station-facing geometry stable.
-		Array<int> incidentEdges = node->edgeIds;
-		incidentEdges.sort();
-		for (const int first : incidentEdges)
+		if (const auto layout = stationLayout(network,station))
 		{
-			const auto* edge = network.getEdge(first); if (!edge || edge->depotTrack) { continue; }
-			const int firstLane = TransportCrossSection::railLane(*edge,edge->nodeA == station);
-			const float lateral = firstLane >= 0 ? Abs(edge->lanes[firstLane].centerAt(0)) : 0;
-			Array<Vec3> path{node->position}; int current = station; double left = kPlatformLength;
-			HashSet<int> visited;
-			while (edge && left > .1 && !visited.contains(edge->id))
+			for (const auto& platform : layout->platforms)
 			{
-				visited.insert(edge->id); const auto curve = network.getBezier(edge->id); if (!curve) { break; }
-				const double length = Min(left, static_cast<double>(edge->length)); const bool forward = edge->nodeA == current;
-				const int steps = Max(1, static_cast<int>(std::ceil(length / 4)));
-				for (int i = 1; i <= steps; ++i)
-				{
-					const float arc = static_cast<float>(length * i / steps);
-					path << curve->positionAt(forward ? arc : edge->length-arc);
-				}
-				left -= length; current = forward ? edge->nodeB : edge->nodeA;
-				const auto* next = network.getNode(current); const int previous = edge->id; edge = nullptr;
-				if (!next || next->type == TrackNodeType::Station || next->edgeIds.size() != 2) { break; }
-				for (const int id : next->edgeIds)
-				{
-					if (id != previous && !network.getEdge(id)->depotTrack) { edge = network.getEdge(id); break; }
-				}
-			}
-			if (path.size() >= 2)
-			{
-				const auto original = path;
-				for (size_t i=0;i<path.size();++i)
-				{
-					const Vec3 along = original[Min(i+1,original.size()-1)]-original[i>0 ? i-1 : 0];
-					path[i] -= tangentToRight(along)*lateral;
-				}
+				Array<Vec3> path;
+				for (const auto& section : platform.sections) { path << section.track; }
+				if (platform.side > 0) { path.reverse(); }
 				paths << std::move(path);
-				// 終端駅でも上下線の外側にホームを配置する。
-				if (lateral > .1)
-				{
-					Array<Vec3> opposite = original;
-					for (size_t i=0;i<opposite.size();++i)
-					{
-						const Vec3 along = original[Min(i+1,original.size()-1)]-original[i>0 ? i-1 : 0];
-						opposite[i] += tangentToRight(along)*lateral;
-					}
-					opposite.reverse(); paths << std::move(opposite);
-				}
 			}
 		}
 		return paths;
-	}
-	Optional<Frame> stationFrame(const TrainNetwork& network, int station)
-	{
-		const auto paths = stationPaths(network, station); if (paths.isEmpty()) { return none; }
-		Vec3 along = paths.front()[1]-paths.front()[0]; along.y = 0;
-		if (along.lengthSq() < .001) { return none; }
-		along.normalize(); return Frame{network.getNode(station)->position, along, {along.z,0,-along.x}};
 	}
 	Optional<Frame> depotFrame(const TrainNetwork& network, const RailDepot& depot)
 	{
@@ -213,7 +412,7 @@ namespace RailwaySite
 		/// @brief 広場の舗装は地表に沿うので、広いほど全体の高低差を許せる。
 		double maximumRelief(Vec2 size) { return size.x >= 44 ? 2.6 : 1.5; }
 		/// @brief 駅舎の階段を下りきった地表の位置。
-		Vec3 stationEntrance(const World& world,const Frame& frame,const Optional<StationConcourse>& concourse)
+		Vec3 localEntrance(const World& world,const Frame& frame,const Optional<StationConcourse>& concourse)
 		{
 			if (concourse)
 			{
@@ -299,9 +498,102 @@ namespace RailwaySite
 			return false;
 		}
 	}
+	/// @brief 最寄り街路から徒歩500m以内の街路延長を利用圏の指標にする。未接続の街区は算入しない。
+	static double reachableStreets(const RoadNetwork& roads, const Frame& frame)
+	{
+		constexpr double kReach = 500., kAccess = 100., kSample = 25.;
+		Optional<StationAccess::Entrance> entrance;
+		Array<int> nearby;
+		for (const auto& edge : roads.edges())
+		{
+			if (!StationAccess::isStreet(edge) || edge.useElevation || edge.tunnel) { continue; }
+			const auto a = roads.getNode(edge.nodeA)->position.xz();
+			if (a.distanceFromSq(frame.origin.xz()) > Square(kReach+edge.length)) { continue; }
+			nearby << edge.id;
+			if (a.distanceFromSq(frame.origin.xz()) > Square(kAccess+edge.length)) { continue; }
+			const auto curve = roads.getBezier(edge.id);
+			if (!curve) { continue; }
+			const int n = Max(1,static_cast<int>(Ceil(edge.length/kSample)));
+			for (int i = 0; i <= n; ++i)
+			{
+				const float arc = edge.length * i / n;
+				const double distance = curve->positionAt(arc).xz().distanceFrom(frame.origin.xz());
+				if (distance < kAccess && (!entrance || distance < entrance->distance))
+				{
+					entrance = StationAccess::Entrance{edge.id,arc,distance};
+				}
+			}
+		}
+		if (!entrance) { return 0; }
+		const StationAccess walk{roads,{*entrance}};
+		double length = 0;
+		for (const int id : nearby)
+		{
+			const auto& edge = *roads.getEdge(id);
+			const int n = Max(1,static_cast<int>(Ceil(edge.length/kSample)));
+			for (int i = 0; i < n; ++i)
+			{
+				if (walk.metres(edge,edge.length*(i+.5)/n) < kReach) { length += static_cast<double>(edge.length)/n; }
+			}
+		}
+		return length;
+	}
+
+	/// @brief ホームの乗降側は固定し、外側への拡幅分のみを敷地に合わせて削る。
+	static TerminalSite surveyTerminal(const StationLayout& layout, const RoadNetwork& roads, const World& world,
+		const ParcelRoadIndex& occupied, double clearance)
+	{
+		const auto& frame = layout.frame;
+		const auto& settings = GenerationSettings::get();
+		constexpr double kDenseStreets = 5000., kFullTracks = 4.;
+		const double demand = Clamp(reachableStreets(roads,frame)/kDenseStreets,0.,1.);
+		const double scale = Min(1.,layout.tracks.size()/kFullTracks);
+		const double width = Clamp(settings.landmarks_terminalWidth*(.16+.055*demand+.045*scale),kLocalWidth,9.);
+		const double length = Clamp(settings.landmarks_terminalLength*(.66+.28*demand+.20*scale),16.,kPlatformLength-6.);
+		const auto fits = [&](double extra)
+		{
+			for (const auto& platform : layout.platforms)
+			{
+				for (size_t i = 1; i < platform.sections.size(); ++i)
+				{
+					const auto& a = platform.sections[i-1];
+					const auto& b = platform.sections[i];
+					const Vec3 p = a.point(extra), q = b.point(extra);
+					const double ground = world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
+					if (p.y-ground >= clearance) { continue; }
+					if (ground < world.waterPlanningHeight(p.x,p.z)+1 || !outsideLevee(world,p)
+						|| occupied.overlaps({a.inner.xz(),b.inner.xz(),q.xz(),p.xz()})) { return false; }
+				}
+			}
+			return true;
+		};
+		if (fits(width)) { return {width,length}; }
+		if (fits((width+kLocalWidth)*.5)) { return {(width+kLocalWidth)*.5,length*.8}; }
+		return {kLocalWidth,16.};
+	}
+
+	Vec3 stationEntrance(const World& world, const StationLayout& layout, const TrackNode& node)
+	{
+		if (node.entrance) { return *node.entrance; }
+		if (!layout.hall)
+		{
+			if (node.stationKind == StationKind::Underground)
+			{
+				Vec3 point = layout.frame.point(-12,0,8);
+				point.y = world.sampleHeight(static_cast<float>(point.x),static_cast<float>(point.z));
+				return point;
+			}
+			return localEntrance(world,node.concourse ? layout.frame : layout.localBuilding(),node.concourse);
+		}
+		const auto& hall = *layout.hall;
+		Vec3 entrance = layout.frame.point(hall.left-4.3,0,hall.gateZ);
+		entrance.y = world.sampleHeight(static_cast<float>(entrance.x),static_cast<float>(entrance.z));
+		return entrance;
+	}
+
 	int prepareConcourses(TrainNetwork& network,const World& world,const RoadNetwork& roads)
 	{
-		constexpr double kStep = 2, kPlatformOuter = 6.15, kApron = 2.5, kMinimumSpan = 10, kLocalLength = 44, kGroundRelief = .8;
+		constexpr double kStep = 2, kApron = 2.5, kMinimumSpan = 10, kLocalLength = 44, kGroundRelief = .8;
 		const double clearance = GenerationSettings::get().railway_stationConcourseHeight - kGroundRelief;
 		const ParcelRoadIndex occupied{roads,false,false};
 		Array<int> stations;
@@ -309,29 +601,38 @@ namespace RailwaySite
 		int created = 0;
 		for (const int id : stations)
 		{
-			const auto frame = stationFrame(network,id); if (!frame) { continue; }
+			auto* node = network.getNode(id);
+			auto layout = stationLayout(network,id);
+			if (!layout) { continue; }
+			if (node->stationKind == StationKind::Terminal)
+			{
+				node->terminalSite = surveyTerminal(*layout,roads,world,occupied,clearance);
+				for (auto& platform : layout->platforms) { platform.width = node->terminalSite->platformWidth; }
+				DBG_LOG(U"[TerminalSite] id={} position={} tracks={} bed=[{:.2f},{:.2f}] platforms={} width={:.2f} hall={:.1f}"_fmt(
+					id,node->position,layout->tracks.size(),layout->bedLeft,layout->bedRight,layout->platforms.size(),
+					node->terminalSite->platformWidth,node->terminalSite->hallLength));
+			}
+			const auto* frame = &layout->frame;
 			// ホームの外側の端。駅フレームの奥行きごとに左右の幅を調べ、線路が曲がり始めたところで建物を止める。
 			constexpr int kHalf = static_cast<int>(kPlatformLength / kStep), kRows = kHalf * 2;
 			Array<Vec2> sides(kRows,Vec2{Math::Inf,-Math::Inf});
-			for (const auto& path : stationPaths(network,id))
+			for (const auto& platform : layout->platforms)
 			{
-				for (size_t i = 0; i < path.size(); ++i)
+				for (const auto& section : platform.sections)
 				{
-					Vec3 along = path[Min(i + 1,path.size() - 1)] - path[i > 0 ? i - 1 : 0]; along.y = 0; along.normalize();
-					const Vec3 delta = path[i] - frame->origin;
-					const Vec3 outer = delta + Vec3{along.z,0,-along.x} * -kPlatformOuter;
+					const Vec3 delta = section.inner - frame->origin;
+					const Vec3 outer = section.point(platform.width) - frame->origin;
 					const double z = delta.dot(frame->along); if (Abs(z) > kPlatformLength + kStep) { continue; }
 					const int middle = static_cast<int>(Floor(z / kStep)) + kHalf;
 					for (int row = Max(0,middle - 2); row <= Min(kRows - 1,middle + 2); ++row)
 					{
-						for (const double x : {outer.dot(frame->right),delta.dot(frame->right)}) { sides[row].x = Min(sides[row].x,x); sides[row].y = Max(sides[row].y,x); }
+						for (const double x : {outer.dot(frame->right),layout->bedLeft,layout->bedRight}) { sides[row].x = Min(sides[row].x,x); sides[row].y = Max(sides[row].y,x); }
 					}
 				}
 			}
 			if (!std::isfinite(sides[kHalf].x)) { continue; }
 			StationConcourse concourse{sides[kHalf].x,sides[kHalf].y,{},{}};
-			auto* node = network.getNode(id);
-			const double wanted = node->stationKind == StationKind::Terminal ? kPlatformLength : kLocalLength;
+			const double wanted = node->terminalSite ? Min(kPlatformLength,node->terminalSite->hallLength * 1.5) : kLocalLength;
 			double built = 0; Optional<double> start;
 			// 道路と水面を避け、床から線路までの高さが足りる区間か。
 			const auto open = [&](int row,double height)
@@ -381,8 +682,10 @@ namespace RailwaySite
 		for (const auto& node : network.nodes())
 		{
 			if (!node.isPassengerStation() || node.stationKind != StationKind::Terminal || node.forecourt) { continue; }
-			const auto frame = stationFrame(network,node.id); if (!frame) { continue; }
-			const Vec3 entrance = stationEntrance(world,*frame,node.concourse);
+			const auto layout = stationLayout(network,node.id);
+			if (!layout) { continue; }
+			const auto* frame = &layout->frame;
+			const Vec3 entrance = stationEntrance(world,*layout,node);
 			struct Street { int id; double length; bool removable; Array<ParcelGeometry::Quad> ribbon; };
 			Array<Street> streets;
 			for (const auto& edge : roads.edges())
@@ -450,8 +753,12 @@ namespace RailwaySite
 		{
 			auto* node = network.getNode(id);
 			if (node->stationKind == StationKind::Underground || node->forecourt) { continue; }
-			const auto frame = stationFrame(network,id); if (!frame) { continue; }
-			const Vec3 entrance = stationEntrance(world,*frame,node->concourse);
+			const auto layout = stationLayout(network,id);
+			if (!layout) { continue; }
+			const auto* frame = &layout->frame;
+			const Vec3 entrance = stationEntrance(world,*layout,*node);
+			if (layout->hall) { node->entrance = entrance; }
+			const double streetLimit = layout->hall ? layout->hall->left : Min(-8.,layout->bedLeft);
 			const Array<Vec2> sizes = node->stationKind == StationKind::Terminal
 				? Array<Vec2>{kTerminalPlazas[0],kTerminalPlazas[1],kTerminalPlazas[2],{38,42},{28,32},{20,24},{14,18},{12,14},{10,16}} : Array<Vec2>{{24,28},{20,24},{14,18},{12,14},{10,16}};
 			int roadOverlap = 0, uneven = 0, noStreet = 0, blockedPath = 0;
@@ -481,7 +788,7 @@ namespace RailwaySite
 						const float arc = curve->totalLength * sample / samples;
 						Vec3 p = curve->positionAt(arc); const Vec3 right = tangentToRight(curve->tangentAt(arc));
 						p += right * ((center - p).dot(right) > 0 ? 1 : -1) * (edge.totalWidth() * .5 - .5);
-						if ((p - frame->origin).dot(frame->right) > -8) { continue; }
+						if ((p - frame->origin).dot(frame->right) > streetLimit) { continue; }
 						const double distance = Vec2{p.x - center.x,p.z - center.z}.lengthSq();
 						if (distance < Square(kMaximumStreetDistance) && (!best || distance < best->first))
 						{
@@ -762,16 +1069,19 @@ namespace RailwaySite
 				}
 				continue;
 			}
-			for (const auto& path : stationPaths(network, node.id))
+			const auto layout = stationLayout(network,node.id);
+			if (!layout) { continue; }
+			for (const auto& platform : layout->platforms)
 			{
-				for (size_t i = 1; i < path.size(); ++i)
+				for (size_t i = 1; i < platform.sections.size(); ++i)
 				{
-					Vec3 along = path[i]-path[i-1]; along.y = 0; const double length = along.length();
-					if (length < .001) { continue; } along /= length;
-					result << rectangle({path[i-1],along,{along.z,0,-along.x}}, -7, -1.7, 0, length);
+					const auto& a = platform.sections[i-1];
+					const auto& b = platform.sections[i];
+					constexpr double kMargin = .55;
+					result << ParcelGeometry::Quad{a.inner.xz(),b.inner.xz(),b.point(platform.width+kMargin).xz(),a.point(platform.width+kMargin).xz()};
 				}
 			}
-			if (const auto frame = stationFrame(network, node.id))
+			const auto* frame = &layout->frame;
 			{
 				if (node.concourse)
 				{
@@ -786,7 +1096,7 @@ namespace RailwaySite
 						result << rectangle({from,axis,{axis.z,0,-axis.x}},-2.75,2.75,0,from.distanceFrom(to));
 					}
 				}
-				else { result << rectangle(*frame,-17,-5,2,64); }
+				else if (!layout->hall) { result << rectangle(layout->localBuilding(),-17,-5,2,64); }
 				if (node.forecourt)
 				{
 					const auto& site = *node.forecourt; result << forecourtFootprint(*frame,site);
@@ -804,10 +1114,12 @@ namespace RailwaySite
 						result << rectangle({center,along,{along.z,0,-along.x}},-halfWidth,halfWidth,0,length);
 					}
 				}
-				if (node.stationKind==StationKind::Terminal && !node.concourse)
+				if (layout->hall)
 				{
-					const auto& settings=GenerationSettings::get();
-					result << rectangle(*frame,-settings.landmarks_terminalWidth*.5-1,settings.landmarks_terminalWidth*.5+1,2,settings.landmarks_terminalLength+4);
+					const auto& hall = *layout->hall;
+					result << rectangle(*frame,hall.left-4.5,hall.left,hall.gateZ-2.,hall.gateZ+2.);
+					if (hall.oppositeExit()) { result << rectangle(*frame,hall.right,hall.right+1.,hall.gateZ-2.,hall.gateZ+2.); }
+					if (!hall.below) { result << rectangle(*frame,hall.left-1.,hall.right+1.,hall.start-1.,hall.end+1.); }
 				}
 			}
 		}

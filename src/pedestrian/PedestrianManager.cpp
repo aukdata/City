@@ -1,6 +1,7 @@
 ﻿#include "PedestrianManager.hpp"
 #include "../gen/GenerationSettings.hpp"
 #include "../railway/RailTimetable.hpp"
+#include "../railway/TrainConsist.hpp"
 #include "../time/GameClock.hpp"
 #include "../traffic/TrafficSpawn.hpp"
 #include "../debug/DebugLog.hpp"
@@ -102,6 +103,7 @@ void PedestrianManager::rebuild(
 	DBG_LOG(U"[ParkRideNetwork] spaces={} stations={} origins={} services={}"_fmt(stationSpaces,m_stationSpaces.size(),
 		m_driveStation.count_if([](int i) { return i>=0; }),m_railDestinations.size()));
 	m_stationQueues.clear();
+	m_trainArrivals.clear();
 	for (auto& person : m_people)
 	{
 		// 改築で店や座席の位置が変わった場合は、改めて現在地から出発地へ帰る。
@@ -142,10 +144,21 @@ void PedestrianManager::rebuild(
 			const auto station = m_walk.stationIndex(person.fromStation);
 			if (station)
 			{
-				person.node = boardingNode(person,m_walk.stations()[*station]);
-				person.position = m_walk.nodes()[person.node].position;
-				joinTrainQueue(person);
-				continue;
+				// グラフの再構築で番号が変わっても、反対側の乗降面へ移さない。
+				const auto service = m_servedStations.find(pairKey(person.fromStation,person.toStation));
+				if (service != m_servedStations.end())
+				{
+					const auto& nodes = service->second;
+					const auto distance = [&](int n) { return person.position.distanceFromSq(m_walk.nodes()[n].position); };
+					const int nearest = *std::min_element(nodes.begin(),nodes.end(),[&](int a,int b){ return distance(a)<distance(b); });
+					if (distance(nearest) <= Square(2.))
+					{
+						person.node = nearest;
+						person.position = m_walk.nodes()[nearest].position;
+						joinTrainQueue(person);
+						continue;
+					}
+				}
 			}
 		}
 		if (person.state == PedestrianState::WaitingCar)
@@ -246,13 +259,26 @@ void PedestrianManager::refreshServices(const TrainNetwork& trains)
 		{
 			continue;
 		}
-		for (const auto& from : schedule.stops)
+		// 途中駅の編成は手前の区間に停まる。駅と目的地の直線方位では折れ曲がる路線を判定できない。
+		for (const bool reverse : {false,true})
 		{
-			for (const auto& to : schedule.stops)
+			const auto route = RailTimetable::route(trains,schedule,reverse);
+			auto stops = schedule.stops;
+			if (reverse) { stops.reverse(); }
+			Array<Array<int>> nodes(stops.size());
+			for (size_t i = 0; i < stops.size(); ++i)
 			{
-				if (from.stationNodeId != to.stationNodeId)
+				const auto station = m_walk.stationIndex(stops[i].stationNodeId);
+				if (!station) { continue; }
+				nodes[i] = m_walk.stations()[*station].trainNodes(trains,route,i==0,TrainConsist::length(schedule.type));
+			}
+			for (size_t i = 0; i < stops.size(); ++i)
+			{
+				if (nodes[i].isEmpty()) { continue; }
+				for (size_t j = i+1; j < stops.size(); ++j)
 				{
-					m_servedStations.insert(pairKey(from.stationNodeId, to.stationNodeId));
+					if (nodes[j].isEmpty()) { continue; }
+					m_servedStations.emplace(pairKey(stops[i].stationNodeId,stops[j].stationNodeId),nodes[i]);
 				}
 			}
 		}
@@ -633,7 +659,7 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 	}
 	if (buses) { updateBuses(*buses,roads,vehicles); }
 	if (m_carsEnabled) { updateGarages(vehicles); }
-	transfers(vehicles, graph, roads, trains);
+	transfers(vehicles, graph, roads, network, trains);
 	updateParking(vehicles,graph,roads);
 	if (m_carsEnabled) { moveDepartures(vehicles,graph); updateRestStops(vehicles,graph,roads,world); }
 	m_busyCrossings.clear();

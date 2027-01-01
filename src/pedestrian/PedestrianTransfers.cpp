@@ -215,10 +215,11 @@ void PedestrianManager::updateBuses(const BusSystem& buses,const RoadNetwork& ro
 	}
 }
 
-void PedestrianManager::boardTrain(const Train& train, int station)
+void PedestrianManager::boardTrain(const TrainNetwork& network, const Train& train, int station)
 {
 	const auto found = m_stationQueues.find(station);
-	if (found == m_stationQueues.end())
+	const auto index = m_walk.stationIndex(station);
+	if (!index || found == m_stationQueues.end() || found->second.isEmpty())
 	{
 		return;
 	}
@@ -228,6 +229,9 @@ void PedestrianManager::boardTrain(const Train& train, int station)
 	{
 		return;
 	}
+	const auto nodes = m_walk.stations()[*index].trainNodes(network,train.routeEdges,
+		origin == train.serviceStops.begin(),TrainConsist::length(train.type),train.id);
+	if (nodes.isEmpty()) { return; }
 	auto& passengers = m_trainPassengers[train.id];
 	const int capacity =
 		TrainConsist::profile(train.type).cars * GenerationSettings::get().pedestrians_passengersPerCarriage;
@@ -247,6 +251,21 @@ void PedestrianManager::boardTrain(const Train& train, int station)
 		{
 			continue;
 		}
+		if (!nodes.contains(person.node))
+		{
+			// 別の便や番線変更で待機位置が合わなければ、連絡通路を歩いてから乗車できる。
+			if (m_stats.planned >= GenerationSettings::get().pedestrians_routesPerUpdate) { continue; }
+			const auto route = m_walk.route(person.node,boardingNode(id,nodes),GenerationSettings::get().pedestrians_routeExpansionLimit);
+			m_stats.expansions += m_walk.lastExpansions();
+			++m_stats.planned;
+			if (!route || route->steps.isEmpty()) { ++m_stats.failedRoutes; continue; }
+			person.route = *route;
+			person.step = 0;
+			person.distance = 0;
+			person.sampledAt = m_now;
+			person.state = PedestrianState::Walking;
+			continue;
+		}
 		person.state = PedestrianState::RidingTrain;
 		person.carrier = train.id;
 		passengers << id;
@@ -263,6 +282,90 @@ void PedestrianManager::boardTrain(const Train& train, int station)
 	}
 	found->second.remove_if([&](int id) { return m_people[id].state != PedestrianState::WaitingTrain; });
 }
+/// @brief 到着時は進入側の予約線で降車し、始発の生成時と停車中だけ同じ線の待機列を扱う。
+void PedestrianManager::transferTrains(const TrainNetwork& network, TrainManager& trains)
+{
+	const auto arrivalNodes = [&](const Train& train, int station)
+	{
+		const auto index = m_walk.stationIndex(station);
+		if (!index) { return Array<int>{}; }
+		return m_walk.stations()[*index].trainNodes(network,train.routeEdges,false,TrainConsist::length(train.type),train.id);
+	};
+	for (const auto& event : trains.drainStopEvents())
+	{
+		const auto train = std::find_if(trains.trains().begin(),trains.trains().end(),
+			[&](const Train& t){ return t.id == event.trainId; });
+		const auto found = m_trainPassengers.find(event.trainId);
+		if (found != m_trainPassengers.end())
+		{
+			Array<int> exits;
+			if (!event.ended)
+			{
+				if (train != trains.trains().end()) { exits = arrivalNodes(*train,event.stationId); }
+				const auto saved = m_trainArrivals.find(event.trainId);
+				if (exits.isEmpty() && (event.edgeId < 0 || event.lane < 0)
+					&& saved != m_trainArrivals.end() && saved->second.station == event.stationId)
+				{
+					exits = saved->second.nodes;
+				}
+				if (exits.isEmpty())
+				{
+					const auto station = m_walk.stationIndex(event.stationId);
+					if (station)
+					{
+						const auto node = m_walk.stations()[*station].arrivalNode(network,event.position,event.edgeId,event.lane);
+						if (node) { exits << *node; }
+					}
+				}
+			}
+			for (const int id : found->second)
+			{
+				auto& person = m_people[id];
+				if (!event.ended && (person.toStation != event.stationId || exits.isEmpty())) { continue; }
+				// 運行打切りで駅を特定できない場合だけ、最後の位置から最寄りの徒歩経路を探す。
+				const auto node = event.ended ? m_walk.nearestNode(event.position,2000)
+					: Optional<int>{boardingNode(id,exits)};
+				if (node) { startFinalWalk(person,*node); }
+				else
+				{
+					person.state = PedestrianState::Inside;
+					person.readyAt = m_now + 10;
+				}
+			}
+			found->second.remove_if([&](int id){ return m_people[id].state != PedestrianState::RidingTrain; });
+			if (event.ended) { m_trainPassengers.erase(found); }
+		}
+		m_trainArrivals.erase(event.trainId);
+		if (!event.ended && train != trains.trains().end() && train->nextStopIdx == 1 &&
+			!train->serviceStops.isEmpty() && train->serviceStops.front().stationNodeId == event.stationId)
+		{
+			boardTrain(network,*train,event.stationId);
+		}
+	}
+	for (const auto& train : trains.trains())
+	{
+		if (InRange(train.nextStopIdx,0,static_cast<int>(train.serviceStops.size())-1))
+		{
+			const int station = train.serviceStops[train.nextStopIdx].stationNodeId;
+			if (train.state == TrainState::WaitingStation)
+			{
+				boardTrain(network,train,station);
+			}
+			else if (!m_trainArrivals.contains(train.id) && m_trainPassengers.contains(train.id))
+			{
+				const auto* edge = network.getEdge(train.currentEdge);
+				if (edge && (train.forward ? edge->nodeB : edge->nodeA) == station)
+				{
+					auto nodes = arrivalNodes(train,station);
+					if (!nodes.isEmpty()) { m_trainArrivals.emplace(train.id,Arrival{station,std::move(nodes)}); }
+				}
+			}
+		}
+		const auto found = m_trainPassengers.find(train.id);
+		trains.setPassengerCount(train.id,found == m_trainPassengers.end() ? 0 : static_cast<int>(found->second.size()));
+	}
+}
+
 /// @brief 道路編集で経路が再構築されるため、駐車位置は毎回キーから引き直す。
 const ParkingSpace* PedestrianManager::homeSpace(int64 home) const
 {
@@ -454,7 +557,8 @@ Optional<int> PedestrianManager::departHome(Pedestrian& person,const BuildingAcc
 }
 
 void PedestrianManager::transfers(
-	VehicleManager& vehicles, const SimGraph& graph, const RoadNetwork& roads, TrainManager& trains)
+	VehicleManager& vehicles, const SimGraph& graph, const RoadNetwork& roads,
+	const TrainNetwork& network, TrainManager& trains)
 {
 	for (const auto& arrival : vehicles.drainPassengerArrivals())
 	{
@@ -557,66 +661,7 @@ void PedestrianManager::transfers(
 			person.readyAt = m_now + 10;
 		}
 	}
-	for (const auto& event : trains.drainStopEvents())
-	{
-		const auto found = m_trainPassengers.find(event.trainId);
-		if (found != m_trainPassengers.end())
-		{
-			for (const int id : found->second)
-			{
-				auto& person = m_people[id];
-				if (!event.ended && person.toStation != event.stationId)
-				{
-					continue;
-				}
-				const auto station = m_walk.stationIndex(event.stationId);
-				const auto node = station ? Optional<int>{m_walk.stations()[*station].node}
-										  : m_walk.nearestNode(event.position, 2000);
-				if (node)
-				{
-					startFinalWalk(person, *node);
-				}
-				else
-				{
-					person.state = PedestrianState::Inside;
-					person.readyAt = m_now + 10;
-				}
-			}
-			found->second.remove_if([&](int id) { return m_people[id].state != PedestrianState::RidingTrain; });
-			if (event.ended)
-			{
-				m_trainPassengers.erase(found);
-			}
-		}
-		// 始発は生成イベント、途中駅は停車中の便だけを乗車対象にする。
-		if (!event.ended)
-		{
-			for (const auto& train : trains.trains())
-			{
-				if (train.id == event.trainId)
-				{
-					if ((train.state == TrainState::WaitingStation &&
-							train.serviceStops[train.nextStopIdx].stationNodeId == event.stationId) ||
-						(train.nextStopIdx == 1 && train.serviceStops.front().stationNodeId == event.stationId))
-					{
-						boardTrain(train, event.stationId);
-					}
-					break;
-				}
-			}
-		}
-	}
-	for (const auto& train : trains.trains())
-	{
-		if (train.state == TrainState::WaitingStation &&
-			InRange(train.nextStopIdx, 0, static_cast<int>(train.serviceStops.size()) - 1))
-		{
-			boardTrain(train, train.serviceStops[train.nextStopIdx].stationNodeId);
-		}
-		const auto found = m_trainPassengers.find(train.id);
-		trains.setPassengerCount(
-			train.id, found == m_trainPassengers.end() ? 0 : static_cast<int>(found->second.size()));
-	}
+	transferTrains(network,trains);
 	for (auto& person : m_people)
 	{
 		if (person.state != PedestrianState::WaitingCar || person.readyAt > m_now)

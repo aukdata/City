@@ -15,6 +15,82 @@ void PedestrianNetwork::setRoadParts(const RoadPartRegistry& registry)
 	for (const auto& id : registry.defIds()) { m_repeatPitch.emplace(id,registry.get(id).repeatSpacing); }
 }
 
+Array<int> PedestrianStation::trainNodes(const TrainNetwork& network, const Array<int>& route,
+	bool departure, float length, int trainId) const
+{
+	Array<int> result;
+	// 始発時は先頭が次の区間に入っていても、最後尾は経路の起点にある。
+	int index = 0;
+	if (!departure)
+	{
+		for (; index < static_cast<int>(route.size()); ++index)
+		{
+			const auto* edge = network.getEdge(route[index]);
+			if (edge && (edge->nodeA == stationId || edge->nodeB == stationId)) { break; }
+		}
+	}
+	int at = stationId;
+	float covered = 0;
+	while (InRange(index,0,static_cast<int>(route.size())-1) && covered < length)
+	{
+		const auto* edge = network.getEdge(route[index]);
+		if (!edge || (edge->nodeA != at && edge->nodeB != at)) { break; }
+		const bool forward = (edge->nodeA == at) == departure;
+		const auto lanes = edge->openLanes(forward ? LaneDir::Forward : LaneDir::Backward,0,TransportMode::Rail);
+		for (const auto& bay : boarding)
+		{
+			if (bay.edgeId != edge->id || bay.distance > length || !lanes.contains(bay.lane)) { continue; }
+			if (trainId >= 0 && edge->lanes[bay.lane].reservedBy != trainId) { continue; }
+			result << bay.node;
+		}
+		covered += edge->length;
+		at = edge->nodeA == at ? edge->nodeB : edge->nodeA;
+		index += departure ? 1 : -1;
+	}
+	return result;
+}
+
+Optional<int> PedestrianStation::arrivalNode(const TrainNetwork& network, Vec3 trackEnd, int edgeId, int laneIndex) const
+{
+	const Boarding* closest = nullptr;
+	if (edgeId >= 0 && laneIndex >= 0)
+	{
+		// 通知を読む時点では閉鎖・再予約済みの場合もある。座標が同じ別の進入線には振り替えない。
+		for (const auto& bay : boarding)
+		{
+			if (bay.edgeId == edgeId && bay.lane == laneIndex && (!closest || bay.distance < closest->distance))
+			{
+				closest = &bay;
+			}
+		}
+		if (!closest) { return none; }
+		return closest->node;
+	}
+	const auto* station = network.getNode(stationId);
+	if (!station) { return none; }
+	for (const int id : station->edgeIds)
+	{
+		const auto* edge = network.getEdge(id);
+		const auto curve = network.getBezier(id);
+		if (!edge || !curve || edge->depotTrack) { continue; }
+		const bool atA = edge->nodeA == stationId;
+		for (const int lane : edge->openLanes(atA ? LaneDir::Backward : LaneDir::Forward,0,TransportMode::Rail))
+		{
+			const auto end = TransportCrossSection::lanePosition(*edge,*curve,atA ? 0.f : curve->totalLength,lane);
+			if (end.distanceFromSq(trackEnd) > Square(.01)) { continue; }
+			for (const auto& bay : boarding)
+			{
+				if (bay.edgeId != id || bay.lane != lane) { continue; }
+				// 単線の途中駅では両方向の駅端が同じ座標になる。座標から進入区間を推測しない。
+				if (closest && (closest->edgeId != id || closest->lane != lane)) { return none; }
+				if (!closest || bay.distance < closest->distance) { closest = &bay; }
+			}
+		}
+	}
+	if (!closest) { return none; }
+	return closest->node;
+}
+
 namespace
 {
 constexpr double kSpatialCell = 200;
@@ -134,7 +210,7 @@ Vec3 PedestrianNetwork::position(int step, float distance) const
 	}
 	return position;
 }
-Optional<int> PedestrianNetwork::nearestNode(Vec3 point, double maximum) const
+Optional<int> PedestrianNetwork::nearestNode(Vec3 point, double maximum, bool streetOnly) const
 {
 	Optional<int> best;
 	double distance = maximum * maximum;
@@ -154,6 +230,7 @@ Optional<int> PedestrianNetwork::nearestNode(Vec3 point, double maximum) const
 				const double candidate = m_nodes[id].position.distanceFromSq(point);
 				if (candidate < distance)
 				{
+					if (streetOnly && m_nodes[id].links.none([&](int link){ return m_links[link].roadShape>=0; })) { continue; }
 					distance = candidate;
 					best = id;
 				}
@@ -621,18 +698,35 @@ void PedestrianNetwork::rebuild(
 		{
 			continue;
 		}
-		const auto frame = RailwaySite::stationFrame(trains, station.id);
-		if (!frame)
-		{
-			continue;
-		}
-		const Vec3 platform = frame->point(-5.8, 1.08, 8);
-		Vec3 entrance = station.entrance.value_or(frame->point(-12, 0, 8));
+		const auto stationPlan = RailwaySite::stationLayout(trains,station.id);
+		if (!stationPlan) { continue; }
+		const auto* frame = &stationPlan->frame;
+		const auto& hall = stationPlan->hall;
+		constexpr double kWalkHeight = RailwaySite::kPlatformHeight+.03;
+		const double landingZ = hall ? hall->crossingZ() : 8.;
+		const Vec3 platform = stationPlan->platforms.front().at(*frame,landingZ,RailwaySite::kBoardingOffset,kWalkHeight);
+		Vec3 entrance = RailwaySite::stationEntrance(world,*stationPlan,station);
 		entrance.y = world.sampleHeight(static_cast<float>(entrance.x), static_cast<float>(entrance.z)) + .03;
-		const auto street = nearestNode(station.forecourt ? station.forecourt->streetAccess : entrance, 350);
+		const auto street = nearestNode(station.forecourt ? station.forecourt->streetAccess : entrance, 350, true);
 		if (!street)
 		{
 			continue;
+		}
+		// 広場が入らず街路が反対側だけにある場合も、地上で線路を横断しない。
+		Optional<int> oppositeStreet;
+		Vec3 opposite{};
+		bool onlyOpposite = false;
+		if (hall && hall->oppositeExit())
+		{
+			opposite = frame->point(hall->right+.8,0,hall->gateZ);
+			opposite.y = world.sampleHeight(static_cast<float>(opposite.x),static_cast<float>(opposite.z))+.1;
+			const auto outside = [&](int index)
+			{
+				return (m_nodes[index].position-frame->origin).dot(frame->right)>hall->right;
+			};
+			onlyOpposite = !station.forecourt && outside(*street);
+			if (onlyOpposite) { oppositeStreet = street; }
+			else if (const auto nearby = nearestNode(opposite,32.,true); nearby && outside(*nearby)) { oppositeStreet = nearby; }
 		}
 		const int doorway = addNode(entrance), wait = addNode(platform);
 		int busNode=-1;
@@ -654,7 +748,7 @@ void PedestrianNetwork::rebuild(
 				// 進入路が短辺に接続する場合も、車道の中心やロータリーの島を経由しない。
 				const auto circle=RailwaySite::transitCircle(surface,forecourt);
 				const auto walk=RailwaySite::transitWalk(circle);
-				const auto curbNode=nearestNode(surface.point(walk.curb.x,0,walk.curb.y),12.);
+				const auto curbNode=nearestNode(surface.point(walk.curb.x,0,walk.curb.y),12.,true);
 				int previousWalk=curbNode.value_or(*street);
 				const int segments=Max(1,static_cast<int>(Ceil(walk.curb.distanceFrom(walk.landing)/3.)));
 				for (int stepIndex=0;stepIndex<=segments;++stepIndex)
@@ -790,29 +884,120 @@ void PedestrianNetwork::rebuild(
 				}
 			}
 		}
-		else { addLink({*street, doorway}); }
-		// 広場の入口は壁の手前にある。高架駅の乗客は改札の中央を通過してからホームへ向かう。
-		int paidArea=doorway;
+		else if (!onlyOpposite)
+		{
+			const auto& sidewalk = m_nodes[*street].position;
+			if ((sidewalk-frame->origin).dot(frame->right)>0 && (entrance-frame->origin).dot(frame->right)<0
+				&& Max(sidewalk.y,entrance.y)>frame->origin.y-2.3 && Min(sidewalk.y,entrance.y)<frame->origin.y+5.)
+			{
+				// 片面駅などで反対口を置けないときは、駅舎前まで歩行者用の地下道で渡す。
+				const auto& face = stationPlan->platforms.back();
+				const double outer = (face.at(*frame,landingZ,face.width)-frame->origin).dot(frame->right);
+				Vec3 stair = frame->point(Max(outer,stationPlan->bedRight)+2.,0,landingZ);
+				stair.y = world.sampleHeight(static_cast<float>(stair.x),static_cast<float>(stair.z))+.03;
+				const double floorY = Min(frame->origin.y,Min(stair.y,entrance.y))-3.5;
+				const int start = addNode(stair);
+				const int under = addNode({stair.x,floorY,stair.z});
+				const int end = addNode({entrance.x,floorY,entrance.z});
+				addLink({*street,start});
+				addLink({start,under});
+				addLink({under,end});
+				addLink({end,doorway});
+			}
+			else { addLink({*street,doorway}); }
+		}
+		// 改札から各ホームへ。線路を横切る移動は橋上階・高架下・地下の連絡階で行う。
 		const auto arcades=station.concourse ? RailwaySite::arcades(world,*frame,*station.concourse) : Array<RailwaySite::Arcade>{};
-		if (!arcades.isEmpty())
+		const auto connect = [&](int from, Vec3 point)
+		{
+			const int next = addNode(point);
+			addLink({from,next});
+			return next;
+		};
+		const bool underground = station.stationKind==StationKind::Underground;
+		constexpr double kUndergroundHall = 8.;
+		int paidArea=doorway;
+		double floor = kWalkHeight;
+		if (hall && !hall->below)
+		{
+			const double x = hall->streetLiftX();
+			floor = hall->floor+.03;
+			paidArea = connect(paidArea,frame->point(x,entrance.y-frame->origin.y,hall->gateZ));
+			paidArea = connect(paidArea,frame->point(x,floor,hall->gateZ));
+			paidArea = connect(paidArea,frame->point(x,floor,hall->gateZ+2.25));
+			paidArea = connect(paidArea,frame->point(x,floor,landingZ));
+		}
+		else if (!arcades.isEmpty())
 		{
 			const auto& first=arcades.front();
-			const double wall=station.concourse->left,z=first.center(0);
-			const double floor=first.high+.16;
-			const int threshold=addNode(frame->point(wall-.04,floor,z));
-			paidArea=addNode(frame->point(wall+3.08,floor,z));
-			addLink({doorway,threshold}); addLink({threshold,paidArea});
+			const double wall=station.concourse->left,z=hall ? hall->gateZ : first.center(0);
+			floor=first.high+.16;
+			paidArea = connect(paidArea,frame->point(wall-.04,floor,z));
+			paidArea = connect(paidArea,frame->point(wall+(hall ? 2.02 : 3.08),floor,z));
 		}
-		addLink({paidArea, wait});
+		else if (underground)
+		{
+			floor = kUndergroundHall;
+			Vec3 lift = entrance + frame->right*3.2 + frame->along*.6;
+			paidArea = connect(paidArea,lift);
+			lift.y = frame->origin.y+floor;
+			paidArea = connect(paidArea,lift);
+		}
+		if (hall && oppositeStreet)
+		{
+			int other = connect(*oppositeStreet,opposite);
+			if (hall->below)
+			{
+				other = connect(other,frame->point(hall->right-2.02,floor,hall->gateZ));
+			}
+			else
+			{
+				const double x = hall->streetLiftX(1.);
+				other = connect(other,frame->point(x,opposite.y-frame->origin.y,hall->gateZ));
+				other = connect(other,frame->point(x,floor,hall->gateZ));
+				other = connect(other,frame->point(x,floor,hall->gateZ+1.22));
+				other = connect(other,frame->point(hall->streetLiftX(),floor,hall->gateZ+1.22));
+			}
+			addLink({other,paidArea});
+		}
+		Array<int> landings;
+		for (size_t index = 0; index < stationPlan->platforms.size(); ++index)
+		{
+			const auto& face = stationPlan->platforms[index];
+			const Vec3 landing = face.at(*frame,landingZ,RailwaySite::kBoardingOffset,kWalkHeight);
+			int accessNode = paidArea;
+			if (hall)
+			{
+				const double x = hall->liftX[index];
+				accessNode = connect(accessNode,frame->point(x,floor,landingZ));
+				accessNode = connect(accessNode,frame->point(x,floor,hall->liftZ));
+				accessNode = connect(accessNode,frame->point(x,kWalkHeight,hall->liftZ));
+				accessNode = connect(accessNode,frame->point(x,kWalkHeight,landingZ));
+			}
+			else if (underground || station.concourse)
+			{
+				accessNode = connect(accessNode,{landing.x,frame->origin.y+floor,landing.z});
+			}
+			else if (index > 0)
+			{
+				// 普通駅で反対側の乗降面へは連絡地下道を通る。
+				constexpr double kPassage = -3.5;
+				accessNode = connect(wait,{platform.x,frame->origin.y+kPassage,platform.z});
+				accessNode = connect(accessNode,{landing.x,frame->origin.y+kPassage,landing.z});
+			}
+			const int target = index == 0 ? wait : addNode(landing);
+			addLink({accessNode,target});
+			landings << target;
+		}
 		m_stationIndices[station.id] = m_stations.size();
 		m_stations << PedestrianStation{station.id, wait, platform, {}, busNode, frame->along, std::move(benches),{}};
 		// 広場に実際に面した高架下の引き戸から、客席・陳列棚まで歩けるようにする。
 		if (station.concourse && station.forecourt)
 		{
 			const auto& plaza=*station.forecourt;
-			const auto& hall=*station.concourse;
+			const auto& building=*station.concourse;
 			const Vec3 origin=plaza.origin-frame->origin;
-			const double begin=origin.dot(frame->along),wall=hall.left-origin.dot(frame->right);
+			const double begin=origin.dot(frame->along),wall=building.left-origin.dot(frame->right);
 			const bool rack=!RailwaySite::hasTransitCircle(plaza) && plaza.size.y>=24.;
 			const double finish=begin+plaza.size.y-(rack ? 5.6 : .7);
 			int last=doorway;
@@ -824,7 +1009,7 @@ void PedestrianNetwork::rebuild(
 			};
 			const auto linkWalk=[&](double z)
 			{
-				const int next=addNode(at(hall.left-1.92,z));
+				const int next=addNode(at(building.left-1.92,z));
 				addLink({last,next});
 				last=next;
 			};
@@ -851,8 +1036,8 @@ void PedestrianNetwork::rebuild(
 					const uint32 tenant=arcade.tenant(station.id,index,-1.);
 					const double y=arcade.high+.16;
 					const double half=(arcade.pitch()-.56)*.5;
-					const Vec3 stepIn=frame->point(hall.left+.08,y,z);
-					const Vec3 approach=at(hall.left-1.92,z);
+					const Vec3 stepIn=frame->point(building.left+.08,y,z);
+					const Vec3 approach=at(building.left-1.92,z);
 					if (Abs(stepIn.y-approach.y)>.38) { continue; }
 					joinPlaza(z);
 					linkWalk(z);
@@ -860,7 +1045,7 @@ void PedestrianNetwork::rebuild(
 					addLink({last,door});
 					const auto inside=[&](double x,double offset,Vec3 face,float seatHeight)
 					{
-						const int node=addNode(frame->point(hall.left+x,y,z+offset));
+						const int node=addNode(frame->point(building.left+x,y,z+offset));
 						addLink({door,node});
 						shops << PedestrianStation::Place{node,static_cast<float>(Atan2(face.x,face.z)),seatHeight,true};
 					};
@@ -879,26 +1064,33 @@ void PedestrianNetwork::rebuild(
 		}
 		// ホームの線形に沿う歩行経路。外側のベンチ・柱と、内側の点字ブロックの間を使う。
 		auto& bays=m_stations.back().boarding;
-		for (const auto& path : RailwaySite::stationPaths(trains,station.id))
+		for (size_t index = 0; index < stationPlan->platforms.size(); ++index)
 		{
-			if (path.size()<2) { continue; }
-			const bool reverse=path.back().distanceFromSq(station.position)<path.front().distanceFromSq(station.position);
-			int previous=paidArea;
-			double distance=0;
-			for (size_t k=1;k<path.size();++k)
+			const auto& face = stationPlan->platforms[index];
+			const auto& sections = face.sections;
+			int previous = -1;
+			double nearest = Math::Inf;
+			int atLanding = landings[index];
+			for (size_t i = 1; i < sections.size(); ++i)
 			{
-				const size_t i=reverse ? path.size()-k : k;
-				const Vec3 delta=path[i]-path[i-1];
+				const auto& a = sections[i-1];
+				const auto& b = sections[i];
+				const Vec3 delta = b.inner-a.inner;
 				if (delta.xz().lengthSq()<.01) { continue; }
-				const Vec3 right=tangentToRight(delta);
-				const Vec3 at=(path[i-1]+path[i])*.5-right*3.63+Vec3{0,1.08,0};
-				distance+=delta.length();
-				if (distance<4. || delta.length()<2.4) { continue; }
+				const Vec3 at = (a.point(RailwaySite::kBoardingOffset,kWalkHeight)+b.point(RailwaySite::kBoardingOffset,kWalkHeight))*.5;
 				const int node=addNode(at);
-				addLink({previous,node});
+				if (previous >= 0) { addLink({previous,node}); }
 				previous=node;
-				bays << PedestrianStation::Boarding{node,{-right.z,0,right.x}};
+				const double gap = at.distanceFromSq(m_nodes[landings[index]].position);
+				if (gap < nearest) { nearest=gap; atLanding=node; }
+				// 待ち列の前後1.36mも必ず乗降面上に残す。
+				if (delta.length()<2.8 || (hall && hall->nearLift((at-frame->origin).dot(frame->along)))) { continue; }
+				const Vec3 toward = -a.outward;
+				const auto& segment = face.segments[i-1];
+				bays << PedestrianStation::Boarding{node,{-toward.z,0,toward.x},
+					segment.edgeId,segment.lane,segment.distance};
 			}
+			addLink({landings[index],atLanding});
 		}
 		// 車路は道路端から横断通路を経由し、車室の手前で曲がる。歩行者は車室脇から歩道へ戻る。
 		if (!station.concourse) { continue; }

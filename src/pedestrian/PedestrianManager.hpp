@@ -170,7 +170,8 @@ private:
 	void indexStationParking();
 	/// @brief 駅へ向かう車の出発地。住宅に割り当てた車はその敷地からだけ発車する。
 	int parkRideOrigin(size_t source) const;
-	int boardingNode(const Pedestrian& person,const PedestrianStation& station) const;
+	/// @brief 同じ乗降面の候補内で、住民ごとに同じ乗車口を選ぶ。
+	static int boardingNode(int person, const Array<int>& nodes);
 	void joinTrainQueue(Pedestrian& person);
 	bool chooseRailTrip(Pedestrian& person,size_t source,bool drive);
 	void releaseSpace(Pedestrian& person);
@@ -198,7 +199,11 @@ private:
 	HashTable<int64, Parking> m_parking;
 	Array<int> m_nearStation, m_nearParking;
 	HashTable<int, Array<int>> m_stationQueues, m_trainPassengers;
-	HashSet<uint64> m_busyCrossings, m_servedStations;
+	HashSet<uint64> m_busyCrossings;
+	HashTable<uint64,Array<int>> m_servedStations; ///< 駅間ごとの乗車口。ダイヤの往路・復路を別々に検索。
+	/// @brief 停車時間ゼロで到着通知と予約解放が同一更新に入ったときのため、進入中の予約を保持。
+	struct Arrival { int station; Array<int> nodes; };
+	HashTable<int,Arrival> m_trainArrivals;
 	uint64 m_accessRevision = 0;
 	HashSet<int> m_busyJunctions, m_reservedPlaces;
 	bool visitPlaza(Pedestrian& person,size_t source);
@@ -220,7 +225,9 @@ private:
 	void arriveOnFoot(Pedestrian& person);
 	void startFinalWalk(Pedestrian& person, int node);
 	void advance(Pedestrian& person, double elapsed, const RoadNetwork& roads, const VehicleManager& vehicles);
-	void transfers(VehicleManager& vehicles, const SimGraph& graph, const RoadNetwork& roads, TrainManager& trains);
-	void boardTrain(const Train& train, int station);
+	void transfers(VehicleManager& vehicles, const SimGraph& graph, const RoadNetwork& roads,
+		const TrainNetwork& network, TrainManager& trains);
+	void transferTrains(const TrainNetwork& network, TrainManager& trains);
+	void boardTrain(const TrainNetwork& network, const Train& train, int station);
 	void finish(Pedestrian& person);
 };

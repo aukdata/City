@@ -79,25 +79,13 @@ bool PedestrianManager::beginTrip(int id, int64 destination, PedestrianTripMode 
 	person.distance = 0;
 	return true;
 }
-/// @brief 行先の方角に列車が走る側で、同じ駅の利用者が複数の乗車口へ分かれて歩く。
-int PedestrianManager::boardingNode(const Pedestrian& person,const PedestrianStation& station) const
+int PedestrianManager::boardingNode(int person, const Array<int>& nodes)
 {
-	const auto dest=m_walk.stationIndex(person.toStation);
-	if (!dest || station.boarding.isEmpty()) { return station.node; }
-	const Vec3 target=m_walk.stations()[*dest].platform-station.platform;
-	if (target.lengthSq()<.01) { return station.node; }
-	const Vec3 direction=target.normalized();
-	double best=-Math::Inf;
-	int node=station.node;
-	for (const auto& bay : station.boarding)
-	{
-		// 抽選結果は住民と乗車口に固定し、再探索や画面移動で場所を変えない。
-		uint32 value=static_cast<uint32>(bay.node)*0x9E3779B9u ^ static_cast<uint32>(person.id)*0x7FEB352Du;
-		value^=value>>16; value*=0x846CA68Bu; value^=value>>16;
-		const double score=2.*direction.dot(bay.along)+static_cast<double>(value%1024)/1024.;
-		if (score>best) { best=score; node=bay.node; }
-	}
-	return node;
+	uint32 value = static_cast<uint32>(person)*0x7FEB352Du;
+	value ^= value>>16;
+	value *= 0x846CA68Bu;
+	value ^= value>>16;
+	return nodes[value % nodes.size()];
 }
 
 /// @brief 到着した人を乗車口ごとの列に並べ、改札に戻るまで同じ位置を保つ。
@@ -149,10 +137,10 @@ bool PedestrianManager::plan(Pedestrian& person)
 	}
 	if (!person.finalWalk && person.mode == PedestrianTripMode::Train)
 	{
-		const auto station = m_walk.stationIndex(person.fromStation);
-		if (station)
+		const auto service = m_servedStations.find(pairKey(person.fromStation,person.toStation));
+		if (service != m_servedStations.end())
 		{
-			target = boardingNode(person,m_walk.stations()[*station]);
+			target = boardingNode(person.id,service->second);
 		}
 		else
 		{

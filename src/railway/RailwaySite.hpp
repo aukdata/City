@@ -17,6 +17,63 @@ namespace RailwaySite
 		Vec3 origin, along, right;
 		Vec3 point(double x, double y, double z) const { return origin + right*x + Vec3{0,y,0} + along*z; }
 	};
+	/// @brief 共通網の実軌道に対応するホーム断面。outward は軌道からホーム外柵への単位ベクトル。
+	struct PlatformPoint
+	{
+		int edgeId, lane;
+		Vec3 track, inner, outward;
+		[[nodiscard]] Vec3 point(double offset, double lift = 0) const { return inner + outward * offset + Vec3{0,lift,0}; }
+	};
+
+	/// @brief 駅の前後を通して一面。駅座標の奥行き順に並べ、断面編集後は車線から再構成する。
+	struct Platform
+	{
+		double side, width; ///< 駅座標で左 -1 / 右 +1、乗降面幅 [m]。
+		Array<PlatformPoint> sections;
+		/// @brief 隣接する2断面間の乗降軌道。継ぎ目で断面を共用しても両側の区間を取り違えない。
+		struct Segment { int edgeId, lane; double distance; }; ///< 駅端から区間中央までの弧長 [m]。
+		Array<Segment> segments;
+		[[nodiscard]] Vec3 at(const Frame& frame, double z, double offset, double lift = 0) const;
+	};
+
+	/// @brief 駅端での軌道参照。島式や番線割当を実装する場合も RoadEdge に戻って編集する。
+	struct StationTrack
+	{
+		int edgeId, lane;
+		double center, width; ///< 駅座標での横位置と車線の実幅 [m]。
+	};
+
+	/// @brief 改札階と各ホームの昇降口。高さは線路基準、横・奥行きは駅座標 [m]。
+	struct TerminalHall
+	{
+		bool below = false;
+		double left, right, start, end, floor; ///< floor は橋上階のみ。高架下は Arcades の実地盤を使う。
+		double gateZ, liftZ;
+		Array<double> liftX; ///< ホーム順に対応する昇降口の中心。
+		[[nodiscard]] double streetLiftX(double side = -1.) const { return side<0 ? left+1.22 : right-1.22; }
+		[[nodiscard]] bool oppositeExit() const { return below || liftX.size()>1; }
+		[[nodiscard]] bool nearLift(double z) const { return Abs(z-liftZ)<3. || (!below && Abs(z-gateZ)<3.); }
+		[[nodiscard]] double crossingZ() const { return below ? gateZ : liftZ-1.65; }
+	};
+	struct StationLayout
+	{
+		Frame frame;
+		Array<StationTrack> tracks;
+		Array<Platform> platforms;
+		double bedLeft = 0, bedRight = 0;
+		Optional<TerminalHall> hall;
+		/// @brief 普通駅舎も幅広の路盤・軌道から外へ逃がす。
+		[[nodiscard]] Frame localBuilding() const;
+	};
+	inline constexpr double kPlatformHeight = 1.05;
+	inline constexpr double kBoardingOffset = 1.70;
+	inline constexpr double kPlatformClearance = 1.85;
+	inline constexpr double kLocalWidth = 4.30;
+	/// @brief 配線・ホーム端・駅舎の正本。列車用の運行車線選択に依存しない。
+	[[nodiscard]] Optional<StationLayout> stationLayout(const TrainNetwork& network, int station);
+	/// @brief 駅前広場に面する地表の出入口。
+	[[nodiscard]] Vec3 stationEntrance(const World& world, const StationLayout& layout, const TrackNode& node);
+
 	/// @brief 高架下の連続する一棟。改札と店の位置、地盤から決めた床の高さを歩行経路と描画で共有する。
 	struct Arcade
 	{

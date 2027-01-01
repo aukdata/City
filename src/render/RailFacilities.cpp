@@ -848,12 +848,205 @@ namespace RailFacilities
 			}
 		}
 
+		/// @brief 乗降端からの距離で床・点字帯・柵・上屋を置く。曲線でも隣接区画の端面をそろえる。
+		void platformMesh(Geometry& geometry, const World& world, const TrackNode& node,
+			const RailwaySite::StationLayout& layout, size_t index)
+		{
+			const auto& platform = layout.platforms[index];
+			const auto& base = layout.frame;
+			const bool underground = node.stationKind == StationKind::Underground;
+			const double side = platform.side, width = platform.width;
+			constexpr double kFloor = RailwaySite::kPlatformHeight;
+			const double fence = width-.13, column = width-1.25;
+			double distance = 0, nextColumn = 0, nextBench = 16;
+			for (size_t i = 1; i < platform.sections.size(); ++i)
+			{
+				const auto& a = platform.sections[i-1];
+				const auto& b = platform.sections[i];
+				const double length = a.inner.distanceFrom(b.inner);
+				if (length < .01) { continue; }
+				const Vec3 right = a.outward * side;
+				const Vec3 along{-right.z,0,right.x};
+				const RailwaySite::Frame local{a.inner,along,right};
+				const double z = (a.inner-base.origin).dot(base.along);
+				const double middle = ((a.inner+b.inner)*.5-base.origin).dot(base.along);
+				const auto strip = [&](Material material, double center, double span, double top, double bottom)
+				{
+					RailStructure::prism(geometry.parts[material],a.inner,b.inner,right,b.outward*side,side*center,span*.5,top,bottom);
+				};
+				// 地表から橋上階へ入る扉の正面だけ、ホーム床と外柵を欠き取る。
+				const double endZ = (b.inner-base.origin).dot(base.along);
+				const bool streetLift = layout.hall && !layout.hall->below && (side<0 || layout.hall->oppositeExit());
+				const double cut = streetLift ? layout.hall->gateZ : Math::Inf;
+				const auto slab = [&](double from, double to, bool opening)
+				{
+					if (to-from<.001) { return; }
+					const double t0 = (from-z)/(endZ-z), t1 = (to-z)/(endZ-z);
+					const auto part = [&](Material material, double offset, double half, double top, double bottom)
+					{
+						RailStructure::prism(geometry.parts[material],a.inner.lerp(b.inner,t0),a.inner.lerp(b.inner,t1),
+							right.lerp(b.outward*side,t0),right.lerp(b.outward*side,t1),side*offset,half,top,bottom);
+					};
+					const double half = (opening ? width-2.14 : width)*.5;
+					part(Concrete,half,half,kFloor,-.38);
+					if (!opening)
+					{
+						for (const double height : {1.60,2.13}) { part(Steel,fence,.035,height+.035,height-.035); }
+					}
+				};
+				slab(z,Min(endZ,cut-.98),false);
+				slab(Max(z,cut-.98),Min(endZ,cut+.98),true);
+				slab(Max(z,cut+.98),endZ,false);
+				if (Abs(z-cut)>1.) { box(geometry.parts[Steel],local,{side*fence,1.60,0},{.09,1.15,.09}); }
+				strip(Tactile,.38,.34,kFloor+.016,kFloor);
+				const bool elevator = layout.hall && layout.hall->nearLift(z);
+				const bool bridge = layout.hall && !layout.hall->below && middle > layout.hall->start-2. && middle < layout.hall->end+2.;
+				const double canopy = layout.hall ? RailwaySite::kPlatformLength : layout.platforms.size()>1 ? 78. : 48.;
+				if (underground && distance >= nextColumn)
+				{
+					fixture(geometry,Light,local,{side*1.55,3.6,1},{.22,.10,1.45});
+					nextColumn = distance+12;
+				}
+				if (!underground && Abs(middle) < canopy)
+				{
+					if (!bridge)
+					{
+						strip(Roof,width*.5,width,4.95,4.76);
+						const int seams = Max(1,static_cast<int>(Ceil(width/.5)));
+						for (int seam = 1; seam < seams; ++seam) { strip(Steel,width*seam/seams,.036,5.,4.94); }
+						for (const double x : {.09,width-.09}) { strip(Sash,x,.14,5.02,4.73); }
+						strip(Steel,column,.20,4.76,4.53);
+					}
+					if (!elevator && distance >= nextColumn)
+					{
+						const double beam = bridge ? layout.hall->floor-.52 : 4.64;
+						box(geometry.parts[Steel],local,{side*column,(beam+kFloor)*.5,0},{.22,beam-kFloor,.22});
+						box(geometry.parts[Sash],local,{side*(width-.18),(beam+kFloor)*.5,0},{.10,beam-kFloor,.10});
+						box(geometry.parts[Steel],local,{side*width*.5,beam,0},{width-.2,.20,.22});
+						fixture(geometry,Light,local,{side*1.55,beam-.16,0},{1.68,.10,.21});
+						nextColumn = distance+11.;
+					}
+				}
+				if (!elevator && distance>=nextBench && i+1<platform.sections.size())
+				{
+					const double seat = (width-.82)*side;
+					box(geometry.parts[Timber],local,{seat,1.52,0},{.55,.12,2.4});
+					box(geometry.parts[Timber],local,{seat+side*.24,1.85,0},{.09,.55,2.4});
+					for (const double dz : {-.8,.8}) { box(geometry.parts[Steel],local,{seat,1.26,dz},{.09,.45,.09}); }
+					const String label = layout.hall ? U"{}　{}"_fmt(index+1,node.name) : node.name;
+					geometry.signs << Sign{local.point(seat,3.18,2.2),along,label,3.2};
+					for (const double dz : {.8,3.6}) { box(geometry.parts[Steel],local,{seat,2.1,dz},{.075,2.2,.075}); }
+					nextBench = distance+32.;
+				}
+				if (!node.concourse && !underground && !elevator && i%3==0)
+				{
+					const double ground = groundAt(world,a.point(column))-a.inner.y;
+					if (ground<-.8) { box(geometry.parts[Concrete],local,{side*column,(ground-.3)*.5,0},{.6,-ground-.3,.6}); }
+				}
+				distance += length;
+			}
+		}
+
+		/// @brief 駅前からの昇降口と、改札内のホーム別昇降口。短辺に乗降扉を残す。
+		void lift(Geometry& geometry, const RailwaySite::Frame& frame, double x, double z, double lower, double upper, double streetSide = 0.)
+		{
+			const bool street = streetSide!=0.;
+			const double top = upper + 2.72, height = top-lower;
+			for (const double side : {-1.,1.})
+			{
+				for (const double end : {-1.,1.})
+				{
+					box(geometry.parts[Steel],frame,{x+side*.90,lower+height*.5,z+end*.92},{.12,height,.12});
+				}
+				if (side!=streetSide) { box(geometry.parts[Glass],frame,{x+side*.88,lower+height*.5,z},{.07,height,1.78}); }
+			}
+			box(geometry.parts[Glass],frame,{x,lower+height*.5,z+(street ? -.90 : .90)},{1.78,height,.07});
+			box(geometry.parts[Roof],frame,{x,top,z},{2.,.16,2.});
+			for (const double y : {lower,upper})
+			{
+				const double face = street ? 1. : -1.;
+				fixture(geometry,Light,frame,{x,y+2.36,z+face*.94},{1.74,.16,.12});
+				geometry.signs << Sign{frame.point(x,y+2.56,z+face*1.01),frame.right,U"EV",1.2};
+			}
+		}
+
+		/// @brief 橋上改札。床・外壁・表示と天窓を確保した敷地の幅と長さから組む。
+		void bridgeHall(Geometry& geometry, const World& world, const TrackNode& node, const RailwaySite::StationLayout& layout)
+		{
+			const auto& hall = *layout.hall;
+			const auto& frame = layout.frame;
+			const double length = hall.end-hall.start, width = hall.right-hall.left;
+			const double x = (hall.left+hall.right)*.5, z = (hall.start+hall.end)*.5;
+			const double floor = hall.floor, roof = floor+4.5;
+			box(geometry.parts[Concrete],frame,{x,floor-.22,z},{width,.44,length});
+			box(geometry.parts[Roof],frame,{x,roof,z},{width+.95,.3,length+.95});
+			box(geometry.parts[Glass],frame,{x,roof+.34,z},{width*.28,.58,length*.72});
+			for (const double side : {-1.,1.})
+			{
+				const double wall = x+side*width*.5;
+				const double end = z+side*length*.5;
+				box(geometry.parts[Glass],frame,{wall,floor+2.2,z},{.10,4.4,length});
+				box(geometry.parts[Glass],frame,{x,floor+2.2,end},{width,4.4,.10});
+				for (const double y : {floor+.45,roof-.54})
+				{
+					box(geometry.parts[Concrete],frame,{wall,y,z},{.32,.95,length});
+					box(geometry.parts[Concrete],frame,{x,y,end},{width,.95,.32});
+				}
+				for (double at = hall.start+.14; at < hall.end; at+=4.)
+				{
+					box(geometry.parts[Steel],frame,{wall,floor+2.2,at},{.23,4.4,.17});
+				}
+				for (double at = hall.left+.14; at < hall.right; at+=3.)
+				{
+					box(geometry.parts[Steel],frame,{at,floor+2.2,end},{.17,4.4,.23});
+				}
+				for (double at = hall.start+4.; at < hall.end-2.; at+=9.)
+				{
+					box(geometry.parts[Sash],frame,{x+side*width*.31,roof+.42,at},{1.85,.65,2.8});
+					box(geometry.parts[Steel],frame,{x+side*width*.31,roof+.78,at},{1.7,.12,2.5});
+					fixture(geometry,Light,frame,{x+side*width*.24,roof-.32,at},{1.9,.1,.45});
+				}
+			}
+			geometry.signs << Sign{frame.point(x,roof-.54,hall.start-.21),frame.right,node.name+U"駅",Min(10.,width*.76)};
+			geometry.signs << Sign{frame.point(hall.left-.21,roof-.54,z),frame.along,node.name+U"駅",Min(10.,length*.68)};
+			const double access = hall.streetLiftX();
+			const double ground = groundAt(world,frame.point(access,0,hall.gateZ))-frame.origin.y;
+			lift(geometry,frame,access,hall.gateZ,ground,floor,-1.);
+			if (hall.oppositeExit())
+			{
+				const double opposite = hall.streetLiftX(1.);
+				const double level = groundAt(world,frame.point(opposite,0,hall.gateZ))-frame.origin.y;
+				lift(geometry,frame,opposite,hall.gateZ,level,floor,1.);
+				box(geometry.parts[Roof],frame,{hall.right+.25,level+3.25,hall.gateZ},{1.2,.22,3.});
+				groundTile(geometry.parts[Paving],world,frame,hall.right-.4,hall.right+.96,hall.gateZ-1.4,hall.gateZ+1.4,.09);
+				geometry.signs << Sign{frame.point(hall.right+.9,level+3.,hall.gateZ),-frame.along,node.name+U"駅",2.8};
+			}
+			constexpr double kCanopy = 3.6;
+			box(geometry.parts[Roof],frame,{hall.left-kCanopy*.5,ground+3.25,hall.gateZ},{kCanopy,.22,4.});
+			for (const double end : {-1.,1.})
+			{
+				box(geometry.parts[Steel],frame,{hall.left-3.3,ground+1.6,hall.gateZ+end*1.8},{.16,3.2,.16});
+			}
+			groundTile(geometry.parts[Paving],world,frame,hall.left-4.3,hall.left+.4,hall.gateZ-1.8,hall.gateZ+1.8,.09);
+			geometry.signs << Sign{frame.point(hall.left-3.65,ground+3.,hall.gateZ),frame.along,node.name+U"駅",3.4};
+			const int passages = Clamp(static_cast<int>(width/3.),2,7);
+			for (int i = 0; i <= passages; ++i)
+			{
+				const double gate = access + (i-.5)*1.34;
+				box(geometry.parts[Steel],frame,{gate,floor+.50,hall.gateZ+2.25},{.28,1.,1.46});
+				box(geometry.parts[Recess],frame,{gate,floor+1.04,hall.gateZ+2.25},{.30,.10,1.5});
+				box(geometry.parts[Tactile],frame,{gate,floor+1.11,hall.gateZ+1.84},{.22,.04,.24});
+			}
+			geometry.signs << Sign{frame.point(access+1.5,floor+2.65,hall.gateZ+2.25),frame.right,U"中央改札",3.};
+			for (const double liftX : hall.liftX) { lift(geometry,frame,liftX,hall.liftZ,RailwaySite::kPlatformHeight,floor); }
+		}
+
 		/// @brief 線路が実際に終わる高架駅。既存の駐車場の上だけに床版を張り出し、車路に柱を増やさない。
-		void trackEnd(Geometry& geometry,const RailwaySite::Frame& base,double offset)
+		void trackEnd(Geometry& geometry,const RailwaySite::Frame& base,double offset,double width)
 		{
 			auto& steel=geometry.parts[Steel];
 			auto& concrete=geometry.parts[Concrete];
-			const double outer=offset+6.15;
+			const double outer=offset+RailwaySite::kPlatformClearance+width;
 			box(concrete,base,{0,-.30,-1.45},{2*outer,.60,2.9});
 			box(concrete,base,{0,.52,-2.62},{2*outer,1.04,.56});
 			box(steel,base,{0,1.65,-2.72},{2*outer-.18,.07,.08});
@@ -869,10 +1062,10 @@ namespace RailFacilities
 			for (double side : {-1.,1.})
 			{
 				const double x=side*offset;
-				const double platform=x+side*4.;
-				box(concrete,base,{platform,.525,-1.17},{4.30,1.05,2.34});
-				box(geometry.parts[Tactile],base,{platform,1.06,-1.85},{4.08,.02,.34});
-				for (double edge : {x+side*6.02,x+side*1.98})
+				const double platform=x+side*(RailwaySite::kPlatformClearance+width*.5);
+				box(concrete,base,{platform,.525,-1.17},{width,1.05,2.34});
+				box(geometry.parts[Tactile],base,{platform,1.06,-1.85},{width-.22,.02,.34});
+				for (double edge : {side*(outer-.13),x+side*(RailwaySite::kPlatformClearance+.13)})
 				{
 					for (double z : {-1.36,0.}) { box(steel,base,{edge,1.6,z},{.09,1.15,.09}); }
 					for (double h : {1.60,2.13}) { box(steel,base,{edge,h,-1.36},{.07,.07,2.72}); }
@@ -905,7 +1098,7 @@ namespace RailFacilities
 		}
 
 		/// @brief 高架下の駅ビル。改札とコンコースの入口、通りに面した店、上の階の窓を並べる。
-		void concourse(Geometry& geometry,const World& world,const TrackNode& node,const RailwaySite::Frame& base,const Array<Vec3>& piers,bool stub)
+		void concourse(Geometry& geometry,const World& world,const TrackNode& node,const RailwaySite::Frame& base,const Array<Vec3>& piers,bool stub,const RailwaySite::StationLayout& layout)
 		{
 			constexpr double kUnderDeck = -.45, kStoreyHeight = 4.4, kApron = 2.5, kFoundation = .8;
 			BuildingSignage::Builder signs{geometry.parts[ShopSign]};
@@ -928,13 +1121,28 @@ namespace RailFacilities
 				const int bays=arcade.bays;
 				const double bay=arcade.pitch();
 				const double shopDepth=Min(2.86,width*.30);
+				const bool terminal = layout.hall && arcade.first == 0;
+				if (terminal)
+				{
+					for (const double x : layout.hall->liftX)
+					{
+						lift(geometry,base,x,layout.hall->liftZ,high+.11,RailwaySite::kPlatformHeight);
+					}
+				}
 				mass(site.left,bottom,high+.11,span.x,span.y);
-				mass(site.left,high+2.95,kUnderDeck,span.x,span.y);
+				mass(site.left,high+2.95,kUnderDeck,terminal ? span.x+bay : span.x,span.y);
+				if (terminal)
+				{
+					// 両側の入口からEVまでを中空に保ち、線路下の天井だけを渡す。
+					mass(site.left,high+2.95,kUnderDeck,span.x,layout.hall->liftZ-1.);
+					mass(site.left,high+2.95,kUnderDeck,layout.hall->liftZ+1.,span.x+bay);
+					fixture(geometry,Light,base,{middleX,high+2.87,layout.hall->gateZ},{width*.55,.10,.3});
+				}
 				for (int i=0;i<=bays;++i)
 				{
 					const double z=span.x+bay*i;
 					mass(site.left,high+.11,high+2.95,Max(span.x,z-.25),Min(span.y,z+.25));
-					if (i==bays) { continue; }
+					if (i==bays || (terminal && i==0)) { continue; }
 					const double left=site.left+(arcade.gate(i,-1.) ? gateDepth : shopDepth);
 					const double right=site.right-shopDepth;
 					if (right>left)
@@ -953,7 +1161,7 @@ namespace RailFacilities
 					for (int index = 0; index < bays; ++index)
 					{
 						const double z=arcade.center(index);
-						const bool gate=arcade.gate(index,side);
+						const bool gate=arcade.gate(index,side) || (terminal && index==0);
 						const auto detail = [&](Material material,double dx,double y,double dz,double d,double h,double w)
 						{
 							fixture(geometry,material,base,{wall+side*dx,high+y,z+dz},{d,h,w});
@@ -965,6 +1173,20 @@ namespace RailFacilities
 						detail(Light,canopy*.6,2.93,0,.14,.05,bay*.5);
 						if (gate)
 						{
+							if (terminal)
+							{
+								const double aisle = layout.hall->gateZ-z;
+								for (const double post : {-1.,1.})
+								{
+									detail(Steel,3.,1.5,post*(bay*.5-.5),.14,3.,.14);
+									detail(Sash,-1.16,.61,aisle+post*.65,1.52,.99,.28);
+									detail(Recess,-1.16,1.14,aisle+post*.65,1.54,.08,.30);
+									detail(Tactile,-.62,1.21,aisle+post*.65,.2,.05,.22);
+								}
+								facade(Steel,z,high+3.57,.24,.94,bay-.55);
+								geometry.signs << Sign{base.point(wall+side*.29,high+3.58,z),along,side<0 ? U"中央改札" : U"反対口",bay-.85};
+								continue;
+							}
 							// 広場から見える改札機・券売機・天井灯。中央の通り抜けを空けておく。
 							detail(Recess,-gateDepth+.05,1.55,0,.12,2.87,bay-.98);
 							detail(Light,-1.65,2.96,0,.24,.08,bay-.99);
@@ -1095,10 +1317,10 @@ namespace RailFacilities
 				{
 					groundTile(geometry.parts[Asphalt],world,path,-2.65,2.65,z,Min(z+1,gate.distanceFrom(curb)),.09);
 				}
-				const auto layout=yard.layout(piers);
-				parkingEntrance(geometry,world,base,yard,layout,piers,node.id);
-				const RailwaySite::Frame row=layout.transverse ? RailwaySite::Frame{base.origin,-base.right,base.along} : base;
-				for (const auto& stall : layout.spaces)
+				const auto parking=yard.layout(piers);
+				parkingEntrance(geometry,world,base,yard,parking,piers,node.id);
+				const RailwaySite::Frame row=parking.transverse ? RailwaySite::Frame{base.origin,-base.right,base.along} : base;
+				for (const auto& stall : parking.spaces)
 				{
 					const Vec2 spot=stall.center;
 					const double side=spot.x<stall.aisle ? -1. : 1.;
@@ -1124,77 +1346,19 @@ namespace RailFacilities
 	Geometry station(const TrainNetwork& network, const World& world, int stationId)
 	{
 		Geometry geometry; const auto* node = network.getNode(stationId);
-		const auto frame = RailwaySite::stationFrame(network,stationId); if (!node || !frame) { return geometry; }
-		const auto paths = RailwaySite::stationPaths(network,stationId);
-		const bool urban = paths.size()>1;
+		const auto layout = RailwaySite::stationLayout(network,stationId);
+		if (!node || !layout) { return geometry; }
+		const auto base = (node->stationKind==StationKind::Local && !node->concourse) ? layout->localBuilding() : layout->frame;
+		const bool urban = layout->platforms.size()>1 || node->edgeIds.size()>1;
 		const bool underground = node->stationKind == StationKind::Underground;
-		const bool terminal = node->stationKind == StationKind::Terminal;
-		for (const auto& path : paths)
+		for (size_t i = 0; i < layout->platforms.size(); ++i)
 		{
-			double distance = 0, nextColumn = 0, nextBench = 16;
-			for (size_t i = 1; i < path.size(); ++i)
-			{
-				Vec3 along = path[i]-path[i-1]; along.y = 0; const double length = along.length(); if (length<.001) { continue; } along /= length;
-				const RailwaySite::Frame local{path[i-1],along,{along.z,0,-along.x}};
-				const Vec3 right = local.right;
-				RailStructure::prism(geometry.parts[Concrete],path[i-1],path[i],right,right,-4,2.15,1.05,-.38);
-				RailStructure::prism(geometry.parts[Tactile],path[i-1],path[i],right,right,-2.23,.17,1.066,1.05);
-				// 転落防止柵をホーム外側だけに置き、車体側の空間を空ける。
-				for (const double height : {1.60,2.13})
-				{
-					RailStructure::prism(geometry.parts[Steel],path[i-1],path[i],right,right,-6.02,.035,height+.035,height-.035);
-				}
-				box(geometry.parts[Steel],local,{-6.02,1.60,0},{.09,1.15,.09});
-				// 地下ホームでは覆工自体が屋根。地上駅の庇を重ねるとアーチ外側へ食い込む。
-				if (underground && distance >= nextColumn)
-				{
-					fixture(geometry,Light, local, {-3.4, 3.6, 1}, {.22, .10, 1.45});
-					nextColumn = distance + 12;
-				}
-				const bool covered = !underground && distance >= 4 && distance < (urban ? 78 : 48);
-				if (covered)
-				{
-					RailStructure::prism(geometry.parts[Roof],path[i-1],path[i],right,right,-4.15,2.45,4.95,4.76);
-					// 折板のはぜ、端部の雨樋、屋根を受ける桁と水下の縦樋。
-					for (int seam=0; seam<=10; ++seam)
-					{
-						RailStructure::prism(geometry.parts[Steel],path[i-1],path[i],right,right,-6.55+.48*seam,.018,5.0,4.94);
-					}
-					for (const double x : {-6.61,-1.69})
-					{
-						RailStructure::prism(geometry.parts[Sash],path[i-1],path[i],right,right,x,.07,5.02,4.73);
-					}
-					RailStructure::prism(geometry.parts[Steel],path[i-1],path[i],right,right,-4.9,.10,4.76,4.53);
-					if (distance>=nextColumn)
-					{
-						box(geometry.parts[Steel],local,{-4.9,2.94,0},{.16,3.78,.16});
-						box(geometry.parts[Sash],local,{-6.09,2.94,0},{.09,3.8,.10});
-						box(geometry.parts[Steel],local,{-6.35,4.72,0},{.6,.11,.1});
-						box(geometry.parts[Steel],local,{-4.1,4.58,0},{4.6,.16,.18});
-						fixture(geometry,Light,local,{-3.4,4.58,1},{.22,.10,1.45}); nextColumn = distance+12;
-					}
-				}
-				if (distance>=nextBench && distance<70)
-				{
-					box(geometry.parts[Timber],local,{-5.35,1.52,0},{.55,.12,2.4});
-					box(geometry.parts[Timber],local,{-5.59,1.85,0},{.09,.55,2.4});
-					for (const double z : {-.8,.8}) { box(geometry.parts[Steel],local,{-5.35,1.26,z},{.09,.45,.09}); }
-					geometry.signs << Sign{local.point(-5.2,3.18,2.2),along,node->name,3.2};
-					for (const double z : {.8,3.6}) { box(geometry.parts[Steel],local,{-5.2,2.1,z},{.075,2.2,.075}); }
-					nextBench = distance+34;
-				}
-				if (node->concourse) { distance += length; continue; }
-				const Vec3 column = local.point(-4.8,0,0); const double ground = groundAt(world,column)-local.origin.y;
-				if (ground<-.8 && i%3==0) { box(geometry.parts[Concrete],local,{-4.8,(ground-.3)*.5,0},{.6,-ground-.3,.6}); }
-				distance += length;
-			}
+			platformMesh(geometry,world,*node,*layout,i);
 		}
-		const auto& base = *frame;
 		if (underground)
 		{
 			// 地上は階段屋根とエレベーター棟だけ。ホームの駅舎を地上へ複製しない。
-			const Vec3 entrance =
-				node->entrance.value_or(base.point(-12, groundAt(world, base.origin) - base.origin.y, 8));
+			const Vec3 entrance = RailwaySite::stationEntrance(world,*layout,*node);
 			const RailwaySite::Frame surface{entrance, base.along, base.right};
 			for (const double x : {-2.5, 1.3})
 			{
@@ -1233,22 +1397,27 @@ namespace RailFacilities
 		if (node->concourse)
 		{
 			// 分岐駅では複数路線が同じ駅端を共用する。車庫線や反対側へ抜ける線路の前には置かない。
-			const double offset=Abs((paths.front().front()-base.origin).dot(base.right));
-			const bool stub=offset>1.5 && paths.size()==2*node->edgeIds.size() && paths.all([&](const Array<Vec3>& path)
-			{
-				const double a=(path.front()-base.origin).dot(base.along);
-				const double b=(path.back()-base.origin).dot(base.along);
-				return Min(a,b)>-.05 && Max(a,b)>1.;
-			});
+			const double offset = layout->tracks.front().center * -1.;
+			const bool stub = node->edgeIds.size()==1 && layout->tracks.size()==2 && offset>1.5
+				&& Abs(layout->tracks.back().center-offset)<.01
+				&& layout->tracks.all([](const auto& track) { return track.width<=3.201; });
 			if (stub)
 			{
+				const double width = layout->platforms.front().width;
+				const double span = offset+RailwaySite::kPlatformClearance+width-.01;
 				if (node->concourse->yards.any([&](const StationYard& yard)
-					{ return yard.left<=-offset-6.14 && yard.right>=offset+6.14 && yard.start<=-2.9 && yard.end>=0; }))
+					{ return yard.left<=-span && yard.right>=span && yard.start<=-2.9 && yard.end>=0; }))
 				{
-					trackEnd(geometry,base,offset);
+					trackEnd(geometry,base,offset,width);
 				}
 			}
-			concourse(geometry,world,*node,base,RailwaySite::stationPiers(network,base),stub);
+			concourse(geometry,world,*node,base,RailwaySite::stationPiers(network,base),stub,*layout);
+			if (node->forecourt) { forecourt(geometry,world,base,*node->forecourt,node->entrance); }
+			return geometry;
+		}
+		if (layout->hall)
+		{
+			bridgeHall(geometry,world,*node,*layout);
 			if (node->forecourt) { forecourt(geometry,world,base,*node->forecourt,node->entrance); }
 			return geometry;
 		}
@@ -1277,72 +1446,7 @@ namespace RailFacilities
 		for (const double x : {-12.7,-11.3}) { box(geometry.parts[Steel],base,{x,1.58,17},{.3,1.06,1.7}); }
 		geometry.signs << Sign{base.point(-12,3.38,21.04),base.right,U"改札",2.2};
 		geometry.signs << Sign{base.point(-13.25,2.58,18.62),base.right,U"きっぷ",1.2};
-		if (!terminal)
-		{
-			gable(geometry.parts[Roof], base, -15.3, -6.7, 5.8, 22.2, 4.35, 5.65);
-		}
-		else
-		{
-			const auto& settings = GenerationSettings::get();
-			const double width = settings.landmarks_terminalWidth, length = settings.landmarks_terminalLength;
-			// 線路上の橋上コンコース。柱はホーム上に置き、車両限界を空ける。
-			box(geometry.parts[Concrete], base, {0, 7.0, length * .5 + 3}, {width, .45, length});
-			const double middleZ = length * .5 + 3;
-			box(geometry.parts[Roof], base, {0, 11.6, middleZ}, {width + 1, .28, length + 1});
-			// 屋上は立ち上がり壁で囲い、空調機・換気塔・点検口を置く。
-			for (const double x : {-width * .5 - .4, width * .5 + .4}) { box(geometry.parts[Concrete], base, {x, 11.85, middleZ}, {.25, 1.5, length + 1}); }
-			for (const double z : {2.6, length + 3.4}) { box(geometry.parts[Concrete], base, {0, 11.85, z}, {width + 1, 1.5, .25}); }
-			for (int unit = 0; unit < 6; ++unit)
-			{
-				const double x = (unit % 2 ? 1 : -1) * width * .22, z = 10 + (unit / 2) * 7.0;
-				box(geometry.parts[Concrete], base, {x, 12.55, z}, {5.2, 1.6, 3.6}); box(geometry.parts[Steel], base, {x, 13.4, z}, {4.6, .16, 3.0});
-			}
-			box(geometry.parts[Concrete], base, {-width * .22, 13.1, length - 8}, {6.5, 2.8, 5.5});
-			box(geometry.parts[Glass], base, {width * .12, 12.0, length - 12}, {5.0, .7, 16});
-			// 腰壁と軒の帯で、窓だけの箱に見えないようにする。
-			for (const double x : {-width * .5 - .03, width * .5 + .03})
-			{
-				box(geometry.parts[Concrete], base, {x, 7.75, middleZ}, {.28, 1.3, length}); box(geometry.parts[Concrete], base, {x, 11.05, middleZ}, {.28, .9, length});
-			}
-			for (const double z : {2.97, length + 3.03})
-			{
-				box(geometry.parts[Concrete], base, {0, 7.75, z}, {width, 1.3, .28}); box(geometry.parts[Concrete], base, {0, 11.05, z}, {width, .9, .28});
-			}
-			geometry.signs << Sign{base.point(-width * .5 - .3, 11.1, 14), base.along, node->name + U"駅", 9.0};
-			for (const double x : {-width * .5, width * .5})
-			{
-				box(geometry.parts[Glass], base, {x, 9.35, length * .5 + 3}, {.12, 4.3, length});
-				for (double z = 4; z < length + 3; z += 6)
-				{
-					box(geometry.parts[Steel], base, {x, 9.35, z}, {.22, 4.5, .22});
-				}
-			}
-			for (const double z : {3.0, length + 3})
-			{
-				box(geometry.parts[Glass], base, {0, 9.35, z}, {width, 4.3, .12});
-			}
-			for (const double x : {-7.4, 7.4})
-			{
-				for (double z = 8; z < length; z += 12)
-				{
-					box(geometry.parts[Concrete], base, {x, 4.0, z}, {.55, 6, .55});
-				}
-			}
-			// 改札機、ホーム連絡エレベーター、タクシー・バス待合を一体化。
-			for (const double x : {-4.0, -2.0, 0.0, 2.0, 4.0})
-			{
-				box(geometry.parts[Steel], base, {x, 7.8, 9}, {.5, 1.1, 1.8});
-			}
-			for (const double x : {-6.9, 6.9})
-			{
-				box(geometry.parts[Glass], base, {x, 4.1, 20}, {2.2, 6.2, 2.5});
-			}
-			// バス・タクシーの待合はホーム標高でなく、実際の地表へ下ろす。
-			// 地表の待合は確保済み広場の位置・寸法から後段で構築する。
-			geometry.signs << Sign{base.point(0, 10.1, 2.85), base.right, node->name + U" ターミナル", width * .7};
-			// ターミナルから橋上改札へ上がる階段を駅舎内に配置する。
-			for (int step = 0; step < 34; ++step) { box(geometry.parts[Concrete],base,{-9.4,1.05 + step * .175,8 + step * .28},{1.8,.18,.29}); }
-		}
+		gable(geometry.parts[Roof], base, -15.3, -6.7, 5.8, 22.2, 4.35, 5.65);
 		for (const double z : {9.0,14.0,19.0})
 		{
 			box(geometry.parts[Steel],base,{-7.46,2.75,z},{.10,1.65,2.8});

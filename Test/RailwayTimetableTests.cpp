@@ -1,6 +1,9 @@
 ﻿#include "TestCases.hpp"
 #include "TestRunner.hpp"
 #include "RailProfileTests.hpp"
+#include "StationTerminalTests.hpp"
+#include "src/asset/AssetRegistrar.hpp"
+#include "src/render/RoadRenderer.hpp"
 #include "src/ui/TrainTimetableEditor.hpp"
 #include "src/ui/KeyboardActions.hpp"
 #include "src/render/TrainRenderer.hpp"
@@ -470,6 +473,79 @@ void registerRailwayTimetableTests(TestRunner& runner)
 			const auto original=network.saveState().formatMinimum(); String error;
 			context.expect(!RailDepotBuilder::add(network,world,roads,0,error) && !error.isEmpty()
 				&& network.saveState().formatMinimum()==original,U"Road or terrain conflicts leave no partial track or station mutations");
+		}
+	});
+	runner.add(U"Railway.TerminalClearanceAndAccess",StationTerminalTests::terminals);
+	runner.add(U"Railway.TerminalSiteAndTaper",StationTerminalTests::limits);
+	runner.add(U"Railway.TerminalReservedPlatforms",StationTerminalTests::reservedPlatforms);
+	runner.add(U"Railway.TerminalReleasedPlatforms",StationTerminalTests::releasedPlatforms);
+	runner.add(U"Railway.SubwayGenerationAndService",StationTerminalTests::subway);
+	runner.add(U"Railway.TerminalComparisonGpuReview",[](TestContext& context)
+	{
+		RegisterAssets();
+		const FilePath directory = FileSystem::CurrentDirectory();
+		struct RestoreDirectory { FilePath path; ~RestoreDirectory() { FileSystem::ChangeCurrentDirectory(path); } } restore{directory};
+		FileSystem::ChangeCurrentDirectory(directory+U"../../App/");
+		World world;
+		StationTerminalTests::flatLand(world);
+		const Size size{1440,900};
+		const RenderTexture target{size,TextureFormat::R8G8B8A8_Unorm_SRGB,HasDepth::Yes};
+		for (const bool elevated : {false,true})
+		{
+			TrainNetwork network;
+			auto& roads = network.infrastructure();
+			const int id = StationTerminalTests::terminal(network,elevated,2);
+			StationTerminalTests::street(roads,{350,20,565},{750,20,565});
+			RailwaySite::prepareConcourses(network,world,roads);
+			RailwaySite::prepareForecourts(network,world,roads);
+			const auto& node = *network.getNode(id);
+			context.expect(node.concourse.has_value()==elevated && node.entrance && node.forecourt,U"比較する両駅で地表の広場と入口を生成");
+			RoadRenderer roadRenderer;
+			context.expect(roadRenderer.loadAssets(),U"共通路盤の描画素材を読み込む");
+			roadRenderer.setCacheBuildBudget(Math::Inf);
+			TrainRenderer renderer;
+			for (const bool front : {false,true})
+			{
+				// 視点・注視点は地盤基準で固定し、同じ構図で高さの差と乗降端を比べる。
+				const Vec3 eye = front ? Vec3{412,35,502} : Vec3{404,56,571};
+				const Vec3 look = front ? Vec3{468,26,500} : Vec3{475,26,510};
+				const BasicCamera3D camera{size,40_deg,eye,look};
+				Array<Image> images;
+				for (int pass=0; pass<3; ++pass)
+				{
+					renderer.prepareFacilityTextures();
+					{
+						const ScopedRenderTarget3D scope{target.clear(ColorF{.50,.69,.85})};
+						const ScopedRenderStates3D states{DepthStencilState::DepthTestWrite,RasterizerState::SolidCullBack};
+						Graphics3D::SetCameraTransform(camera);
+						Graphics3D::SetGlobalAmbientColor(ColorF{.65});
+						Graphics3D::SetSunDirection(Vec3{-1,2,1}.normalized());
+						Box{500,19.5,500,550,1,500}.draw(ColorF{.26,.35,.22}.removeSRGBCurve());
+						roadRenderer.render(roads,world,ViewFrustum{camera,24000},eye);
+						if (pass>0) { renderer.renderTracks(network,world,eye,roads); }
+					}
+					Graphics3D::Flush();
+					if (pass!=1)
+					{
+						Image pixels;
+						target.readAsImage(pixels);
+						images << std::move(pixels);
+					}
+				}
+				int changed=0, tactile=0;
+				for (int y=0; y<size.y; ++y)
+				for (int x=0; x<size.x; ++x)
+				{
+					const Color pixel=images.back()[y][x];
+					if (pixel==images.front()[y][x]) { continue; }
+					++changed;
+					if (pixel.r>pixel.b*1.8 && pixel.g>pixel.b*1.3 && pixel.r>80) { ++tactile; }
+				}
+				context.expect(changed>9000,U"共通路盤と地盤の上にターミナルを描画");
+				if (front) { context.expect(tactile>30,U"線路方向からホームの誘導帯が見える"); }
+				const FilePath name=U"terminal_{}_{}.png"_fmt(elevated ? U"elevated" : U"ground",front ? U"tracks" : U"entrance");
+				context.expect(images.back().save(directory+U"Screenshot/"+name),U"同条件での地上・高架の比較画像を保存");
+			}
 		}
 	});
 	runner.add(U"Railway.StationAndDepotGpuReview", [](TestContext& context)

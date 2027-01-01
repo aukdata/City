@@ -23,6 +23,10 @@ JSON TrainNetwork::saveState() const
 		JSON item; item[U"id"] = node.id; item[U"type"] = static_cast<int>(node.type); item[U"name"] = node.name;
 		item[U"stationKind"] = static_cast<int>(node.stationKind);
 		if (node.entrance) { item[U"entrance"] = vectorJson(*node.entrance); }
+		if (node.terminalSite)
+		{
+			item[U"terminalSite"] = Array<double>{node.terminalSite->platformWidth,node.terminalSite->hallLength};
+		}
 		if (node.concourse)
 		{
 			Array<double> values{node.concourse->left,node.concourse->right,static_cast<double>(node.concourse->spans.size())};
@@ -52,6 +56,9 @@ JSON TrainNetwork::saveState() const
 			item[U"a"] = edge.nodeA; item[U"b"] = edge.nodeB;
 			item[U"ctrlA"] = vectorJson(edge.ctrlA); item[U"ctrlB"] = vectorJson(edge.ctrlB);
 			item[U"speed"] = edge.speedLimit; item[U"electric"] = edge.electrified; item[U"depot"] = edge.depotTrack;
+			// 単体網には roads.bin がない。地下線・高架線の構造属性も同じエッジに残す。
+			if (edge.tunnel) { item[U"tunnel"] = true; }
+			if (edge.useElevation) { item[U"useElevation"] = true; }
 			item[U"parts"] = Array<JSON>{}; item[U"lanes"] = Array<JSON>{};
 			for (const auto& part : edge.parts) { item[U"parts"].push_back(RoadSectionJson::partToJson(part)); }
 			for (const auto& lane : edge.lanes) { item[U"lanes"].push_back(RoadSectionJson::laneToJson(lane)); }
@@ -118,6 +125,14 @@ bool TrainNetwork::restoreState(const JSON& state)
 				if (!finite(entrance)) { return false; }
 				node->entrance=entrance;
 			}
+			if (item.contains(U"terminalSite"))
+			{
+				const auto& site = item[U"terminalSite"];
+				if (!node->isPassengerStation() || node->stationKind != StationKind::Terminal || !site.isArray() || site.size() != 2) { return false; }
+				const double width = site[0].get<double>(), length = site[1].get<double>();
+				if (!std::isfinite(width) || !std::isfinite(length) || !InRange(width,4.3,10.) || !InRange(length,12.,90.)) { return false; }
+				node->terminalSite = TerminalSite{width,length};
+			}
 			if (item.contains(U"concourse"))
 			{
 				Array<double> values;
@@ -177,6 +192,8 @@ bool TrainNetwork::restoreState(const JSON& state)
 			edge.length = CubicBezier{restored.getNode(a)->position, ctrlA, ctrlB, restored.getNode(b)->position}.totalLength;
 			edge.edgeState = EdgeState::Existing; edge.designGrade = true;
 			edge.electrified = item[U"electric"].get<bool>(); edge.depotTrack = item[U"depot"].get<bool>();
+			edge.tunnel = item.contains(U"tunnel") && item[U"tunnel"].get<bool>();
+			edge.useElevation = item.contains(U"useElevation") && item[U"useElevation"].get<bool>();
 			for (const auto& part : item[U"parts"].arrayView()) { edge.parts << RoadSectionJson::partFromJson(part); }
 			for (const auto& lane : item[U"lanes"].arrayView()) { edge.lanes << RoadSectionJson::laneFromJson(lane); }
 			if (!edge.hasRailLanes() || !edge.isRoadbedBuilt()) { return false; }

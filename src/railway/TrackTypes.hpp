@@ -75,6 +75,13 @@ struct StationConcourse
 	Array<StationYard> yards; ///< 建物のない高架下。
 };
 
+/// @brief 主要駅の用地調査結果 [m]。線路の形状と番線は保存せず、共通網から組み直す。
+struct TerminalSite
+{
+	double platformWidth = 6; ///< 片側のホーム有効幅。
+	double hallLength = 44;   ///< 橋上駅舎・高架下改札階の希望長。
+};
+
 /// @brief 線路ノード（交差点・駅・端点）
 struct TrackNode
 {
@@ -87,6 +94,7 @@ struct TrackNode
 	StationKind stationKind = StationKind::Local;
 	Optional<Vec3> entrance; ///< 地上の徒歩入口。ホームとの上下移動を徒歩リンクで接続する。
 	Optional<StationConcourse> concourse; ///< ホームが十分高い駅の、線路の下の駅ビル。
+	Optional<TerminalSite> terminalSite; ///< 生成時に街路・地形と徒歩利用圏から決めた規模。
 	Optional<StationForecourt> forecourt; ///< 地形・道路と干渉しない駅前広場。旧セーブでは未設定。
 
 	/// @brief 有効なノードか
