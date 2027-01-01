@@ -107,10 +107,38 @@ namespace TransportCrossSection
 		return lane.centerAt(forward == exit ? 1.0f : 0.0f) * (forward ? 1.0f : -1.0f);
 	}
 
+	/// @brief 複線側では同方向の二つの進路が同じ本線に重なる。両端の断面から復元する。
+	inline bool stationFan(const RoadEdge& edge)
+	{
+		if (edge.lanes.size()!=4 || edge.hasRoadLanes()) { return false; }
+		const float wide = Abs(edge.lanes.front().centerAt(0))>kTrackSpacing ? 0.f : 1.f;
+		for (const auto& lane : edge.lanes)
+		{
+			const float a = lane.centerAt(wide), b = lane.centerAt(1.f-wide);
+			if (lane.type!=LaneType::Rail || a*b<=0 || Abs(Abs(b)-kTrackSpacing*.5f)>.01f
+				|| (Abs(Abs(a)-kIslandOffset)>.01f && Abs(Abs(a)-kIslandOffset-kTrackSpacing)>.01f)) { return false; }
+		}
+		return true;
+	}
+
+	inline constexpr float kStationStraight = 95.f;
+	inline constexpr float kFanLength = 150.f;
+
+	/// @brief ホーム区間は平行に保ち、両端で本線の接線と一致する三次曲線で開く。
+	inline float railCenter(const RoadEdge& edge, const Lane& lane, float fraction)
+	{
+		if (!stationFan(edge)) { return lane.centerAt(fraction); }
+		const float a = lane.centerAt(0), b = lane.centerAt(1);
+		const bool wideA = Abs(a)>Abs(b);
+		const float distance = (wideA ? fraction : 1.f-fraction)*edge.length;
+		const float t = Clamp((distance-kStationStraight)/kFanLength,0.f,1.f);
+		return Math::Lerp(wideA ? a : b,wideA ? b : a,t*t*(3.f-2.f*t));
+	}
+
 	/// @brief 路盤中心の弧長から実際の軌道中心へ投影する。描画と列車姿勢で共用する。
 	inline Vec3 lanePosition(const RoadEdge& edge, const CubicBezier& curve, float arc, int index)
 	{
 		const float fraction = curve.totalLength > 0 ? Clamp(arc / curve.totalLength, 0.0f, 1.0f) : 0;
-		return curve.positionAt(arc) + tangentToRight(curve.tangentAt(arc)) * edge.lanes[index].centerAt(fraction);
+		return curve.positionAt(arc) + tangentToRight(curve.tangentAt(arc)) * railCenter(edge,edge.lanes[index],fraction);
 	}
 }

@@ -158,7 +158,7 @@ namespace
 				{
 					const double u=static_cast<double>(k)/halfSteps;
 					const double t=mid+u*.5/spans;
-					const Vec3 wire=position(t)+right(t)*lane.centerAt(static_cast<float>(t))+contact;
+					const Vec3 wire=position(t)+right(t)*TransportCrossSection::railCenter(edge,lane,static_cast<float>(t))+contact;
 					const Vec3 cable=wire+up*(.68+.54*Square(1.-Abs(u)));
 					if (k>-halfSteps)
 					{
@@ -170,7 +170,7 @@ namespace
 					{
 						beam(cable,wire-contact+up*7.1,.036);
 						for (int disk=0;disk<4;++disk) { beam(cable+up*(.16+.10*disk),cable+up*(.21+.10*disk),.103); }
-						const double side=lane.centerAt(static_cast<float>(t))<0 ? -1. : 1.;
+						const double side=TransportCrossSection::railCenter(edge,lane,static_cast<float>(t))<0 ? -1. : 1.;
 						beam(wire,wire+across*(side*.91)+up*.21,.035);
 						beam(wire+across*(side*.91)+up*.21,wire-contact+across*(side*.91)+up*7.1,.039);
 					}
@@ -215,7 +215,7 @@ MeshData TrainRenderer::trackGeometry(const TrackEdge& edge, const CubicBezier& 
 			{
 				const float fraction = static_cast<float>(i) / segments;
 				const float t = bez.tFromArcLength(bez.totalLength * fraction);
-				const Vec3  pos    = bez.evaluate(t) + tangentToRight(bez.tangent(t)) * lane.centerAt(fraction);
+				const Vec3  pos    = bez.evaluate(t) + tangentToRight(bez.tangent(t)) * TransportCrossSection::railCenter(edge,lane,fraction);
 				const Vec3  tan    = bez.tangent(t).normalized();
 				const Vec3  right  = tangentToRight(tan);
 
@@ -250,7 +250,7 @@ MeshData TrainRenderer::trackGeometry(const TrackEdge& edge, const CubicBezier& 
 			const float t = bez.tFromArcLength(bez.totalLength * fraction);
 			const Vec3 tangent = bez.tangent(t).normalized();
 			const Vec3 right = tangentToRight(tangent);
-			const Vec3 center = bez.evaluate(t) + right * lane.centerAt(fraction);
+			const Vec3 center = bez.evaluate(t) + right * TransportCrossSection::railCenter(edge,lane,fraction);
 			const uint32 variation = sleeperVariation(center);
 			const float scatter = static_cast<float>((variation >> 3) & 255u) / 255.0f - .5f;
 			const float halfLength = timber ? kTimberHalfLength + scatter * .04f : kSleeperHalfL;

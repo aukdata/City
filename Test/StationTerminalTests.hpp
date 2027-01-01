@@ -208,21 +208,21 @@ namespace StationTerminalTests
 		street(network.infrastructure(),{150,20,565},{900,20,565});
 	}
 
-	/// @brief 中央駅の両側を駅から外向きに定義し、辺の順方向と列車の進行方向を区別する。
-	inline int islandLine(TrainNetwork& network, bool reverse, bool inner)
+	/// @brief 複線上の中間駅を広げ、取付線の両端で方向と軌道中心を照合する。
+	inline int islandLine(TrainNetwork& network, const World& world, bool reverse, bool inner)
 	{
-		const int a = network.addStation({180,20.5,500},U"西");
+		const int a = network.addStation({60,20.5,500},U"西");
 		const int b = network.addStation({450,20.5,500},U"中央");
-		const int c = network.addStation({720,20.5,500},U"東");
-		const int u = network.addNode({315,20.5,500}), v = network.addNode({585,20.5,500});
+		const int c = network.addStation({840,20.5,500},U"東");
+		const int u = network.addNode({200,20.5,500}), v = network.addNode({700,20.5,500});
 		const auto link = [&](int from, int to)
 		{
 			const auto p = network.getNode(from)->position, q = network.getNode(to)->position;
-			RailProfile profile{RailTracks::Quadruple};
-			profile.island = true;
-			network.addEdge(from,to,p.lerp(q,1./3.),p.lerp(q,2./3.),90,profile);
+			network.addEdge(from,to,p.lerp(q,1./3.),p.lerp(q,2./3.),90,true);
 		};
-		link(a,u); link(b,u); link(b,v); link(c,v);
+		link(a,u); link(u,b); link(b,v); link(c,v);
+		street(network.infrastructure(),{150,20,415},{900,20,415});
+		if (!RailwaySite::fitIslandApproaches(network,world,b)) { return -1; }
 		for (const int id : {a,b,c}) { network.getNode(id)->stationKind = StationKind::Terminal; }
 		network.getNode(b)->innerStop = {reverse ? inner : !inner,reverse ? !inner : inner};
 		TrainSchedule schedule;
@@ -242,7 +242,8 @@ namespace StationTerminalTests
 		for (const bool inner : {false,true})
 		{
 			TrainNetwork original, network;
-			const int id = islandLine(original,reverse,inner);
+			const int id = islandLine(original,world,reverse,inner);
+			if (id<0) { context.expect(false,U"地上複線に両側の取付線を敷設"); return; }
 			if (reverse) { original.getNode(id)->stationKind = StationKind::Local; }
 			if (!network.restoreState(original.saveState())) { context.expect(false,U"島式駅の復元"); return; }
 			street(network.infrastructure(),{150,20,565},{900,20,565});
@@ -252,14 +253,28 @@ namespace StationTerminalTests
 			PedestrianNetwork walk;
 			walk.rebuild(world,network.infrastructure(),BuildingAccessIndex{},network);
 			const auto route = RailTimetable::route(network,network.schedules().front(),reverse);
+			if (route.size()!=4) { context.expect(false,U"複線と駅の接続"); return; }
+			const auto& entry = *network.getEdge(route[1]);
+			const bool forward = entry.nodeB==id;
+			context.expect(network.tryOccupy(entry.id,81,forward) && !network.canOccupy(entry.id,82,forward)
+				&& network.canOccupy(entry.id,83,!forward),U"同方向の分岐器を鎖錠し対向線を開放");
+			network.releaseOccupy(entry.id,81);
 			TrainManager manager;
 			manager.init(&network);
 			manager.enablePassengerEvents();
 			int stops = 0;
 			bool arrived = false, departed = false;
+			Optional<Vec3> lastPosition;
+			double maxStep = 0;
 			for (int tick=1; tick<=1500 && stops<3; ++tick)
 			{
 				manager.update(.1,tick*.1);
+				if (!manager.trains().isEmpty())
+				{
+					const auto position = manager.trains().front().position;
+					if (lastPosition) { maxStep = Max(maxStep,lastPosition->distanceFrom(position)); }
+					lastPosition = position;
+				}
 				if (arrived && !manager.trains().isEmpty())
 				{
 					const auto& train = manager.trains().front();
@@ -286,6 +301,7 @@ namespace StationTerminalTests
 						&& RailwaySite::innerLane(edge,event.lane)==inner,U"指定線の予約・降車・乗車口が一致 復路={} 島={}"_fmt(reverse,inner));
 				}
 			}
+			context.expect(maxStep<3.,U"90km/hの列車が0.1秒で線路間を飛び移らない 最大={}m"_fmt(maxStep));
 			context.expect(arrived && departed,U"入線と発車後の予約が同じ番線");
 			context.expectEqual(stops,3,U"中央駅に停車して終着まで走行");
 		}

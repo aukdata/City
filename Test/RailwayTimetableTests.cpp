@@ -527,9 +527,9 @@ void registerRailwayTimetableTests(TestRunner& runner)
 			const bool elevated = kind==1;
 			TrainNetwork network;
 			auto& roads = network.infrastructure();
-			const int id = kind==2 ? StationTerminalTests::islandLine(network,false,true) : StationTerminalTests::terminal(network,elevated,2);
-			const double streetZ = kind==2 ? 415. : 565.;
-			StationTerminalTests::street(roads,{350,20,streetZ},{750,20,streetZ});
+			const int id = kind==2 ? StationTerminalTests::islandLine(network,world,false,true) : StationTerminalTests::terminal(network,elevated,2);
+			if (id<0) { context.expect(false,U"駅の取付線を生成"); return; }
+			if (kind!=2) { StationTerminalTests::street(roads,{350,20,565},{750,20,565}); }
 			RailwaySite::prepareConcourses(network,world,roads);
 			RailwaySite::prepareForecourts(network,world,roads);
 			const auto& node = *network.getNode(id);
@@ -541,9 +541,9 @@ void registerRailwayTimetableTests(TestRunner& runner)
 			for (const bool front : {false,true})
 			{
 				// 視点・注視点は地盤基準で固定し、同じ構図で高さの差と乗降端を比べる。
-				const Vec3 eye = kind==2 ? (front ? Vec3{562,32,500} : Vec3{530,73,410})
+				const Vec3 eye = kind==2 ? (front ? Vec3{732,65,500} : Vec3{530,73,410})
 					: front ? Vec3{412,35,502} : Vec3{404,56,571};
-				const Vec3 look = kind==2 ? (front ? Vec3{510,21,500} : Vec3{450,22,500})
+				const Vec3 look = kind==2 ? (front ? Vec3{602,21,500} : Vec3{450,22,500})
 					: front ? Vec3{468,26,500} : Vec3{475,26,510};
 				const BasicCamera3D camera{size,40_deg,eye,look};
 				Array<Image> images;

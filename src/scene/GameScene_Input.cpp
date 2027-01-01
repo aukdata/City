@@ -1325,6 +1325,18 @@ void GameScene::handleTrainDraw()
 				}
 				node->type = TrackNodeType::Station;
 				if (node->name.isEmpty()) { node->name=U"新駅{}"_fmt(nodeId); }
+				if (m_railProfile.island && m_railProfile.tracks==RailTracks::Quadruple && node->edgeIds.size()==2)
+				{
+					if (RailwaySite::fitIslandApproaches(m_trainNetwork,m_world,nodeId))
+					{
+						notifyNetworkChanged({nodeId});
+						m_trainRenderer.clearTrackCache();
+					}
+					else if (!RailwaySite::islandStation(m_trainNetwork,*node))
+					{
+						DebugLog::print(U"島式の取付線には駅の両側に直線複線245mと用地が必要です。既存の配線を使用します");
+					}
+				}
 			}
 		}
 

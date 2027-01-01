@@ -266,7 +266,8 @@ namespace RailwaySite
 
 	bool innerLane(const TrackEdge& edge, int index)
 	{
-		return Abs(Abs(edge.lanes[index].centerAt(0.f))-TransportCrossSection::kIslandOffset)<.01f;
+		const auto& lane = edge.lanes[index];
+		return Abs(Max(Abs(lane.centerAt(0.f)),Abs(lane.centerAt(1.f)))-TransportCrossSection::kIslandOffset)<.01f;
 	}
 
 	int stopDirection(const TrackNode& node, const TrackEdge& edge, bool forward)
@@ -300,13 +301,17 @@ namespace RailwaySite
 				previous = part->id;
 				next = part->nodeA==next ? part->nodeB : part->nodeA;
 			}
+			const bool fan = TransportCrossSection::stationFan(*edge);
+			const float atStation = edge->nodeA==node.id ? 0.f : 1.f;
+			if (fan && edge->length<TransportCrossSection::kStationStraight+TransportCrossSection::kFanLength) { return false; }
 			int seen = 0;
 			for (const auto& lane : edge->lanes)
 			{
-				const float x = lane.centerAt(0.f);
+				const float x = lane.centerAt(atStation);
+				const float opposite = fan ? (x<0 ? -.5f : .5f)*TransportCrossSection::kTrackSpacing : x;
 				const float delta = Abs(x)-TransportCrossSection::kIslandOffset;
 				if (lane.type!=LaneType::Rail || lane.bidirectional || lane.dir!=(x<0 ? LaneDir::Forward : LaneDir::Backward)
-					|| Abs(x-lane.centerAt(1.f))>.01f || (Abs(delta)>.01f && Abs(delta-TransportCrossSection::kTrackSpacing)>.01f))
+					|| Abs(opposite-lane.centerAt(1.f-atStation))>.01f || (Abs(delta)>.01f && Abs(delta-TransportCrossSection::kTrackSpacing)>.01f))
 				{ return false; }
 				seen |= 1 << ((x<0 ? 0 : 2) + (delta>1.f ? 1 : 0));
 			}
@@ -652,6 +657,141 @@ namespace RailwaySite
 		Vec3 entrance = layout.frame.point(hall.left-4.3,0,hall.gateZ);
 		entrance.y = world.sampleHeight(static_cast<float>(entrance.x),static_cast<float>(entrance.z));
 		return entrance;
+	}
+
+	/// @brief 地上の直線複線を両側まとめて広げる。ホームと分岐器を一閉塞に収める。
+	bool fitIslandApproaches(TrainNetwork& network, const World& world, int station)
+	{
+		using namespace TransportCrossSection;
+		const auto* node = network.getNode(station);
+		if (!node || !node->isPassengerStation() || node->stationKind==StationKind::Underground
+			|| node->concourse || node->forecourt || node->edgeIds.size()!=2) { return false; }
+		auto& roads = network.infrastructure();
+		const auto frame = stationFrame(network,station);
+		if (!frame) { return false; }
+		Array<TrackEdge> proposed;
+		for (const int id : node->edgeIds)
+		{
+			const auto* edge = network.getEdge(id);
+			if (!edge || edge->length<kStationStraight+kFanLength || edge->useElevation || edge->tunnel
+				|| edge->depotTrack || edge->lanes.size()!=2 || edge->parts.size()!=1 || !edge->isRoadbedBuilt()) { return false; }
+			const bool wideA = edge->nodeA==station;
+			const int far = wideA ? edge->nodeB : edge->nodeA;
+			const auto* joint = network.getNode(far);
+			if (!joint || joint->type!=TrackNodeType::Joint || joint->edgeIds.size()!=2) { return false; }
+			const auto* main = network.getEdge(joint->edgeIds[0]==id ? joint->edgeIds[1] : joint->edgeIds[0]);
+			if (!main || main->lanes.size()!=2 || main->depotTrack) { return false; }
+			const auto curve = network.getBezier(id);
+			const auto beyond = network.getBezier(main->id);
+			if (!curve || !beyond) { return false; }
+			const Vec3 axis = frame->along * (id==Min(node->edgeIds[0],node->edgeIds[1]) ? 1. : -1.);
+			const auto aligned = [&](Vec3 tangent)
+			{
+				tangent.y = 0;
+				return tangent.normalized().dot(axis)>.99999;
+			};
+			const bool onward = main->nodeA==far;
+			if (!aligned(beyond->tangentAt(onward ? 0.f : beyond->totalLength)*(onward ? 1. : -1.))) { return false; }
+			for (int sample=0; sample<=16; ++sample)
+			{
+				if (!aligned(curve->tangentAt(curve->totalLength*sample/16.f)*(wideA ? 1. : -1.))) { return false; }
+			}
+			for (const auto* section : {edge,main})
+			{
+				for (const bool forward : {true,false})
+				{
+					const int index = railLane(*section,forward);
+					if (index<0) { return false; }
+					const auto& lane = section->lanes[index];
+					if (lane.bidirectional || lane.reservedBy>=0 || Abs(travelOffset(lane,forward,true)+kTrackSpacing*.5f)>.01f
+						|| Abs(travelOffset(lane,forward,false)+kTrackSpacing*.5f)>.01f) { return false; }
+				}
+			}
+			TrackEdge candidate = *edge;
+			RailProfile profile{RailTracks::Quadruple};
+			profile.island = true;
+			railway(candidate,profile);
+			candidate.parts.front().defId = edge->parts.front().defId;
+			for (auto& lane : candidate.lanes)
+			{
+				const auto& source = edge->lanes[railLane(*edge,lane.dir==LaneDir::Forward)];
+				lane.sleeper = source.sleeper;
+				lane.railCondition = source.railCondition;
+				(wideA ? lane.offsetB_L : lane.offsetA_L) = source.offsetA_L;
+				(wideA ? lane.offsetB_R : lane.offsetA_R) = source.offsetA_R;
+			}
+			proposed << std::move(candidate);
+		}
+		if (reachableStreets(roads,*frame)<=0) { return false; }
+		const ParcelRoadIndex occupied{roads,true,false};
+		const double reach = Max(proposed[0].length,proposed[1].length);
+		const auto yard = rectangle(*frame,-21,21,-kStationStraight,kStationStraight);
+		const auto trackSpace = rectangle(*frame,-12,12,-reach,reach);
+		for (const auto& other : network.edges())
+		{
+			if (node->edgeIds.contains(other.id)) { continue; }
+			const auto curve = network.getBezier(other.id);
+			if (!curve || curve->positionAt(0).distanceFrom(frame->origin)>reach+other.length+40.) { continue; }
+			bool conflict = false;
+			ParcelRoadGeometry::forEachRibbon(other,*curve,[&](const ParcelGeometry::Quad& ribbon)
+			{
+				const bool adjoining = node->edgeIds.any([&](int id)
+				{
+					const auto& approach = *network.getEdge(id);
+					const int joint = approach.nodeA==station ? approach.nodeB : approach.nodeA;
+					return other.nodeA==joint || other.nodeB==joint;
+				});
+				conflict |= ParcelGeometry::overlaps(ribbon,yard) || (!adjoining && ParcelGeometry::overlaps(ribbon,trackSpace));
+			});
+			if (conflict) { return false; }
+		}
+		const int last = WORLD_CHUNKS*ZONE_CELLS-1;
+		const int limit = static_cast<int>((reach+100)/16)+1;
+		const int cx = static_cast<int>(frame->origin.x/16), cz = static_cast<int>(frame->origin.z/16);
+		for (int z=Max(0,cz-limit); z<=Min(last,cz+limit); ++z)
+		for (int x=Max(0,cx-limit); x<=Min(last,cx+limit); ++x)
+		{
+			const auto* chunk = world.getChunk({x/ZONE_CELLS,z/ZONE_CELLS});
+			if (!chunk) { continue; }
+			const auto& building = chunk->buildingGrid[{x%ZONE_CELLS,z%ZONE_CELLS}];
+			if (building.type==BuildingType::None) { continue; }
+			const auto lot = ParcelGeometry::footprint({(x+.5)*16+building.offsetX,(z+.5)*16+building.offsetZ},
+				buildingFootprintXZ(building.type)*.5,building.angle);
+			if (ParcelGeometry::overlaps(lot,yard) || ParcelGeometry::overlaps(lot,trackSpace)) { return false; }
+		}
+		for (const auto& edge : proposed)
+		{
+			const auto curve = *network.getBezier(edge.id);
+			const bool fromA = edge.nodeA==station;
+			const int steps = static_cast<int>(Ceil(edge.length/4.));
+			for (int i=0; i<steps; ++i)
+			{
+				const float arc = edge.length*i/steps;
+				const Vec3 a = curve.positionAt(fromA ? arc : edge.length-arc);
+				const Vec3 b = curve.positionAt(fromA ? edge.length*(i+1)/steps : edge.length*(steps-i-1)/steps);
+				const Vec3 half = frame->right*(arc<kStationStraight ? 21. : 12.);
+				if (occupied.overlaps({(a-half).xz(),(a+half).xz(),(b+half).xz(),(b-half).xz()})) { return false; }
+				for (const double side : {-1.,-.5,0.,.5,1.})
+				{
+					const Vec3 p = a+half*side;
+					const double y = world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
+					if (Abs(p.y-y)>1.5 || y<=world.waterPlanningHeight(p.x,p.z)+1 || !outsideLevee(world,p)) { return false; }
+				}
+			}
+		}
+		for (auto& edge : proposed) { std::swap(*network.getEdge(edge.id),edge); }
+		if (!islandStation(network,*node))
+		{
+			for (auto& edge : proposed) { std::swap(*network.getEdge(edge.id),edge); }
+			return false;
+		}
+		for (const int id : {station,proposed[0].nodeA==station ? proposed[0].nodeB : proposed[0].nodeA,
+			proposed[1].nodeA==station ? proposed[1].nodeB : proposed[1].nodeA})
+		{
+			roads.updateNodeCutoffs(id);
+			roads.rebuildLaneConnections(id);
+		}
+		return true;
 	}
 
 	int prepareConcourses(TrainNetwork& network,const World& world,const RoadNetwork& roads)

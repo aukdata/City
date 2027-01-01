@@ -156,8 +156,20 @@ Optional<int> TrainNetwork::availableLane(int edgeId, int trainId, bool forward,
 		return none;
 	};
 	const auto atA = alongPlatform(edge->nodeA), atB = alongPlatform(edge->nodeB);
+	const bool fan = TransportCrossSection::stationFan(*edge);
+	if (fan)
+	{
+		// 分岐器から車尾が抜けるまで、合流する同方向の他進路も鎖錠する。
+		const LaneDir direction = forward ? LaneDir::Forward : LaneDir::Backward;
+		for (const auto& lane : edge->lanes)
+		{
+			if (lane.dir==direction && lane.reservedBy>=0 && lane.reservedBy!=trainId) { return none; }
+		}
+	}
 	const auto usable = [&](int index)
 	{
+		if (fan && offset && Abs(TransportCrossSection::travelOffset(edge->lanes[index],forward,false)-*offset)>.01f
+			&& !(forward ? atA : atB)) { return false; }
 		return (!atA || (*atA ? RailwaySite::innerLane(*edge,index) : besidePlatform(*edge,index,0.f)))
 			&& (!atB || (*atB ? RailwaySite::innerLane(*edge,index) : besidePlatform(*edge,index,1.f)));
 	};
