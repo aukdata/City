@@ -7,6 +7,22 @@ struct CubicBezier;
 
 namespace RoadGeometry
 {
+	/// @brief 交差点を除いた区間に均等配分する電柱の位置。両端に半径間を残す。
+	struct PoleSpacing
+	{
+		int count;
+		float start,interval;
+		[[nodiscard]] float arc(int index) const { return start+(index+.5f)*interval; }
+	};
+
+	inline PoleSpacing poleSpacing(float start,float end,float pitch)
+	{
+		const float length=end-start;
+		if (length<Max(9.f,pitch*.40f)) { return {}; }
+		const int count=Max(1,static_cast<int>(Ceil((length-7.f)/Max(pitch,4.f))));
+		return {count,start,length/count};
+	}
+
 	/// @brief 信号柱の道路上の配置。高さを地形へ合わせる処理は描画側が受け持つ。
 	struct SignalAnchor
 	{

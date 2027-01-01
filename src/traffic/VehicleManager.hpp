@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "Vehicle.hpp"
 class World;
+class PedestrianManager;
 #include "TrafficLight.hpp"
 #include "LaneVehicleIndex.hpp"
 #include "BuildingAccess.hpp"
@@ -22,6 +23,11 @@ public:
 	void init(const SimGraph& simGraph, const RoadNetwork& network, const World* world = nullptr);
 	const BuildingAccessIndex& buildingAccess() const { return m_buildingAccess; }
 
+	/// @brief 市内の通常交通と市外行きの車に共通の車室管理を接続する。
+	void useParking(PedestrianManager& parking) { m_origins=&parking; }
+	bool reserveExit(const Vehicle& car,const SimGraph& graph,float gateArc);
+	void releaseExit(int id) { m_lotExits.erase(id); }
+	bool joinFromLot(Vehicle& car,const SimGraph& graph);
 	/// @brief ネットワーク変更通知
 	void onNetworkChanged(const SimGraph& simGraph, const RoadNetwork& network,
 	                      const NetworkChangeContext& context);
@@ -159,6 +165,9 @@ public:
 
 private:
 	Array<Vehicle> m_vehicles;
+	PedestrianManager* m_origins=nullptr;
+	HashTable<int,std::array<Vehicle,2>> m_lotExits; ///< 門の前から合流完了点までの車線を予約。
+	bool dispatch(VehicleType type,const SimGraph& graph,bool local,const OutsideConnections::Connection* exit=nullptr);
 	Array<PassengerArrival> m_passengerArrivals;
 	HashSet<int64> m_busyParking;
 	HashTable<int,StationTrip> m_busReturns;

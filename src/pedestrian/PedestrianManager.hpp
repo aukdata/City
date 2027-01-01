@@ -72,9 +72,14 @@ public:
 		int lotArrivals=0, lotDepartures=0, lotParked=0;
 		double updateMs = 0;
 	};
+	void setRoadParts(const RoadPartRegistry& registry) { m_walk.setRoadParts(registry); }
 	void initialize(const World& world, const RoadNetwork& roads, const BuildingAccessIndex& access,
 		const TrainNetwork& trains, int population = -1);
 	void invalidate() { m_dirty = true; }
+	/// @brief 敷地の空き車室・荷さばき枠を検索し、出庫が終わるまで予約する。
+	const ParkingSpace* departureBay(VehicleType type,const HashSet<int>* nearby);
+	void queueDeparture(Vehicle car,int64 key);
+	int departures(bool outside) const { return outside ? m_outboundCount : static_cast<int>(m_departures.size())-m_outboundCount; }
 	/// @brief 車道を離れた構内走行中・駐車中の車を道路上の車両と一緒に描画する。
 	void appendParkingCars(Array<Vehicle>& visible) const;
 	void update(double dt, Vec3 camera, const World& world, const RoadNetwork& roads, const SimGraph& graph,
@@ -130,6 +135,14 @@ private:
 		GarageState state=GarageState::Parked;
 		double distance=0;
 	};
+	struct Departure { Vehicle car; double remaining, ready; };
+	HashTable<int64,Departure> m_departures;
+	HashTable<int64,double> m_nextDispatch; ///< 同じ車室から続けて背景車を出さない。入庫や月極契約は妨げない。
+	std::array<Array<int64>,3> m_origins;
+	HashSet<int64> m_departingLots;
+	int m_outboundCount=0;
+	void moveDepartures(VehicleManager& vehicles,const SimGraph& graph);
+	bool occupied(int64 key) const { return m_spaceOwners.contains(key) || m_leasedSpaces.contains(key) || m_departures.contains(key); }
 	bool m_garagesDirty=true;
 	HashTable<int64,HomeCar> m_homeCars;
 	HashSet<int64> m_leasedSpaces;

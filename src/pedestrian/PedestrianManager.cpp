@@ -187,6 +187,7 @@ void PedestrianManager::initialize(const World& world, const RoadNetwork& roads,
 	m_busSigns.clear();
 	m_homeCars.clear();
 	m_leasedSpaces.clear();
+	m_departures.clear(); m_nextDispatch.clear(); m_departingLots.clear(); m_outboundCount=0;
 	m_movingLots.clear();
 	m_stats = {};
 	m_now = 0;
@@ -319,6 +320,7 @@ int PedestrianManager::parkRideOrigin(size_t source) const
 void PedestrianManager::indexStreetParking()
 {
 	m_lotSpaces.clear();
+	for (auto& keys : m_origins) { keys.clear(); }
 	m_shoppingSites.clear();
 	m_stationShops.clear();
 	m_nearLots.clear();
@@ -341,9 +343,15 @@ void PedestrianManager::indexStreetParking()
 	for (const auto& [key,space] : m_walk.spaces())
 	{
 		if (space.lot < 0) { continue; }
+		if (space.exitPath.size()>=2 && space.walkGate>=0)
+		{
+			m_origins[space.loadingLength>13 ? 2 : (space.loadingLength>0 ? 1 : 0)] << key;
+		}
+		if (space.loadingLength>0) { continue; }
 		m_lotSpaces[space.lot] << key;
 		++count;
 	}
+	DBG_LOG(U"[LotOrigins] cars={} delivery={} large={}"_fmt(m_origins[0].size(),m_origins[1].size(),m_origins[2].size()));
 	for (auto& [lot,keys] : m_lotSpaces)
 	{
 		keys.sort();
@@ -561,8 +569,8 @@ void PedestrianManager::chooseTrip(Pedestrian& person)
 	size_t destination = local[random() % local.size()];
 	const uint32 preference = random() % 100;
 	const auto car=m_homeCars.find(person.garageKey(person.origin));
-	const bool canDrive=m_carsEnabled && (car==m_homeCars.end() ||
-		(person.residence==person.origin && car->second.state==GarageState::Parked));
+	const bool canDrive=m_carsEnabled && car!=m_homeCars.end() &&
+		person.residence==person.origin && car->second.state==GarageState::Parked;
 	if (canDrive && preference<18 && chooseRailTrip(person,*source,true)) { return; }
 	if (canDrive && preference>=28 && preference<55 && chooseShoppingTrip(person,component)) { return; }
 	if (preference<28 && chooseRailTrip(person,*source,false)) { return; }
@@ -577,7 +585,7 @@ void PedestrianManager::chooseTrip(Pedestrian& person)
 				continue;
 			}
 			const double distance = person.position.distanceFromSq(m_walk.sites()[candidate].entrance);
-			if (canDrive && preference < 55 && m_nearParking[*source] >= 0 && m_nearParking[candidate] >= 0 &&
+			if (canDrive && preference < 55 && !m_nearLots[candidate].isEmpty() && m_nearParking[*source] >= 0 && m_nearParking[candidate] >= 0 &&
 				m_nearParking[*source] != m_nearParking[candidate] && distance > Square(300.0))
 			{
 				destination = candidate;
@@ -627,7 +635,7 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 	if (m_carsEnabled) { updateGarages(vehicles); }
 	transfers(vehicles, graph, roads, trains);
 	updateParking(vehicles,graph,roads);
-	if (m_carsEnabled) { updateRestStops(vehicles,graph,roads,world); }
+	if (m_carsEnabled) { moveDepartures(vehicles,graph); updateRestStops(vehicles,graph,roads,world); }
 	m_busyCrossings.clear();
 	m_busyJunctions.clear();
 	for (const auto& vehicle : vehicles.vehicles())

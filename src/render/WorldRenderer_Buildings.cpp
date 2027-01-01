@@ -531,9 +531,9 @@ namespace
 			{
 				const Vec2 front = layout.bayMouth(i);
 				const Vec2 line = front + along * (length * .5) - across * (layout.pitch * .5);
-				place(102, line, .055f, 5.f, .012f, .09f);
-				if (i+1 == stalls) { place(102, line + across * layout.pitch, .055f, 5.f, .012f, .09f); }
-				place(123, front + along * (length - .85), .125f, .16f, .16f, 1.5f);
+				place(102, line, .055f, static_cast<float>(length-.5), .012f, .09f);
+				if (i+1 == stalls) { place(102, line + across * layout.pitch, .055f, static_cast<float>(length-.5), .012f, .09f); }
+				place(123, front + along * (length - (layout.loading ? .36 : .85)), .125f, .16f, .16f, 1.5f);
 			}
 			return;
 		}
@@ -1935,6 +1935,7 @@ namespace
 		const Vec2 inward{ -Sin(building.angle), Cos(building.angle) };
 		const Vec2 along{ inward.y, -inward.x };
 		const double half = building.depth() * 0.5;
+		const auto customerLots = ParkingLayout::customerLots(building,center,patch);
 		Array<Vec2> outline = patch.polygon;
 		UrbanParcel::normalize(outline);
 		const Polygon shape{ outline };
@@ -2209,7 +2210,7 @@ namespace
 				}
 			}
 		}
-		else if (patch.type == LandPatchType::GardenSoil)
+		else if (patch.type == LandPatchType::GardenSoil && customerLots.isEmpty())
 		{
 			appendBoundary(123, 0.60f, 0.12f);
 			for (int index = 0; groups.planting && index < 4; ++index)
@@ -2301,38 +2302,35 @@ namespace
 			}
 			return;
 		}
+		// 乗降に使う車室だけを描く。砂利敷きの敷地では車路と駐車列だけを舗装する。
+		if (groups.surfaces)
+		{
+			for (const auto& lot : customerLots)
+			{
+				if (patch.type != LandPatchType::ParcelAsphalt)
+				{
+					LandPatch pad = patch;
+					pad.type = LandPatchType::ParcelAsphalt;
+					pad.elevationOffset += .012f;
+					pad.polygon = lot.outline();
+					if (lot.sideGate)
+					{
+						const Vec2 gate = lot.gate(), offset = lot.along * ParkingLayout::kGateHalf;
+						const Vec2 turn = gate + lot.entranceDirection() * lot.approach;
+						const Vec2 far = lot.entranceDirection() * lot.width;
+						const Vec2 end = lot.mouth + lot.along*lot.length - far*.5;
+						pad.polygon = {gate-offset,gate+offset,turn+offset,end,end+far,turn-offset+far};
+					}
+					appendLandPatchSurface(groups[119],world,pad,roadMasks);
+				}
+				appendParkingStalls(groups,world,patch,roadMasks,lot);
+			}
+		}
 		if (building.type == BuildingType::Shop || building.type == BuildingType::Office || building.type == BuildingType::Factory)
 		{
-			const double back=half;
-			// 店の正面から裏の車室まで側方の車路が連続する場合だけ描く。
-			const auto access = [&](double side)
-			{
-				const Vec2 entry=center+along*(side*(half+1.85));
-				for (double d = -half + 1.75; d < back + 2.5; d += 1.)
-				{
-					if (!fits(entry + inward * d, 1.75)) { return false; }
-				}
-				return fits(entry + inward * (back + 2.5), 1.75);
-			};
-			const bool through = access(1.) || access(-1.);
+			if (customerLots.any([](const ParkingLayout& lot){ return lot.loading; })) { return; }
+			const bool through = customerLots.any([](const ParkingLayout& lot) { return !!lot.sideGate; });
 			const uint32 seed = cellVisualHash(chunk.coord, col, row, patch.materialVariant);
-			if (groups.surfaces)
-			{
-				const auto place = [&](int material, Vec2 pos, float lift, float x, float y, float z)
-				{
-					appendRotatedBox(groups[material], static_cast<float>(pos.x),
-						world.sampleHeight(static_cast<float>(pos.x),static_cast<float>(pos.y)) + lift,
-						static_cast<float>(pos.y), x, y, z, building.angle);
-				};
-				const int bays=through ? 4 : 0;
-				for (int i = 0; i < bays; ++i)
-				{
-					const Vec2 spot = center + inward * (back + 7.5) + along * ((i - (bays-1)*.5) * 2.55);
-					if (!fits(spot, 2.9) || !fits(spot - inward * 4.5, 2.1)) { continue; }
-					for (const double side : {-1.,1.}) { place(102, spot + along * (side * 1.23), .055f, .09f, .012f, 4.8f); }
-					place(123, spot + inward * 1.68, .13f, 1.5f, .17f, .16f);
-				}
-			}
 			// 道路と反対側の敷地境界に植え込みを残す。駐車列のある店はその奥に限定する。
 			if (!groups.planting || seed % 4u == 0) { return; }
 			const double depth = through ? 13.5 : 5.;
@@ -2340,7 +2338,7 @@ namespace
 			{
 				const uint32 variation = seed + (side > 0 ? 31u : 0u);
 				const double width = 3.3 + (variation % 9u) * .23;
-				const Vec2 tree = center + inward * (back + depth) + along * (side * half * .65);
+				const Vec2 tree = center + inward * (half + depth) + along * (side * half * .65);
 				if (!fits(tree, TreeGeometry::horizontalClearance(width))) { continue; }
 				appendLandscapeTree(groups, tree, world.sampleHeight(static_cast<float>(tree.x),static_cast<float>(tree.y)),
 					variation, width, width * 1.64, false);

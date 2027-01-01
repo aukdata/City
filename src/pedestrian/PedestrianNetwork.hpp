@@ -3,6 +3,8 @@
 #include "../railway/TrainNetwork.hpp"
 #include "../road/CrosswalkSurface.hpp"
 
+class RoadPartRegistry;
+
 /// @brief 徒歩の目的地。車道上の発着点と敷地の出入口を区別する。
 struct PedestrianSite
 {
@@ -38,6 +40,8 @@ struct ParkingSpace
 	Array<Vec3> exitPath; ///< 出庫先の車線から車室まで。出庫時は逆順にたどる。
 	double exitLength=0;
 	size_t reverseEnd=0; ///< 出庫時に後退から前進へ切り替える経路上の点。0 は連続した従来の出庫。
+	float gateArc=0; ///< 出庫中、後続車を止めておく門前の位置。
+	double loadingLength=0; ///< 荷さばき枠の有効長。0 は通常の駐車区画。
 	bool leaseable=false; ///< 住宅が月極で確保できる車室。駅・店舗の専用駐車場は除く。
 	bool direct=false; ///< 間口の小さな車室では進入した経路を後退して道路へ戻る。
 	BuildingAccessPoint road{};
@@ -48,6 +52,7 @@ struct ParkingSpace
 class PedestrianNetwork
 {
 public:
+	void setRoadParts(const RoadPartRegistry& registry);
 	struct Node
 	{
 		Vec3 position;
@@ -86,6 +91,7 @@ public:
 	[[nodiscard]] int lastExpansions() const { return m_lastExpansions; }
 
 private:
+	HashTable<String,float> m_repeatPitch;
 	struct Shape
 	{
 		CubicBezier curve;

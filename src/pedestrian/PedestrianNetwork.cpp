@@ -1,11 +1,19 @@
 ﻿#include "PedestrianNetwork.hpp"
 #include "SeparatedCrossings.hpp"
+#include "../road/RoadGeometry.hpp"
+#include "../road/RoadPartRegistry.hpp"
 #include "../road/RoadMarkingGenerator.hpp"
 #include "../road/RoadPlanDraft.hpp"
 #include "../railway/RailwaySite.hpp"
 #include "../world/ParkingLayout.hpp"
 #include "../world/HomeDriveway.hpp"
 #include <queue>
+
+void PedestrianNetwork::setRoadParts(const RoadPartRegistry& registry)
+{
+	m_repeatPitch.clear();
+	for (const auto& id : registry.defIds()) { m_repeatPitch.emplace(id,registry.get(id).repeatSpacing); }
+}
 
 namespace
 {
@@ -223,56 +231,60 @@ void PedestrianNetwork::rebuild(
 				}
 				continue;
 			}
+			Array<ParkingLayout> lots;
 			if (patch.sourceParcelKey>=0 && patch.polygon.size()>=3)
 			{
 				const Point cell{static_cast<int>(patch.sourceParcelKey&255),static_cast<int>((patch.sourceParcelKey>>8)&255)};
 				if (cell.x>=ZONE_CELLS || cell.y>=ZONE_CELLS) { continue; }
 				const auto& house=chunk->buildingGrid[cell];
 				const Vec2 center=ZoneGrid::cellCenterXZ(coord,cell.x,cell.y)+Vec2{house.offsetX,house.offsetZ};
+				lots = ParkingLayout::customerLots(house,center,patch);
 				if (const auto drive=HomeDriveway::from(house,center,patch))
 				{
 					const int64 key=static_cast<int64>(coord.x+coord.y*WORLD_CHUNKS)*ZONE_CELLS*ZONE_CELLS+cell.y*ZONE_CELLS+cell.x;
 					homes.emplace(key,*drive);
 				}
 			}
-			const auto layout = ParkingLayout::from(*chunk, patch);
-			if (!layout) { continue; }
-			int edgeId;
-			float arc;
-			if (patch.type == LandPatchType::OpenParking)
+			if (const auto layout = ParkingLayout::from(*chunk, patch)) { lots << *layout; }
+			for (const auto& layout : lots)
 			{
-				const Vec2 gate = layout->gate();
-				const auto road = streets.find(roads,{gate.x,0,gate.y},24.,Math::Inf,false);
-				if (!road.edgeId) { continue; }
-				edgeId = *road.edgeId;
+				int edgeId;
+				float arc;
+				if (patch.type == LandPatchType::OpenParking)
+				{
+					const Vec2 gate = layout.gate();
+					const auto road = streets.find(roads,{gate.x,0,gate.y},24.,Math::Inf,false);
+					if (!road.edgeId) { continue; }
+					edgeId = *road.edgeId;
+					const auto curve = roads.getBezier(edgeId);
+					if (!curve) { continue; }
+					const float sample = road.curveT * CubicBezier::SAMPLES;
+					const int index = Min(CubicBezier::SAMPLES-1,static_cast<int>(sample));
+					arc = Math::Lerp(curve->arcTable[index],curve->arcTable[index+1],sample-index);
+				}
+				else
+				{
+					const auto& b = chunk->buildingGrid[{static_cast<int>(patch.sourceParcelKey & 255), static_cast<int>((patch.sourceParcelKey >> 8) & 255)}];
+					edgeId = b.edgeId;
+					const auto curve = roads.getBezier(edgeId);
+					if (!curve) { continue; }
+					arc = b.edgeT * curve->totalLength;
+					arc += static_cast<float>((layout.gate()-curve->positionAt(arc).xz()).dot(curve->tangentAt(arc).xz()));
+					arc = Clamp(arc,0.f,curve->totalLength);
+				}
+				const auto* edge = roads.getEdge(edgeId);
 				const auto curve = roads.getBezier(edgeId);
-				if (!curve) { continue; }
-				const float sample = road.curveT * CubicBezier::SAMPLES;
-				const int index = Min(CubicBezier::SAMPLES-1,static_cast<int>(sample));
-				arc = Math::Lerp(curve->arcTable[index],curve->arcTable[index+1],sample-index);
+				if (!edge || !curve || edge->useElevation || edge->tunnel || !edge->hasRoadLanes()) { continue; }
+				if (arc < edge->cutoffA || arc > curve->totalLength-edge->cutoffB) { continue; }
+				const Vec2 right = tangentToRight(curve->tangentAt(arc)).xz();
+				const Vec2 delta = layout.gate() - curve->positionAt(arc).xz();
+				if (Abs(right.dot(layout.entranceDirection())) < .94 || delta.dot(layout.entranceDirection()) < 0
+					|| delta.length() > edge->totalWidth()*.5 + (patch.type == LandPatchType::OpenParking ? 2. : 12.)) { continue; }
+				// 落成順・チャンク内の配列順に依存せず、再構築後も同じ車室を参照する。
+				const int64 key = (int64{1} << 62) | (static_cast<int64>(Round(layout.mouth.x*100)) << 32)
+					| (static_cast<int64>(Round(layout.mouth.y*100)) << 8);
+				driveways[edgeId] << Driveway{layout, key, arc, delta.dot(right) < 0 ? 0 : 1, patch.type==LandPatchType::OpenParking};
 			}
-			else
-			{
-				const auto& b = chunk->buildingGrid[{static_cast<int>(patch.sourceParcelKey & 255), static_cast<int>((patch.sourceParcelKey >> 8) & 255)}];
-				edgeId = b.edgeId;
-				const auto curve = roads.getBezier(edgeId);
-				if (!curve) { continue; }
-				arc = b.edgeT * curve->totalLength;
-				arc += static_cast<float>((layout->gate()-curve->positionAt(arc).xz()).dot(curve->tangentAt(arc).xz()));
-				arc = Clamp(arc,0.f,curve->totalLength);
-			}
-			const auto* edge = roads.getEdge(edgeId);
-			const auto curve = roads.getBezier(edgeId);
-			if (!edge || !curve || edge->useElevation || edge->tunnel || !edge->hasRoadLanes()) { continue; }
-			if (arc < edge->cutoffA || arc > curve->totalLength-edge->cutoffB) { continue; }
-			const Vec2 right = tangentToRight(curve->tangentAt(arc)).xz();
-			const Vec2 delta = layout->gate() - curve->positionAt(arc).xz();
-			if (Abs(right.dot(layout->entranceDirection())) < .94 || delta.dot(layout->entranceDirection()) < 0
-				|| delta.length() > edge->totalWidth()*.5 + (patch.type == LandPatchType::OpenParking ? 2. : 12.)) { continue; }
-			// 落成順・チャンク内の配列順に依存せず、再構築後も同じ車室を参照する。
-			const int64 key = (int64{1} << 62) | (static_cast<int64>(Round(layout->mouth.x*100)) << 32)
-				| (static_cast<int64>(Round(layout->mouth.y*100)) << 8);
-			driveways[edgeId] << Driveway{*layout, key, arc, delta.dot(right) < 0 ? 0 : 1, patch.type==LandPatchType::OpenParking};
 		}
 	}
 	m_siteIndices.clear();
@@ -474,13 +486,13 @@ void PedestrianNetwork::rebuild(
 						Vec3 center{chunk->coord.x * CHUNK_SIZE + (cell % ZONE_CELLS + .5) * kCell + building.offsetX,
 							position.y,
 							chunk->coord.y * CHUNK_SIZE + (cell / ZONE_CELLS + .5) * kCell + building.offsetZ};
-						const Vec3 toward = position - center;
-						const double distance = toward.length();
-						const Vec3 entrance =
-							distance > .1
-								? center +
-									  toward * (Min(distance, building.depth() * .5 + .2) / distance)
-								: center;
+						// 道路への投影点が斜めでも、玄関は道路に面した正面の外に置く。
+						const Vec3 outward{Sin(building.angle),0,-Cos(building.angle)};
+						const Vec3 toward=position-center;
+						const double sign=(outward.dot(toward)>=0 ? 1. : -1.);
+						Vec3 entrance=center+outward*(sign*(building.depth()*.5+.25));
+						if ((position-entrance).dot(outward)*sign<0) { entrance=position; }
+						entrance.y=world.sampleHeight(static_cast<float>(entrance.x),static_cast<float>(entrance.z))+.12;
 						const int siteNode = addNode(entrance);
 						addLink({node, siteNode});
 						m_siteIndices[point.buildingKey] = m_sites.size();
@@ -1010,6 +1022,24 @@ void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge,
 		if (gap < closest) { lane = i; closest = gap; }
 	}
 	if (lane < 0) { return; }
+	// 乗り入れ口を横切る電柱・街灯があるときは、柱を消さず別の車室を使う。
+	const auto clearGate=[&](float at,double width)
+	{
+		for (const auto& part : edge.parts)
+		{
+			if (part.type!=RoadPartType::UtilityPole || part.build!=BuildState::Built
+				|| part.placement!=RoadPartPlacement::RepeatAlongEdge || (part.offsetL()+part.offsetR())*lateral<0) { continue; }
+			const auto def=m_repeatPitch.find(part.defId);
+			const float pitch=part.useDefinitionRepeatSpacing && def!=m_repeatPitch.end() ? def->second : part.repeatSpacing;
+			const auto poles=RoadGeometry::poleSpacing(Max(0.f,edge.cutoffA-.1f),
+				curve.totalLength-Max(0.f,edge.cutoffB-.1f),pitch);
+			if (!poles.count) { continue; }
+			const int i=Clamp(static_cast<int>((at-poles.start)/poles.interval),0,poles.count-1);
+			if (Abs(poles.arc(i)-at)<width*.5+.35) { return false; }
+		}
+		return true;
+	};
+	if (!layout.direct() && !clearGate(arc,3.5)) { return; }
 	const float direction = edge.lanes[lane].dir == LaneDir::Forward ? 1.f : -1.f;
 	const auto lanePoint = [&](float distance)
 	{
@@ -1034,17 +1064,29 @@ void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge,
 			const float center = arc + static_cast<float>(orient * (front-layout.mouth).dot(layout.across));
 			const float start = Clamp(center-direction*3.2f,edge.cutoffA,curve.totalLength-edge.cutoffB);
 			const Vec2 spot = front + layout.along * (layout.length * .5);
-			const Vec2 nose=spot-layout.along*2.32;
+			const double reach=layout.loading ? (layout.length>10 ? 6.1 : 3.15) : 2.32;
+			const double halfWidth=layout.loading ? 1.35 : .91;
+			if (!clearGate(center,layout.loading ? layout.pitch : 2.45)) { continue; }
+			const Vec2 nose=spot-layout.along*reach;
+			if (layout.loading && (!streetClear(nose+layout.across*halfWidth) || !streetClear(nose-layout.across*halfWidth)
+				|| !streetClear(spot+layout.along*reach+layout.across*halfWidth)
+				|| !streetClear(spot+layout.along*reach-layout.across*halfWidth))) { continue; }
 			if (!streetClear(nose+layout.across*.91) || !streetClear(nose-layout.across*.91)) { continue; }
 			ParkingSpace space;
 			space.key = lot + i + 1;
 			space.lot = lot;
 			space.direct = true;
+			space.gateArc=center;
+			space.loadingLength = layout.loading ? layout.length : 0.;
 			space.leaseable = openLot;
 			space.road = {space.key,edge.id,lane,start,lanePoint(start),BuildingType::Parking};
 			space.exit = space.road;
 			makeDrivePath({ground(lanePoint(start)),ground(lanePoint(center)),ground(front),ground(spot)},space.path,space.length);
-			space.exitLength = space.length;
+			const float out=center+direction*static_cast<float>(reach+2.6);
+			if (out<edge.cutoffA+reach+1 || out>curve.totalLength-edge.cutoffB-reach-1) { continue; }
+			if (layout.loading && layout.length>10 && (edge.totalWidth()<9 || front.distanceFrom(lanePoint(center))<4.)) { continue; }
+			space.exit={space.key,edge.id,lane,out,lanePoint(out),BuildingType::Parking};
+			makeDrivePath({ground(lanePoint(out)),ground(lanePoint(center)),ground(front),ground(spot)},space.exitPath,space.exitLength);
 			const Vec2 walkSide = layout.across * (layout.pitch * .42);
 			space.node = addNode(ground(spot + walkSide));
 			const int path = addNode(ground(front + walkSide));
@@ -1079,6 +1121,7 @@ void PedestrianNetwork::connectParking(const World& world, const RoadEdge& edge,
 			space.leaseable=openLot && i>0 && use%100<68;
 			space.lot = lot;
 			space.road = {space.key,edge.id,lane,entryArc,lanePoint(entryArc),BuildingType::Parking};
+			space.gateArc=arc;
 			space.exit = {space.key,edge.id,lane,exitArc,lanePoint(exitArc),BuildingType::Parking};
 			const double depth = layout.approach + (i+.5)*layout.pitch;
 			const Vec2 spot = layout.stall(i,side);

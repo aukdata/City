@@ -11,6 +11,7 @@ struct ParkingLayout
 	int count;
 	bool single;
 	double pitch, rowOffset, aisle;
+	bool loading=false; ///< 店・工場・倉庫の搬入口。一般の駐車予約には使わない。
 	double approach = 0.; ///< 道路境界から奥の車室列までの専用通路の長さ [m]。
 
 	Optional<Vec2> sideGate; ///< 建物の脇を通って奥の車路へ直角に入る場合の道路側入口。
@@ -103,6 +104,108 @@ struct ParkingLayout
 			return none;
 		}
 		return ParkingLayout{ center - inward * (span * .5), inward, span, span };
+	}
+
+	/// @brief 店先の間口と店の脇から奥へ入れる車路を、白線・車・歩行者で共有する。
+	[[nodiscard]] static Array<ParkingLayout> customerLots(const Building& building, Vec2 center, const LandPatch& patch)
+	{
+		const auto type = building.type;
+		const bool industrial=type==BuildingType::Factory || type==BuildingType::IndustrialWarehouse || type==BuildingType::FactoryHall;
+		if (!industrial && type!=BuildingType::Shop && type!=BuildingType::NarrowShop && type!=BuildingType::Office) { return {}; }
+		if (building.edgeId < 0 || patch.polygon.size() < 3 || (patch.type != LandPatchType::ParcelAsphalt
+			&& patch.type != LandPatchType::ParcelGravel && patch.type != LandPatchType::GardenSoil)) { return {}; }
+
+		const Vec2 lateral{ Cos(building.angle), Sin(building.angle) }, inward{ -lateral.y, lateral.x };
+		const double half = building.frontage() * .5, back = building.depth() * .5 + .35;
+		const auto local = [&](Vec2 v) { return Vec2{ (v-center).dot(lateral), (v-center).dot(inward) }; };
+		const auto global = [&](double x, double z) { return center + lateral*x + inward*z; };
+		double front = Math::Inf, rear = -Math::Inf, extent = 0;
+		for (const Vec2 v : patch.polygon)
+		{
+			const Vec2 p = local(v);
+			front = Min(front, p.y);
+			rear = Max(rear, p.y);
+			extent = Max(extent, Abs(p.x));
+		}
+		// 道路側の敷地境界から始める。背後だけに余白のある旗竿地や隣地の切り欠きは使わない。
+		front += .12;
+		if (extent < half + 3.2 || front > -building.depth()*.5 || rear-front < kBayDepth) { return {}; }
+		const Array<Vec2> outline = patch.polygon.map(local);
+		const auto fits = [&](double a, double b, double z, double end)
+		{
+			const RectF area{ Min(a,b), z, Abs(a-b), end-z };
+			const Vec2 mid = area.center();
+			bool inside = false;
+			Vec2 prev = outline.back();
+			for (const Vec2 p : outline)
+			{
+				// 四隅が入っていても、凹な境界が車路を横切ることがある。
+				if (Line{prev,p}.intersects(area)) { return false; }
+				if ((prev.y > mid.y) != (p.y > mid.y) && mid.x < prev.x + (p.x-prev.x)*(mid.y-prev.y)/(p.y-prev.y))
+				{
+					inside = !inside;
+				}
+				prev = p;
+			}
+			return inside;
+		};
+
+		// 奥の列は一方の入口だけでまかなう。角の余白と車止めを含む長方形を二つとも敷地内に収める。
+		Optional<ParkingLayout> yard;
+		double entrance = 0;
+		const double span = Min(kSideCourtDepth, rear-back-.15);
+		if (!industrial && span >= 10.)
+		{
+			for (const double side : { -1., 1. })
+			{
+				const double x = side * (half + (side > 0 && type == BuildingType::Shop ? 2.7 : 2.1));
+				const double outer = x + side*kGateHalf;
+				if (!fits(x-side*kGateHalf,outer,front,back+.05)) { continue; }
+				for (int n = 2; n <= 8; ++n)
+				{
+					const double run = n*kBayWidth;
+					if (!fits(outer,x-side*(kTurnClearance+run),back,back+span)) { break; }
+					if (yard && yard->count >= n) { continue; }
+					const Vec2 start = global(x-side*kTurnClearance,back+span*.5);
+					ParkingLayout row{start,-side*lateral,run,span};
+					row.sideGate = global(x,front);
+					row.approach = back-front;
+					row.aisle = side*(span*.5-2.5);
+					row.count = n;
+					row.pitch = kBayWidth;
+					yard = row;
+					entrance = side;
+				}
+			}
+		}
+		Array<ParkingLayout> lots;
+		if (yard) { lots << *yard; }
+		// もう片側も独立して道路に出られれば使う。沿道店の正面右側はポール看板分を空ける。
+		for (const double side : { -1., 1. })
+		{
+			if (side == entrance) { continue; }
+			const double edge = side*(half + (side > 0 && type == BuildingType::Shop ? 1.05 : .35));
+			// 道路に正対した荷さばき枠を店の脇に取る。車体の全長に加え、前後端とミラーの余裕も敷地内に収める。
+			if (industrial || (side<0 && type==BuildingType::Shop))
+			{
+				const double depth=industrial && fits(edge,edge+side*5.,front,front+14.5) ? 14.5 : 8.;
+				const double width=depth>10 ? 5. : 4.;
+				if (fits(edge,edge+side*width,front,front+depth))
+				{
+					ParkingLayout dock{global(edge+side*width*.5,front),inward,depth,width};
+					dock.count=1; dock.pitch=width; dock.loading=true;
+					lots << dock;
+					continue;
+				}
+			}
+			for (const double width : { 5.6, 2.9 })
+			{
+				if (!fits(edge,edge+side*width,front,front+kBayDepth)) { continue; }
+				lots << ParkingLayout{global(edge+side*width*.5,front),inward,kBayDepth,width};
+				break;
+			}
+		}
+		return lots;
 	}
 
 	/// @brief 小間口は通路を設けず、道路に面した各車室から直接出入りする。

@@ -1,4 +1,5 @@
-﻿#include "PedestrianManager.hpp"
+﻿#include "../traffic/TrafficSpawn.hpp"
+#include "PedestrianManager.hpp"
 #include "../gen/GenerationSettings.hpp"
 #include "../railway/TrainConsist.hpp"
 #include "../traffic/BusSystem.hpp"
@@ -291,7 +292,7 @@ const ParkingSpace* PedestrianManager::nearbyLease(size_t site,int resident)
 			const auto& spot=m_walk.spaces().at(key);
 			if (!spot.leaseable) { continue; }
 			if (m_leasedSpaces.contains(key)) { ++taken; continue; }
-			if (m_spaceOwners.contains(key)) { continue; }
+			if (m_spaceOwners.contains(key) || m_departures.contains(key)) { continue; }
 			const double distance=walkToLot(site,entry)+spot.walkToGate;
 			if (distance>225.) { continue; }
 			// 高架下の雨をしのげる車室なら、少し遠くても選ぶ世帯がある。
@@ -428,7 +429,7 @@ Optional<int> PedestrianManager::departHome(Pedestrian& person,const BuildingAcc
 	if (person.residence!=from.buildingKey) { return none; }
 	auto& car=found->second;
 	const auto& spot=*homeSpace(person.household);
-	const bool aisle=spot.lot>=0 && !spot.direct;
+	const bool aisle=spot.lot>=0 && !spot.exitPath.isEmpty();
 	if (car.state==GarageState::Parked)
 	{
 		if (aisle && !m_movingLots.insert(spot.lot).second) { return none; }
@@ -471,7 +472,7 @@ void PedestrianManager::transfers(
 		if (arrival.arrived)
 		{
 			const auto space=m_walk.spaces().find(arrival.parkingKey);
-			if (space!=m_walk.spaces().end() && space->second.lot>=0 && !space->second.direct)
+			if (space!=m_walk.spaces().end() && space->second.lot>=0)
 			{
 				m_movingLots.insert(space->second.lot);
 			}
@@ -650,7 +651,7 @@ void PedestrianManager::transfers(
 			for (size_t i=0;i<keys.size();++i)
 			{
 				const int64 key=keys[(start+i)%keys.size()];
-				if (m_spaceOwners.contains(key) || m_leasedSpaces.contains(key)) { continue; }
+				if (occupied(key)) { continue; }
 				const auto& spot=m_walk.spaces().at(key);
 				const auto car=departHome(person,m_walk.sites()[*origin].vehicle,spot.road,VehicleType::PassengerCar,vehicles,graph,roads);
 				if (!car) { break; }
@@ -714,7 +715,7 @@ bool PedestrianManager::driveToLot(Pedestrian& person, VehicleManager& vehicles,
 		int available=0;
 		for (const int64 key : keys)
 		{
-			if (m_spaceOwners.contains(key) || m_leasedSpaces.contains(key)) { continue; }
+			if (occupied(key)) { continue; }
 			if (walk+m_walk.spaces().at(key).walkToGate<=275.) { ++available; }
 		}
 		if (!available) { continue; }
@@ -730,7 +731,7 @@ bool PedestrianManager::driveToLot(Pedestrian& person, VehicleManager& vehicles,
 		for (size_t i=0; i<keys.size(); ++i)
 		{
 			const int64 key=keys[(first+i)%keys.size()];
-			if (m_spaceOwners.contains(key) || m_leasedSpaces.contains(key)) { continue; }
+			if (occupied(key)) { continue; }
 			const auto& space=m_walk.spaces().at(key);
 			if (walk+space.walkToGate>275.) { continue; }
 			const auto type=person.id%4==0 ? VehicleType::KeiCar : VehicleType::PassengerCar;
@@ -792,17 +793,18 @@ void PedestrianManager::updateParking(VehicleManager& vehicles,const SimGraph& g
 			else { ++m_stats.lotParked; }
 			continue;
 		}
-		if (space->lot>=0 && !space->direct) { m_movingLots.insert(space->lot); }
+		if (space->lot>=0) { m_movingLots.insert(space->lot); }
 	}
 	// 場内のすれ違いができない車路では、進行中の車が出入りし終わるまで次の出庫を待つ。
 	vehicles.clearBusyParking();
 	auto& moving=m_movingLots;
+	for (const auto lot : m_departingLots) { if (m_lotSpaces.contains(lot)) { moving.insert(lot); } }
 	for (const auto& [key,owner] : m_spaceOwners)
 	{
 		const auto& person=m_people[owner];
 		if (person.state!=PedestrianState::Parking && person.state!=PedestrianState::LeavingParking) { continue; }
 		const auto& space=m_walk.spaces().at(key);
-		if (space.lot>=0 && !space.direct && (person.state==PedestrianState::Parking || person.parkingDistance<space.exitLength))
+		if (space.lot>=0 && (person.state==PedestrianState::Parking || person.parkingDistance<space.exitLength))
 		{
 			moving.insert(space.lot);
 		}
@@ -844,7 +846,7 @@ void PedestrianManager::updateParking(VehicleManager& vehicles,const SimGraph& g
 		}
 		else if (person.state==PedestrianState::LeavingParking)
 		{
-			if (space.lot>=0 && !space.direct && person.parkingDistance>=space.exitLength)
+			if (space.lot>=0 && person.parkingDistance>=space.exitLength)
 			{
 				if (moving.contains(space.lot)) { person.waitingSince=m_now; ++m_stats.lotParked; continue; }
 				moving.insert(space.lot);
@@ -917,7 +919,7 @@ void PedestrianManager::appendParkingCars(Array<Vehicle>& visible) const
 	// 月極・時間貸しのどちらでも、同じ車室からは同じ軌跡・向きで出庫する。
 	const auto append=[&](const ParkingSpace& space,int id,VehicleType type,double traveled,float speed,bool leaving,bool noseOut)
 	{
-		const bool exitLane=leaving && space.lot>=0 && !space.direct;
+		const bool exitLane=leaving && space.lot>=0 && !space.exitPath.isEmpty();
 		const auto& path=exitLane ? space.exitPath : space.path;
 		if (path.size()<2) { return; }
 		const bool parked=speed==0;
@@ -951,6 +953,13 @@ void PedestrianManager::appendParkingCars(Array<Vehicle>& visible) const
 			break;
 		}
 	};
+	for (const auto& [key,trip] : m_departures)
+	{
+		const auto found=m_walk.spaces().find(key);
+		if (found==m_walk.spaces().end()) { continue; }
+		const auto& space=found->second;
+		append(space,trip.car.id,trip.car.type,trip.remaining,trip.remaining>=space.exitLength ? 0.f : (space.loadingLength>0 ? 1.35f : 1.8f),true,space.direct);
+	}
 	for (const auto& [id,stop] : m_restStops)
 	{
 		for (const auto& bay : stop.bays)
@@ -977,6 +986,84 @@ void PedestrianManager::appendParkingCars(Array<Vehicle>& visible) const
 		if (person.state==PedestrianState::RidingCar) { continue; }
 		const bool leaving=person.state==PedestrianState::LeavingParking;
 		append(m_walk.spaces().at(key),person.parkedVehicle,person.parkedType,person.parkingDistance,
-			leaving || person.state==PedestrianState::Parking ? 2.f : 0.f,leaving,false);
+			leaving || person.state==PedestrianState::Parking ? 2.f : 0.f,leaving,m_walk.spaces().at(key).direct);
+	}
+}
+
+/// @brief 乗用車と配送車の起点を分け、来客・月極・入出庫中の車室を除く。
+const ParkingSpace* PedestrianManager::departureBay(VehicleType type,const HashSet<int>* nearby)
+{
+	if (m_dirty) { return nullptr; }
+	const int group=type==VehicleType::LargeTruck ? 2 : type==VehicleType::SmallTruck ? 1 : 0;
+	const auto& list=m_origins[group];
+	if (list.isEmpty()) { return nullptr; }
+	for (int attempt=0;attempt<24;++attempt)
+	{
+		const auto key=list[random()%list.size()];
+		if (occupied(key)) { continue; }
+		const auto recent=m_nextDispatch.find(key);
+		if (recent!=m_nextDispatch.end() && recent->second>m_now) { continue; }
+		const auto& b=m_walk.spaces().at(key);
+		if (nearby && !nearby->contains(b.exit.edgeId)) { continue; }
+		if (m_movingLots.contains(b.lot) || m_departingLots.contains(b.lot)) { continue; }
+		return &b;
+	}
+	return nullptr;
+}
+
+void PedestrianManager::queueDeparture(Vehicle car,int64 key)
+{
+	const auto& space=m_walk.spaces().at(key);
+	car.position=space.exitPath.back();
+	if (car.outsideTrip) { ++m_outboundCount; }
+	m_departingLots.insert(space.lot);
+	if (car.id<=20 || car.id%200==0 || (space.loadingLength>0 && m_now<5))
+	{
+		DBG_LOG(U"[LotDeparture] start car={} type={} space={} length={} origin={} gate={} edge={} lane={} time={:.2f}"_fmt(
+			car.id,static_cast<int>(car.type),key,space.loadingLength,car.position,space.exitPath.front(),car.currentEdge,car.currentLane,m_now));
+	}
+	m_departures.emplace(key,Departure{std::move(car),space.exitLength,m_now+1.+random()%4});
+}
+
+/// @brief 後続車が通過するまで門内で待ち、前向きに走行車線へ引き継ぐ。
+void PedestrianManager::moveDepartures(VehicleManager& vehicles,const SimGraph& graph)
+{
+	m_departingLots.clear();
+	for (auto it=m_departures.begin();it!=m_departures.end();)
+	{
+		auto& d=it->second;
+		const auto found=m_walk.spaces().find(it->first);
+		const auto* edge=graph.getEdge(d.car.currentEdge);
+		const bool valid=found!=m_walk.spaces().end() && edge && TrafficSpawn::laneOpen(*edge,d.car.currentLane)
+			&& found->second.exit.edgeId==d.car.currentEdge && found->second.exit.lane==d.car.currentLane
+			&& Abs(found->second.exit.arc-d.car.arcPos)<.25f && graph.getEdge(d.car.goalEdgeId);
+		const bool outside=d.car.outsideTrip!=0;
+		if (valid)
+		{
+			const auto& b=found->second;
+			if (m_now>=d.ready)
+			{
+				const double speed=b.loadingLength>0 ? 1.35 : 1.8;
+				// 場内通路は先に進めるが、直出庫は発進前に門から合流点までの空きを確かめる。
+				const double hold=b.direct ? b.exitLength : Min(b.exitLength,TrafficSpawn::vehicleLength(d.car.type)*.5+6.);
+				const double next=Max(0.,d.remaining-m_stepDt*speed);
+				if (next>=hold || vehicles.reserveExit(d.car,graph,b.gateArc)) { d.remaining=next; }
+			}
+			const int id=d.car.id;
+			if (d.remaining>0 || !vehicles.joinFromLot(d.car,graph))
+			{
+				m_departingLots.insert(b.lot);
+				++it;
+				continue;
+			}
+			m_nextDispatch[it->first]=m_now+(b.loadingLength>0 ? 90. : 45.);
+			if (id<=20 || id%200==0 || (b.loadingLength>0 && d.ready<9))
+			{
+				DBG_LOG(U"[LotDeparture] joined car={} space={} gate={} time={:.2f}"_fmt(id,it->first,b.exitPath.front(),m_now));
+			}
+		}
+		if (!valid) { vehicles.releaseExit(d.car.id); }
+		if (outside) { --m_outboundCount; }
+		it=m_departures.erase(it);
 	}
 }

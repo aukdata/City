@@ -1,11 +1,81 @@
 ﻿#include "../gen/GenerationSettings.hpp"
 #include "VehicleManager.hpp"
 #include "TrafficSpawn.hpp"
+#include "../pedestrian/PedestrianManager.hpp"
 #include "../debug/DebugLog.hpp"
+
+namespace
+{
+	/// @brief 地図端の節点から、車が出入りする位置までの弧長。
+	constexpr float kOutsideEndClearance = 12.0f;
+}
+
+/// @brief 目的地と出庫できる区画の両方が見つかった時だけ、車を敷地上に確保する。
+bool VehicleManager::dispatch(VehicleType type,const SimGraph& graph,bool local,const OutsideConnections::Connection* exit)
+{
+	const auto* space=m_origins->departureBay(type,local ? &m_localSpawnSet : nullptr);
+	if (!space && local) { space=m_origins->departureBay(type,nullptr); }
+	if (!space) { return false; }
+	const auto& origin=space->exit;
+	const auto* edge=graph.getEdge(origin.edgeId);
+	if (!edge || !TrafficSpawn::laneOpen(*edge,origin.lane)) { return false; }
+	Vehicle v;
+	v.currentEdge=origin.edgeId;
+	v.currentLane=origin.lane;
+	v.arcPos=origin.arc;
+	v.type=type;
+	v.originBuilding=space->key;
+	if (exit)
+	{
+		const auto* target=graph.getEdge(exit->edgeId);
+		if (!target || exit->outboundLanes.isEmpty()) { return false; }
+		v.outsideTrip=-1;
+		v.goalEdgeId=exit->edgeId;
+		v.goalLane=exit->outboundLanes[Random<size_t>(0,exit->outboundLanes.size()-1)];
+		v.goalArc=exit->atNodeA ? kOutsideEndClearance : target->length-kOutsideEndClearance;
+	}
+	else
+	{
+		v.populationManaged=true;
+		if (!assignBuildingGoal(v,graph)) { return false; }
+	}
+	v.id=m_nextId++;
+	m_origins->queueDeparture(std::move(v),space->key);
+	return true;
+}
+
+/// @brief 車室から走行車線への引継ぎ。先行車と後続車のどちらにも十分な空きが必要。
+bool VehicleManager::reserveExit(const Vehicle& v,const SimGraph& graph,float gateArc)
+{
+	if (m_lotExits.contains(v.id)) { return true; }
+	const auto* edge=graph.getEdge(v.currentEdge);
+	if (!edge || !TrafficSpawn::laneOpen(*edge,v.currentLane) || vehicleCount()>=GenerationSettings::get().traffic_maximumVehicles
+		|| !m_laneTraffic.hasSpace(v.currentEdge,v.currentLane,v.arcPos,v.type)
+		|| !m_laneTraffic.hasSpace(v.currentEdge,v.currentLane,gateArc,v.type)
+		|| blocksDeparture(*edge,v.currentLane,v.arcPos,v.type)
+		|| blocksDeparture(*edge,v.currentLane,gateArc,v.type)) { return false; }
+	auto& span=m_lotExits[v.id];
+	span[0]=span[1]=v;
+	span[0].arcPos=gateArc;
+	for (const auto& car : span) { m_laneTraffic.reserve(car,car.currentLane); }
+	return true;
+}
+
+bool VehicleManager::joinFromLot(Vehicle& v,const SimGraph& graph)
+{
+	if (!m_lotExits.contains(v.id) || !graph.getEdge(v.currentEdge)) { return false; }
+	releaseExit(v.id);
+	v.departedAt=m_lastGameNow;
+	m_vehicleIndices[v.id]=m_vehicles.size();
+	m_vehicles << std::move(v);
+	++m_populationStats.spawned;
+	return true;
+}
 
 bool VehicleManager::tryAutomaticSpawn(int edgeId, const SimGraph& graph,
 	VehicleType type, const RoadNetwork* network)
 {
+	if (m_origins) { return dispatch(type,graph,m_localSpawnSet.contains(edgeId)); }
 	const auto* edge = graph.getEdge(edgeId);
 	if (!edge || edge->length < 24) { return false; }
 	if (type == VehicleType::LargeTruck && edge->roadType == RoadType::LocalRoad) { return false; }
@@ -58,12 +128,6 @@ bool VehicleManager::tryAutomaticSpawn(int edgeId, const SimGraph& graph,
 }
 
 
-namespace
-{
-	/// @brief 地図端の節点から、車が出入りする位置までの弧長。
-	constexpr float kOutsideEndClearance = 12.0f;
-}
-
 bool VehicleManager::trySpawnInbound(const OutsideConnections::Connection& connection, const SimGraph& graph, VehicleType type)
 {
 	const auto* edge = graph.getEdge(connection.edgeId);
@@ -107,6 +171,7 @@ bool VehicleManager::trySpawnOutbound(const OutsideConnections::Connection& conn
 {
 	const auto* exit = graph.getEdge(connection.edgeId);
 	if (!exit || connection.outboundLanes.isEmpty() || m_globalSpawnEdges.isEmpty() || exit->length < kOutsideEndClearance * 2 + 8) { return false; }
+	if (m_origins) { return dispatch(type,graph,false,&connection); }
 	const int originEdge = m_globalSpawnEdges[Random<size_t>(0, m_globalSpawnEdges.size() - 1)];
 	const auto* edge = graph.getEdge(originEdge);
 	if (!edge) { return false; }
@@ -148,7 +213,8 @@ bool VehicleManager::trySpawnOutbound(const OutsideConnections::Connection& conn
 void VehicleManager::replenishOutsideTraffic(double dt, const SimGraph& graph)
 {
 	const auto& settings = GenerationSettings::get();
-	m_outsideTraffic.inbound = m_outsideTraffic.outbound = 0;
+	m_outsideTraffic.inbound=0;
+	m_outsideTraffic.outbound=m_origins ? m_origins->departures(true) : 0;
 	for (const auto& vehicle : m_vehicles)
 	{
 		if (vehicle.currentEdge < 0 || vehicle.tripCompleted) { continue; }
@@ -291,7 +357,7 @@ void VehicleManager::replenishTraffic(double dt, const SimGraph& graph,
 		}
 		m_localTrafficTarget = Min(m_targetVehicleCount, Min(kLocalMaximum, static_cast<int>(nearbyBuildings * GenerationSettings::get().traffic_localCarsPerBuilding)));
 	}
-	int localCount = 0, queued = 0, totalCount = 0;
+	int localCount = 0, queued = 0, totalCount = m_origins ? m_origins->departures(false) : 0;
 	for (const auto& vehicle : m_vehicles)
 	{
 		if (vehicle.currentEdge < 0 || vehicle.tripCompleted || vehicle.outsideTrip != 0 || vehicle.type == VehicleType::Bus || vehicle.type == VehicleType::Emergency) { continue; }
@@ -309,7 +375,8 @@ void VehicleManager::replenishTraffic(double dt, const SimGraph& graph,
 	}
 	// 市内需要は通過交通やバスを含まないが、走行台数の上限は全車両で共有する。
 	// 出庫待ちとバスの合流分を残し、既存の車を消さずに新たな自動発生だけを抑える。
-	const int capacity=kMaximumVehicles-m_waitingPassengerCount-static_cast<int>(m_busMerges.size());
+	const int capacity=kMaximumVehicles-m_waitingPassengerCount-static_cast<int>(m_busMerges.size())
+		-(m_origins ? m_origins->departures(true)+m_origins->departures(false) : 0);
 	for (int attempt = 0; attempt < kAttempts && m_spawnCredit >= 1 && totalCount < m_targetVehicleCount
 		&& vehicleCount()<capacity; ++attempt)
 	{

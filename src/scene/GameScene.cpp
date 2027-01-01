@@ -105,9 +105,13 @@ void GameScene::startSimThread()
 	}
 	m_trainManager.enablePassengerEvents();
 	m_pedestrianManager.setCarsEnabled(getData().generation.enabled(GenerationOptions::Element::Cars));
-	if (getData().generation.enabled(GenerationOptions::Element::Pedestrians))
+	const bool walkers=getData().generation.enabled(GenerationOptions::Element::Pedestrians);
+	const bool cars=getData().generation.enabled(GenerationOptions::Element::Cars);
+	if (walkers || cars)
 	{
-		m_pedestrianManager.initialize(m_world, m_network, m_vehicleManager.buildingAccess(), m_trainNetwork);
+		m_pedestrianManager.setRoadParts(m_roadRenderer.roadParts());
+		m_pedestrianManager.initialize(m_world,m_network,m_vehicleManager.buildingAccess(),m_trainNetwork,walkers ? -1 : 0);
+		if (cars) { m_vehicleManager.useParking(m_pedestrianManager); }
 	}
 	m_citySnapshot = collectCitySnapshot(m_world, m_network, m_vehicleManager.vehicles());
 	m_simThread.start(m_simGraph);
@@ -292,7 +296,8 @@ void GameScene::update()
 		// 地図外と直通する路線は、街の人口（需要）に応じて運行間隔を変える。
 		RailTimetable::applyOutsideDemand(m_trainNetwork, m_economy.population);
 		m_trainManager.update(simulationDt, m_clock.now);
-		if (m_simGraph && getData().generation.enabled(GenerationOptions::Element::Pedestrians))
+		if (m_simGraph && (getData().generation.enabled(GenerationOptions::Element::Pedestrians)
+			|| getData().generation.enabled(GenerationOptions::Element::Cars)))
 		{
 			// 乗物の到着を確定してから、降車・徒歩・次の乗車へ進める。
 			m_pedestrianManager.update(simulationDt, m_camera.eyePosition(), m_world, m_network,

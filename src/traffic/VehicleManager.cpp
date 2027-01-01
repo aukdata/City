@@ -166,6 +166,7 @@ void VehicleManager::init(const SimGraph& simGraph, const RoadNetwork& network, 
 	m_world = world;
 	m_passengerArrivals.clear();
 	m_busyParking.clear();
+	m_lotExits.clear(); m_origins=nullptr;
 	m_busReturns.clear(); m_busMerges.clear(); m_busArrivals.clear();
 	m_pedestrianCrossings.clear();
 	m_crossingSections.clear();
@@ -417,6 +418,10 @@ void VehicleManager::update(double dt, GameTime gameNow,
 	// フレーム冒頭で台数補充と信号キャッシュ更新を済ませ、以降の車両更新は
 	// 同じネットワーク状態を前提に進める。
 	m_laneTraffic.rebuild(m_vehicles);
+	for (const auto& [id,span] : m_lotExits)
+	{
+		for (const auto& car : span) { m_laneTraffic.reserve(car,car.currentLane); }
+	}
 	// ロータリーから進入中のバスは描画を広場側に残し、公道側では合流先を塞ぐ。
 	for (const auto& [id,exit] : m_busMerges)
 	{

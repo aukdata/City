@@ -95,6 +95,8 @@ public:
 	[[nodiscard]] const PixelShader& pavementShader() const { return m_pavementPS; }
 	/// @brief 電柱の防犯灯と道路照明の位置を近景キャッシュから取り出す。
 	void appendLamps(Array<Float4>& lamps) const;
+	/// @brief 出庫の障害物判定にも描画と同じ沿道部品の間隔を渡す。
+	[[nodiscard]] const RoadPartRegistry& roadParts() const { return m_partRegistry; }
 	[[nodiscard]] uint64 geometryRevision() const { return m_geometryRevision; }
 
 	/// @brief 信号機を描画する

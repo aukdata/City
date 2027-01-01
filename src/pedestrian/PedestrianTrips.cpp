@@ -196,6 +196,15 @@ bool PedestrianManager::plan(Pedestrian& person)
 	person.distance = 0;
 	person.sampledAt = m_now;
 	person.state = PedestrianState::Walking;
+	if (person.id<8 && m_walk.siteIndex(person.origin))
+	{
+		const auto& site=m_walk.sites()[*m_walk.siteIndex(person.origin)];
+		if (person.node==site.node && site.sidewalk>=0)
+		{
+			DBG_LOG(U"[FootDeparture] person={} building={} entrance={} sidewalk={} time={:.1f}"_fmt(
+				person.id,site.key,site.entrance,m_walk.nodes()[site.sidewalk].position,m_now));
+		}
+	}
 	if (person.route.steps.isEmpty())
 	{
 		arriveOnFoot(person);
@@ -335,6 +344,11 @@ void PedestrianManager::advance(
 			break;
 		}
 		person.node = step > 0 ? link.b : link.a;
+		if (person.id<8 && !person.step && m_walk.siteIndex(person.origin)
+			&& person.node==m_walk.sites()[*m_walk.siteIndex(person.origin)].sidewalk)
+		{
+			DBG_LOG(U"[FootDeparture] sidewalk person={} position={} time={:.1f}"_fmt(person.id,person.position,m_now));
+		}
 		++person.step;
 		person.distance = 0;
 		if (person.step == person.route.steps.size())

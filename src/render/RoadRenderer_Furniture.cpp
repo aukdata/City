@@ -28,22 +28,6 @@ namespace
 		auto cylinder = MeshData::Cylinder(Float3{center}, radius, height, sides);
 		appendMeshData(mesh,cylinder);
 	}
-	/// @brief 交差点を除いた区間に均等配分する電柱の位置。両端に半径間を残す。
-	struct PoleSpacing
-	{
-		int count;
-		float start,interval;
-		[[nodiscard]] float arc(int index) const { return start+(index+.5f)*interval; }
-	};
-
-	PoleSpacing poleSpacing(const StripRange& range,float pitch)
-	{
-		const float length=range.sEnd-range.sStart;
-		if (length<Max(9.f,pitch*.40f)) { return {}; }
-		const int count=Max(1,static_cast<int>(Ceil((length-7.f)/Max(pitch,4.f))));
-		return {count,range.sStart,length/count};
-	}
-
 	/// @brief 腕金の向きを両端で揃え、高圧線・低圧線・通信線をそれぞれの金具へ渡す。
 	void appendWires(MeshData& cableMd, Vec3 fromPole, Vec2 fromSide, Vec3 toPole, Vec2 toSide)
 	{
@@ -96,7 +80,7 @@ Array<RoadRenderer::PoleLink> RoadRenderer::junctionWires(const RoadNetwork& net
 				|| part.placement!=RoadPartPlacement::RepeatAlongEdge) { continue; }
 			const float pitch=part.useDefinitionRepeatSpacing && !part.defId.isEmpty()
 				? m_partRegistry.get(part.defId).repeatSpacing : part.repeatSpacing;
-			const auto spacing=poleSpacing(range,pitch);
+			const auto spacing=RoadGeometry::poleSpacing(range.sStart,range.sEnd,pitch);
 			if (!spacing.count) { continue; }
 			const float s=spacing.arc(road.nodeA==node ? 0 : spacing.count-1);
 			const Vec3 pos=path.positionAt(s);
@@ -232,7 +216,7 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 		const float sStart = range.sStart + spacing * 0.5f;
 		const float sEnd = range.sEnd - spacing * 0.25f;
 		const bool pole=part.type==RoadPartType::UtilityPole;
-		const auto distribution=poleSpacing(range,spacing);
+		const auto distribution=RoadGeometry::poleSpacing(range.sStart,range.sEnd,spacing);
 		if (pole ? !distribution.count : sEnd<=sStart) { continue; }
 
 		Optional<Vec3> previousPole;
