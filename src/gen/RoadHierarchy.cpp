@@ -5,6 +5,9 @@
 #include "../debug/DebugLog.hpp"
 #include "../sim/ParallelJobs.hpp"
 #include <queue>
+#include <set>
+#include "RoadAlignment.hpp"
+#include "RoadSpans.hpp"
 
 namespace
 {
@@ -601,4 +604,265 @@ namespace RoadHierarchy
 			widen, report.danglingWide, report.danglingCollector, report.promoted, report.demoted, report.remaining));
 		return report;
 	}
+}
+
+namespace
+{
+	/// @brief 幹線の交点から取付勾配を置ける次の平面交差点まで。外側の辺を迂回経路の検証に使う。
+	struct Approach
+	{
+		Array<int> edges, nodes, streets;
+		int beyond = -1;
+		double distance = 0;
+	};
+
+	bool wideArterial(const RoadEdge& edge)
+	{
+		return edge.roadType == RoadType::Arterial && !edge.useElevation && !edge.tunnel && edge.planId < 0
+			&& edge.lanes.count_if([](const Lane& l) { return l.dir == LaneDir::Forward && l.allows(TransportMode::Road); }) >= 2
+			&& edge.lanes.count_if([](const Lane& l) { return l.dir == LaneDir::Backward && l.allows(TransportMode::Road); }) >= 2;
+	}
+
+	/// @brief 両側に並行街路のある街区に限定。国道や集散道路、行き止まりへの唯一の道を取り除かない。
+	Optional<Approach> traceApproach(const RoadNetwork& roads, int center, int start)
+	{
+		const Vec2 axis = heading(roads, *roads.getEdge(start), center);
+		Approach arm;
+		int at = center, id = start;
+		while (arm.edges.size() < 6)
+		{
+			const auto& edge = *roads.getEdge(id);
+			at = otherEnd(edge, at);
+			const auto& node = *roads.getNode(at);
+			if (node.customMarkings || node.attachments.size() != 4) { return none; }
+			const Vec2 delta = flat(node.position - roads.getNode(center)->position);
+			arm.distance = delta.dot(axis);
+			if (arm.distance > 285 || (delta - axis * arm.distance).length() > 3) { return none; }
+			arm.nodes << at;
+			arm.edges << id;
+			int next = -1;
+			Array<int> sides;
+			for (const int other : node.edgeIds())
+			{
+				if (other == id) { continue; }
+				const auto& road = *roads.getEdge(other);
+				if (wideArterial(road) && heading(roads,road,at).dot(axis) > .985) { next = other; }
+				else { sides << other; }
+			}
+			if (next < 0 || sides.size() != 2) { return none; }
+			if (arm.distance >= 185)
+			{
+				arm.beyond = next;
+				return arm;
+			}
+			for (const int other : sides)
+			{
+				const auto& road = *roads.getEdge(other);
+				const auto& far = *roads.getNode(otherEnd(road,at));
+				if (road.roadType != RoadType::LocalRoad || !road.routeIds.isEmpty() || road.planId >= 0 || road.useElevation
+					|| road.lanes.size() > 2 || road.length > 100 || far.attachments.size() != 4 || far.customMarkings) { return none; }
+				arm.streets << other;
+			}
+			id = next;
+		}
+		return none;
+	}
+
+	/// @brief 交差点手前の車線から、側道を回って残り三方向すべてへ出られるか。車線接続のない近接道路は使わない。
+	bool canTurn(const RoadNetwork& roads, int start, int entry, const Array<int>& exits, const Array<int>& entries)
+	{
+		struct Step { double distance; int node, edge, lane; };
+		const auto farther = [](const Step& a, const Step& b) { return a.distance > b.distance; };
+		std::priority_queue<Step,std::vector<Step>,decltype(farther)> queue(farther);
+		queue.push({0,entry,start,-1});
+		std::set<std::tuple<int,int,int>> seen;
+		HashSet<int> reached{start};
+		while (!queue.empty())
+		{
+			const auto step = queue.top();
+			queue.pop();
+			if (step.distance > 850) { break; }
+			if (!seen.emplace(step.node,step.edge,step.lane).second) { continue; }
+			for (const auto& turn : roads.getNode(step.node)->laneConnections)
+			{
+				if (turn.fromEdgeId != step.edge || turn.toEdgeId == step.edge) { continue; }
+				if (step.lane >= 0 && turn.fromLaneIndex != step.lane)
+				{
+					const auto& incoming = *roads.getEdge(step.edge);
+					const auto& lane = incoming.lanes[step.lane];
+					const int shift = turn.fromLaneIndex - step.lane;
+					if (incoming.length < 35 || Abs(shift) != 1 || !(shift < 0 ? lane.canChangeLaneLeft : lane.canChangeLaneRight)) { continue; }
+				}
+				const auto& road = *roads.getEdge(turn.toEdgeId);
+				if (turn.toLaneIndex < 0 || static_cast<size_t>(turn.toLaneIndex) >= road.lanes.size() || !road.lanes[turn.toLaneIndex].allows(TransportMode::Road)) { continue; }
+				for (size_t i=0; i<exits.size(); ++i)
+				{
+					// 反対側の交差点から同じ辺に入る方向は出口にならない。
+					if (road.id == exits[i] && step.node == entries[i] && reached.insert(road.id).second && reached.size() == exits.size()) { return true; }
+				}
+				queue.push({step.distance + road.length, otherEnd(road,step.node),road.id,turn.toLaneIndex});
+			}
+		}
+		return false;
+	}
+
+	/// @brief 道路敷を広げず両端で勾配がゼロになる縦断を作る。平面線形・路線・車線の ID は元のまま。
+	bool separate(RoadNetwork& roads, const World& world, int center, const Approach& first, const Approach& second, bool tunnel)
+	{
+		const Vec3 crossing = roads.getNode(center)->position;
+		const double level = crossing.y + (tunnel ? -7.6 : 7.2);
+		const int deck = roads.addNode({crossing.x,level,crossing.z}, NodeType::Joint);
+		Array<int> built;
+		HashSet<int> touched{center,deck};
+		Array<int> exits, entries;
+		for (const auto& arm : { &first, &second })
+		{
+			for (int id : arm->streets)
+			{
+				const auto* street = roads.getEdge(id);
+				if (!street) { return false; }
+				touched.insert(street->nodeA);
+				touched.insert(street->nodeB);
+				roads.removeEdge(id);
+			}
+			auto* branch = roads.getEdge(arm->edges.front());
+			if (branch->nodeA == center) { branch->nodeA = deck; }
+			else { branch->nodeB = deck; }
+			roads.getNode(center)->removeEdge(branch->id);
+			roads.getNode(deck)->addEdge(branch->id);
+			const int end = arm->nodes.back();
+			exits << arm->beyond;
+			entries << end;
+			const Vec3 landing = roads.getNode(end)->position;
+			const Vec2 along = flat(landing-crossing);
+			const double rise = landing.y - level;
+			const auto progress = [&](Vec3 position) { return flat(position-crossing).dot(along) / along.lengthSq(); };
+			for (size_t i = 0; i < arm->edges.size(); ++i)
+			{
+				const int id = arm->edges[i], next = arm->nodes[i];
+				touched.insert(next);
+				auto* node = roads.getNode(next);
+				const double t = progress(node->position);
+				if (next != end) { node->position.y = level + rise*t*t*(3-2*t); }
+				auto& road = *roads.getEdge(id);
+				const auto control = [&](int at, Vec3 p)
+				{
+					const Vec3 origin = roads.getNode(at)->position;
+					const double u = progress(origin);
+					return origin.y + rise*6*u*(1-u)*(progress(p)-u);
+				};
+				road.ctrlA.y = control(road.nodeA,road.ctrlA);
+				road.ctrlB.y = control(road.nodeB,road.ctrlB);
+				const auto bez = roads.getBezier(id);
+				if (!bez || !RoadAlignment::respectsLimits(*bez, RoadType::Arterial)) { return false; }
+				road.length = bez->totalLength;
+				road.designGrade = road.useElevation = true;
+				road.tunnel = tunnel;
+				built << id;
+				for (float arc=0; arc<road.length; arc+=4)
+				{
+					const Vec3 point = bez->positionAt(arc);
+					const Vec3 right = tangentToRight(bez->tangentAt(arc));
+					const auto [leftEdge,rightEdge] = road.structuralSpanAt(arc / road.length);
+					for (const float x : {leftEdge,0.f,rightEdge})
+					{
+						const Vec3 p = point+right*x;
+						const double ground = world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
+						if (Min(ground,p.y) < world.waterPlanningHeight(p.x,p.z)+1.5
+							|| (tunnel ? p.y-ground : ground-p.y) > .65) { return false; }
+						if (tunnel && flat(point-crossing).length() < 16 && !RoadEnvironment::coveredAt(world,p,true)) { return false; }
+					}
+				}
+			}
+		}
+		for (int id : roads.getNode(center)->edgeIds())
+		{
+			const int at = otherEnd(*roads.getEdge(id),center);
+			int through = -1;
+			for (const int other : roads.getNode(at)->edgeIds())
+			{
+				const auto& road = *roads.getEdge(other);
+				if (wideArterial(road) && heading(roads,road,at).dot(heading(roads,*roads.getEdge(id),at)) < -.965) { through = other; }
+			}
+			if (through < 0) { return false; }
+			exits << through;
+			entries << at;
+		}
+		for (int at : touched)
+		{
+			auto* node = roads.getNode(at);
+			if (node->attachments.size() < 2) { return false; }
+			if (at != first.nodes.back() && at != second.nodes.back()) { node->signalPlacement.reset(); }
+			roads.updateNodeCutoffs(at);
+		}
+		for (int at : touched) { roads.rebuildLaneConnections(at); }
+		// 桁・覆工と下道を車道中心だけでなく、両端の重なる面の全幅で照合。
+		if (RoadSpans::overlappingStrips(roads,built,[&](Vec3 p, Vec3 q)
+		{
+			const double ground = world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z));
+			return !RoadSpans::verticallyClear(p.y,q.y,ground);
+		})) { return false; }
+		for (const int at : {center,deck})
+		{
+			const auto& node = *roads.getNode(at);
+			for (int id : node.edgeIds())
+			{
+				if (!node.laneConnections.any([&](const auto& link) { return link.fromEdgeId == id && link.toEdgeId != id; })) { return false; }
+			}
+		}
+		// 直進のほか、両脇の平面交差点と並行街路で左右に曲がれることを確認。
+		for (size_t i=0; i<exits.size(); ++i)
+		{
+			if (!canTurn(roads,exits[i],entries[i],exits,entries)) { return false; }
+		}
+		DBG_LOG(U"[ArterialCrossing] center={} node={} deck={} tunnel={} rise={:.2f} lengths=({:.1f},{:.1f}) streets={} paths=12"_fmt(
+			crossing,center,deck,tunnel,level-crossing.y,first.distance,second.distance,first.streets.size()+second.streets.size()));
+		return true;
+	}
+}
+
+void RoadHierarchy::separateArterials(uint64 seed, RoadNetwork& roads, const World& world)
+{
+	// 地図全体で最大一か所。余地のない住宅街や駅前を無理に広げない。
+	struct Site { int center; Approach a,b; double score; };
+	Array<Site> sites;
+	int wide = 0;
+	const auto& source = std::as_const(roads);
+	for (const auto& node : source.nodes())
+	{
+		if (node.id < 0 || node.customMarkings || node.attachments.size()!=4
+			|| !node.attachments.all([&](const auto& arm) { return wideArterial(*source.getEdge(arm.edgeId)); })) { continue; }
+		++wide;
+		const auto ids = node.edgeIds();
+		for (int a : ids) for (int b : ids)
+		{
+			if (a >= b) { continue; }
+			const Vec2 axis = heading(source,*source.getEdge(a),node.id);
+			if (axis.dot(heading(source,*source.getEdge(b),node.id)) > -.985
+				|| ids.any([&](int id) { return id!=a && id!=b && Abs(axis.dot(heading(source,*source.getEdge(id),node.id))) > .22; })) { continue; }
+			const auto first = traceApproach(source,node.id,a), second = traceApproach(source,node.id,b);
+			if (!first || !second) { continue; }
+			const double cost = first->streets.size()+second->streets.size()
+				+ Abs(source.getNode(first->nodes.back())->position.y - source.getNode(second->nodes.back())->position.y);
+			sites << Site{node.id,*first,*second,cost};
+		}
+	}
+	sites.stable_sort_by([](const Site& a,const Site& b) { return a.score < b.score; });
+	int attempts = 0;
+	for (const auto& site : sites)
+	{
+		if (++attempts > 8) { break; }
+		const double y = source.getNode(site.center)->position.y;
+		const double relief = y - .5*(source.getNode(site.a.nodes.back())->position.y+source.getNode(site.b.nodes.back())->position.y);
+		const bool lower = Abs(relief) < .35 ? (seed & 1) != 0 : relief > 0;
+		for (const bool tunnel : {lower,!lower})
+		{
+			RoadNetwork trial = roads;
+			if (!separate(trial,world,site.center,site.a,site.b,tunnel)) { continue; }
+			roads = std::move(trial);
+			DBG_LOG(U"[ArterialCrossing] wide={} candidates={} built=1"_fmt(wide,sites.size()));
+			return;
+		}
+	}
+	DBG_LOG(U"[ArterialCrossing] wide={} candidates={} built=0"_fmt(wide,sites.size()));
 }

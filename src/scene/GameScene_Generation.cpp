@@ -253,6 +253,7 @@ void GameScene::postProcessRoads()
 	groundReport[U"gradeViolations"]=roadsAfter.gradeViolations; groundReport[U"radiusViolations"]=roadsAfter.radiusViolations;
 	groundReport.save(U"road_ground_audit.json");
 	DBG_LOG(U"[NarrowBlockMerge] removedShortcuts={}"_fmt(StreetBlocks::mergeNarrowFaces(m_network)));
+	RoadHierarchy::separateArterials(getData().seed,m_network,m_world);
 	PierLayout::placeAll(m_network,m_world);
 	DBG_LOG(U"[WaterCrossings] wetBefore={} elevatedEdges={}"_fmt(water.wetEdges,water.elevatedEdges));
 	{

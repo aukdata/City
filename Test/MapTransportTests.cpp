@@ -15,6 +15,8 @@
 #include "../src/railway/RailDepotBuilder.hpp"
 #include "../src/railway/TrainManager.hpp"
 #include "../src/gen/RailwayAlignment.hpp"
+#include "../src/gen/RoadHierarchy.hpp"
+#include "../src/gen/StreetProfile.hpp"
 #include "../src/gen/ExpresswayNetwork.hpp"
 #include "../src/gen/ExpresswayCrossSection.hpp"
 #include "../src/road/NodeMarkings.hpp"
@@ -67,6 +69,45 @@ void registerMapTransportTests(TestRunner& runner)
 			world.installChunkDirect({ x, z }, HeightMapResult{ heights, low, high });
 		}
 	};
+	// 同じ街区でも、並行街路が途切れて右左折できなければ交差点は残す。
+	runner.add(U"MapTransport.ArterialCrossing", [=](TestContext& context)
+	{
+		World world; flatWorld(world, [](Vec2) { return 30.f; });
+		RoadNetwork grid;
+		int nodes[7][5]{};
+		for (int row=0; row<7; ++row) for (int col=0; col<5; ++col)
+		{
+			nodes[row][col] = grid.addNode({30000.+col*50,30.,30000.+row*105});
+		}
+		const auto link = [&](int a, int b, bool wide)
+		{
+			const Vec3 p=grid.getNode(a)->position, q=grid.getNode(b)->position;
+			const auto id = grid.addEdge(a,b,p.lerp(q,1./3),p.lerp(q,2./3),wide ? RoadType::Arterial : RoadType::LocalRoad,wide ? 4 : 2);
+			GeneratedStreet::apply(*grid.getEdge(*id),GeneratedStreet::describe(wide ? GeneratedStreet::Role::MainArterial : GeneratedStreet::Role::Local));
+			grid.rebuildNodeConnectivity(a,b);
+		};
+		for (int row=0; row<7; ++row) for (int col=0; col<5; ++col)
+		{
+			if (row) { link(nodes[row-1][col],nodes[row][col],col==2); }
+			if (col) { link(nodes[row][col-1],nodes[row][col],row==3); }
+		}
+		const int center=nodes[3][2];
+		for (uint64 seed : {42ULL,7ULL})
+		{
+			auto roads = grid;
+			RoadHierarchy::separateArterials(seed,roads,world);
+			const auto* ground=roads.getNode(center);
+			const auto* deck=roads.getNode(roads.nextNodeId()-1);
+			context.expect(ground && deck && ground->attachments.size()==2 && deck->attachments.size()==2
+				&& (deck->position.y-ground->position.y)*(seed==7 ? -1 : 1) >= 6.
+				&& ground->laneConnections.size()>=4 && deck->laneConnections.size()>=4,
+				U"立体交差の両層に直進経路と離隔を確保する");
+		}
+		for (const int col : {0,1,3,4}) { grid.removeNode(nodes[1][col]); }
+		RoadHierarchy::separateArterials(42,grid,world);
+		context.expect(grid.getNode(center)->attachments.size()==4,U"側道がなければ平面交差を保つ");
+	});
+
 	const auto town = [](Vec2 center, MapGenerator::SettlementKind kind, StringView name)
 	{
 		MapGenerator::Settlement result; result.center = center; result.kind = kind; result.radius = 900; result.name = String{ name }; result.reading = U"test";

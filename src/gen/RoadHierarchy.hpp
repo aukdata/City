@@ -4,6 +4,9 @@
 /// @brief 道の格（幹線・県道・生活道路）に合わせて、断面とつながり方を道路網全体で整える。
 namespace RoadHierarchy
 {
+	/// @brief 用地・桁下・曲折経路を確保できる大交差点の直進を立体化する。
+	void separateArterials(uint64 seed, RoadNetwork& roads, const World& world);
+
 	/// @brief 地理院の道路データ（松本・金沢・長崎の各20km四方）と区画線の設置基準から決めた値。
 	/// @details 起伏は400m四方の高低差。県道のうち車道5.5m未満は、起伏100m以上の山地で約4割、30m未満の平地で約7%。
 	/// 中央線は車道5.5m以上の区間が対象なので、それより狭い道には引かない。
