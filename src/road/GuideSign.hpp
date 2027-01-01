@@ -115,6 +115,9 @@ namespace GuideSign
 	/// @brief ポールメタデータを JSON からロードする（シングルトンキャッシュ）
 	const PoleMetadata& poleMetadata();
 
+	/// @brief 片持ち標識の、柱から板の中心までの横の距離 [m]。幅の広い板も柱に重ねない。
+	double cantileverCentre(const PoleMetadata& pole, double boardWidth);
+
 	/// @brief poleMetadata() のキャッシュを破棄（次回呼び出し時に JSON から再ロード）
 	void reloadPoleMetadata();
 

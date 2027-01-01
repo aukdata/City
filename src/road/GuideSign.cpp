@@ -103,17 +103,26 @@ MeshData GuideSign::CreateBoardMesh(double width, double height)
 {
 	const double hx = width  * 0.5;
 	const double hy = height * 0.5;
+	// 板の角は丸い。大きい板でも半径は 12cm ほど。
+	constexpr int kCornerSteps = 4;
+	const double radius = Min(0.12, Min(width, height) * 0.08);
 
 	MeshData md;
-	md.vertices.reserve(4);
-	md.indices.reserve(2);
-
-	// 警戒・規制標識と共通: local -Z が表、右へU増加、下へV増加。
-	md.vertices << makeBoardVertex(-hx, hy,0,0,0);
-	md.vertices << makeBoardVertex( hx, hy,0,1,0);
-	md.vertices << makeBoardVertex( hx,-hy,0,1,1);
-	md.vertices << makeBoardVertex(-hx,-hy,0,0,1);
-	md.indices << TriangleIndex32{0,1,2} << TriangleIndex32{0,2,3};
+	const auto add = [&](double x, double y) { md.vertices << makeBoardVertex(static_cast<float>(x), static_cast<float>(y), 0, static_cast<float>(x / width + 0.5), static_cast<float>(0.5 - y / height)); };
+	// 警戒・規制標識と共通: local -Z が表、右へU増加、下へV増加。中心から左上の角を始点に時計回りの扇形。
+	add(0, 0);
+	for (int corner = 0; corner < 4; ++corner)
+	{
+		const double sx = (corner == 1 || corner == 2) ? 1 : -1, sy = corner < 2 ? 1 : -1;
+		for (int step = 0; step <= kCornerSteps; ++step)
+		{
+			// 左上の角は左向き（180度）から上向き（90度）へ。以降の角は 90 度ずつ時計回り。
+			const double angle = Math::Pi - (corner + step / static_cast<double>(kCornerSteps)) * Math::HalfPi;
+			add(sx * (hx - radius) + Cos(angle) * radius, sy * (hy - radius) + Sin(angle) * radius);
+		}
+	}
+	const uint32 rim = static_cast<uint32>(md.vertices.size()) - 1;
+	for (uint32 i = 0; i < rim; ++i) { md.indices << TriangleIndex32{ 0, 1 + i, 1 + (i + 1) % rim }; }
 
 	return md;
 }
@@ -122,6 +131,13 @@ namespace
 {
 	GuideSign::PoleMetadata g_guidePoleMetadata;
 	bool                    g_guidePoleMetadataLoaded = false;
+}
+
+double GuideSign::cantileverCentre(const PoleMetadata& pole, double boardWidth)
+{
+	constexpr double kGap = .3;       // 幅の広い板の左端と柱の中心の間隔
+	constexpr double kSmallGap = .4;  // 腕より狭い板は柱に寄せる
+	return Max(Min<double>(pole.offsetX, boardWidth * .5 + kSmallGap), boardWidth * .5 + kGap);
 }
 
 const GuideSign::PoleMetadata& GuideSign::poleMetadata()
@@ -166,9 +182,9 @@ namespace
 	/// @param length   全長 [px]（シャフト＋矢頭）
 	/// @param angleDeg 先端方向 [度] : 0=上, 90=右, 180=下, 270=左
 	/// @param widthScale 矢の太さ・矢頭の倍率（高速道路の大きな板では 1 より大きい）
-	void drawArrow(double x0, double y0, double length, double angleDeg, const ColorF& col, double widthScale = 1.0)
+	void drawArrow(double x0, double y0, double length, double angleDeg, const ColorF& col, double widthScale = 1.0, double shaftWidth = 0)
 	{
-		const double shaftHalf = GuideSign::kArrowShaftWidth * 0.5 * widthScale;
+		const double shaftHalf = (shaftWidth > 0 ? shaftWidth : GuideSign::kArrowShaftWidth * widthScale) * 0.5;
 		const double headHalf  = GuideSign::kArrowHeadWidth  * 0.5 * widthScale;
 		const double shaftLen  = Max(0.0, length - GuideSign::kArrowHeadHeight * widthScale);
 
@@ -252,6 +268,18 @@ namespace
 			box(-.09, -.14, .20, .58).draw(ink);
 			box(-.23, .38, .46, .12).draw(ink);
 		}
+		else if (name == U"auxiliary")
+		{
+			// 進む先（上）で左に減速車線が 1 本増える形。左右の実線と、車線の間の破線。
+			const double line = h * .06;
+			LineString{ at(-.10, .5), at(-.10, .14), at(-.34, -.10), at(-.34, -.5) }.draw(LineStyle::SquareCap, line, ink);
+			box(.34 - .03, -.5, .06, 1.0).draw(ink);
+			for (const double y : { -.5, -.22, .06, .34 })
+			{
+				box(.12 - .03, y, .06, .16).draw(ink);
+				if (y < 0) { box(-.10 - .03, y, .06, .16).draw(ink); }
+			}
+		}
 	}
 
 	/// @brief 案内標識の統一レンダラ（DirectionDistance / DirectionArrow 共通）
@@ -269,6 +297,11 @@ namespace
 		{
 			// 道路情報板（黒地の文字表示板）は白縁でなく、灰色の筐体の枠で囲む。
 			Rect{ 0, 0, texSize }.drawFrame(borderPx * 3.0, 0.0, tone(ColorF{ .42, .43, .44 }));
+		}
+		else if (background.g > background.b || !g.showReading)
+		{
+			// 高速道路の案内標識（緑）には内側の白縁がない。料金所などの文字だけの小さな板は端に白縁が付く。
+			if (!g.showReading) { Rect{ 0, 0, texSize }.drawFrame(borderPx * 1.5, 0.0, ColorF{ 1, 1, 1 }); }
 		}
 		else
 		{
@@ -296,7 +329,7 @@ namespace
 
 			if (el.kind == SignElementKind::Arrow)
 			{
-				drawArrow(cx, cy, el.arrowLength, el.arrowAngle, fg, el.scale > 0 ? el.scale : 1.0);
+				drawArrow(cx, cy, el.arrowLength, el.arrowAngle, fg, el.scale > 0 ? el.scale : 1.0, el.value * GuideSign::kTexturePxPerM);
 			}
 			else if (el.kind == SignElementKind::ArrowNoHead)
 			{
@@ -310,17 +343,29 @@ namespace
 				font(el.text).draw(th, Arg::leftCenter = Vec2{ cx - width * el.align, cy }, fg);
 				if (g.showReading && !el.reading.isEmpty())
 				{
-					const double readingHeight = fitHeight(fontNum, el.reading, th * (el.boxH > 0 ? el.boxH : 0.42), el.boxW);
+					// 高速道路の標識の長いローマ字は、字高を保ったまま字幅を詰める（長体）。詰めきれない分だけ小さくする。
+					constexpr double kNarrowest = 0.62;
+					const bool condensed = el.boxH > 0 && el.boxW > 0;
+					double readingHeight = th * (el.boxH > 0 ? el.boxH : 0.42);
+					double narrow = 1.0;
+					if (condensed)
+					{
+						const double limit = el.boxW * texSize.x, natural = fontNum(el.reading).region(readingHeight).w;
+						narrow = Clamp(limit / Max(1.0, natural), kNarrowest, 1.0);
+						readingHeight *= Min(1.0, limit / Max(1.0, natural * narrow));
+					}
+					else { readingHeight = fitHeight(fontNum, el.reading, readingHeight, el.boxW); }
 					const double readingY = el.boxH > 0 ? cy + th * (0.54 + el.boxH * 0.5) : cy + th * 0.68;
-					const double readingWidth = fontNum(el.reading).region(readingHeight).w;
-					fontNum(el.reading).draw(readingHeight, Arg::leftCenter = Vec2{ cx - readingWidth * el.align, readingY }, fg);
+					const double readingWidth = fontNum(el.reading).region(readingHeight).w * narrow;
+					const Transformer2D squeeze{ Mat3x2::Scale(Vec2{ narrow, 1.0 }).translated(cx - readingWidth * el.align, readingY) };
+					fontNum(el.reading).draw(readingHeight, Arg::leftCenter = Vec2{ 0, 0 }, fg);
 				}
 			}
 			else if (el.kind == SignElementKind::Panel)
 			{
-				// 番号枠・路線名板・区分線: 角丸の板に文字（2 行目は reading）。
+				// 番号枠・路線名板・区分線: 板に文字（2 行目は reading）。角の丸みは value。
 				const SizeF size{ el.boxW * texSize.x, el.boxH * texSize.y };
-				const RoundRect box{ RectF{ Arg::center = Vec2{ cx, cy }, size }, Min(size.x, size.y) * 0.14 };
+				const RoundRect box{ RectF{ Arg::center = Vec2{ cx, cy }, size }, Min(size.x, size.y) * el.value };
 				if (el.fill.a > 0) { box.draw(tone(el.fill)); }
 				else { box.drawFrame(Max(1.5, texSize.y * 0.012), fg); }
 				if (!el.text.isEmpty())

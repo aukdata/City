@@ -372,8 +372,8 @@ void registerMapTransportTests(TestRunner& runner)
 			const auto* edge = sign.id < 0 ? nullptr : roads.getEdge(sign.parentEdgeId);
 			if (!edge || edge->roadType != RoadType::Expressway) { continue; }
 			String key; bool junction = false;
-			for (const auto& element : sign.elements) { key += element.text + U"/"; junction |= element.reading.includes(U"EXPWY") || element.text.ends_with(U"JCT"); }
-			if (drawn.insert(key + Format(sign.elements.size())).second && (key.includes(U"km/") || key.includes(U"m/") || key.includes(U"出口") || key.includes(U"parking") || key.includes(U"JCT") || key.includes(U"EXPWY") || sign.overhead)) { if (junction) { boards.push_front(sign); } else { boards << sign; } }
+			for (const auto& element : sign.elements) { key += element.text + U"/"; junction |= element.reading.includes(U" EXP") || element.text.ends_with(U"JCT"); }
+			if (drawn.insert(key + Format(sign.elements.size())).second && (key.includes(U"km/") || key.includes(U"m/") || key.includes(U"出口") || key.includes(U"parking") || key.includes(U"JCT") || key.includes(U" EXP") || key.includes(U"車間") || sign.overhead || sign.bracket)) { if (junction) { boards.push_front(sign); } else { boards << sign; } }
 		}
 		const Size sheet{ 1600, 1500 };
 		const RenderTexture target{ sheet };

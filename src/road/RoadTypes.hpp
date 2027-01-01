@@ -248,7 +248,7 @@ enum class SignElementKind : uint8
 	DestName,     ///< 地名＋読み（左寄せ）
 	DestDistance, ///< 距離数字のみ表示、地名は参照保持
 	Panel,        ///< 角丸の板（地色 fill・縁/文字色 ink・文字 text）。番号枠・路線名・区分線に使う
-	Icon,         ///< 休憩施設のマーク。text は parking / fuel / meal / cup / info、scale は盤面高さに対する高さ、fill は抜きの色
+	Icon,         ///< 休憩施設のマーク。text は parking / fuel / meal / cup / info / auxiliary（減速車線の形）、scale は盤面高さに対する高さ、fill は抜きの色
 	PrefectureRouteNumber, ///< 都道府県道番号（六角形）。value に登録番号を格納
 };
 
@@ -264,7 +264,7 @@ struct SignElement
 	// Arrow 用
 	float arrowAngle  = 0.0f;  ///< 矢印回転角 [度]（0=↑, 任意角度可）
 	float arrowLength = 0.0f;  ///< 矢印全長 [px]（始点から矢頭先端まで）
-	float value       = 0.0f;  ///< DestDistance: km 値
+	float value       = 0.0f;  ///< DestDistance: km 値。Panel: 角の丸み（短辺に対する比）
 	// Panel 用（Text・Arrow も ink で色を変えられる）
 	float boxW = 0.0f;         ///< 板の幅（盤面幅に対する比）。Text / DestName では正のとき最大幅
 	float boxH = 0.0f;         ///< 板の高さ（盤面高さに対する比）。Text では読みの字高の比（0 なら 0.42）
@@ -295,7 +295,9 @@ struct GuideSignPlacement
 	bool                  overhead      = false;
 	float                 gantryLeft    = 0.0f;  ///< 門型の左の柱の横位置 [m]（overhead で左右とも 0 なら柱を描かず、隣の板の門型に掛ける）
 	float                 gantryRight   = 0.0f;  ///< 門型の右の柱の横位置 [m]
-	float                 lift          = 0.0f;  ///< 門型で、板を標準の高さから上へずらす量 [m]（JCT の名称板を方面の板の上に載せる）
+	float                 lift          = 0.0f;  ///< 板を標準の高さから上へずらす量 [m]（JCT の名称板、縦に並べる距離標識）
+	/// @brief 同じ位置の片持ち標識の柱に掛け、自分の柱を持たない板。lateralOffset は板の中心。
+	bool                  bracket       = false;
 
 	/// @brief 看板要素（自由配置）。InferAutoForEdge も含めて常にここから描画する。
 	Array<SignElement>    elements;
