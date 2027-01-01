@@ -1,5 +1,6 @@
 ﻿#include "RoadRenderer.hpp"
 #include "RoadNodeBounds.hpp"
+#include "../world/ServiceArea.hpp"
 #include "RoadRenderDetail.hpp"
 #include "../road/RoadSign.hpp"
 #include "../debug/DebugLog.hpp"
@@ -528,6 +529,19 @@ RoadRenderer::EdgeBounds RoadRenderer::edgeBounds(const RoadNetwork& network, in
 		for (const Vec3 point : {curve->p0,curve->p1,curve->p2,curve->p3})
 		{
 			result.radiusSq=Max(result.radiusSq,static_cast<float>(center.distanceFromSq(point)));
+		}
+		// 休憩施設は店舗側の直線車路に属する。両端のランプ接続部と本線側の舗装も可視判定に含める。
+		if (const auto* road=network.getEdge(edgeId); road && road->roadType==RoadType::Expressway && road->lanes.size()==1
+			&& road->lanes.front().lineLeft==LineType::None && road->lanes.front().lineRight==LineType::None)
+		{
+			for (const auto& object : network.objects())
+			{
+				if (object.id<0 || object.parentEdgeId!=edgeId || object.type!=RoadObjectType::ServiceArea) { continue; }
+				const double reach=center.distanceFrom(curve->positionAt(object.arcPos))
+					+Sqrt(Square(curve->totalLength*.5+ServiceArea::taper)+Square(ServiceArea::door));
+				result.radiusSq=Max(result.radiusSq,static_cast<float>(reach*reach));
+				break;
+			}
 		}
 		// 道路を分割すると路面の外接球より塔や主索が高くなる。索はこの区間に切り分けた分だけを含める。
 		if (const auto* edge = network.getEdge(edgeId); edge && edge->useElevation)

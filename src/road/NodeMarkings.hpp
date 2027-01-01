@@ -130,7 +130,8 @@ namespace NodeMarkings
 			Array<Boundary> result;
 			for (const auto& lane : edge.lanes)
 			{
-				if (!lane.allows(TransportMode::Road)) { continue; }
+				// 独自の外周線を持つ場内車路など、両側無標示の車線へランプの線を分岐させない。
+				if (!lane.allows(TransportMode::Road) || (lane.lineLeft==LineType::None && lane.lineRight==LineType::None)) { continue; }
 				// 流入側はノードへ向かう車線、流出側はノードから出る車線だけ。
 				const bool laneForward = lane.dir == LaneDir::Forward;
 				const bool towardNode = laneForward ? !atA : atA;

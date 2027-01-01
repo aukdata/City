@@ -330,6 +330,22 @@ void RoadNetwork::updateNodeCutoffs(int nodeId)
 				if (da.lengthSq()>1e-8 && db.lengthSq()>1e-8)
 				{
 					const double cosine = Clamp(da.normalized().dot(db.normalized()),-1.0,0.98);
+					// 定幅道路の車線増減だけは、舗装・走行曲線・外側線を同じ長いすり付けで結ぶ。
+					// 変速車線など既に幅が変化する区間には二重にすり付けを入れない。
+					const auto uniform=[](const RoadEdge& edge)
+					{
+						return (edge.roadType==RoadType::Arterial || edge.roadType==RoadType::Expressway)
+							&& !edge.lanes.isEmpty() && edge.lanes.all([](const Lane& lane)
+							{
+								return lane.allows(TransportMode::Road) && Abs(lane.offsetA_L-lane.offsetB_L)<.01f
+									&& Abs(lane.offsetA_R-lane.offsetB_R)<.01f;
+							});
+					};
+					if (cosine<-.985 && a->lanes.size()!=b->lanes.size() && a->roadType==b->roadType
+						&& !node->customMarkings && uniform(*a) && uniform(*b))
+					{
+						cutoff=Max(cutoff,Clamp(Max(a->speedLimit,b->speedLimit)*.35f,16.f,35.f));
+					}
 					constexpr double kInnerTurnRadius = 6.0;
 					const double radius = Max(RoadGeometry::structuralWidth(*a),RoadGeometry::structuralWidth(*b))*0.5+kInnerTurnRadius;
 					cutoff = Max(cutoff,static_cast<float>(radius*Sqrt((1.0+cosine)/(1.0-cosine))));

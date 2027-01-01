@@ -5,6 +5,7 @@
 #include "../road/RoadEnvironment.hpp"
 #include "BridgeStructure.hpp"
 #include "../road/NodeMarkings.hpp"
+#include "../world/ServiceArea.hpp"
 
 using namespace RoadRenderDetail;
 
@@ -41,6 +42,32 @@ namespace
 				const double clearance = cutoff * Sqrt(Max(0., 1. - cosine * cosine))
 					- RoadGeometry::structuralWidth(*edge) * .5 * cosine;
 				if (clearance < RoadGeometry::structuralWidth(*other) * .5 + .25) { return true; }
+			}
+		}
+		return false;
+	}
+
+	/// @brief 休憩施設の舗装が節点まで届いているときだけ、通常の隅切りとその上の防護柵を省く。
+	bool coveredByServiceArea(const RoadNetwork& network,int nodeId,const World& world)
+	{
+		const auto* node=network.getNode(nodeId);
+		if (!node || node->attachments.size()!=3 || !NodeMarkings::automaticApplies(network,*node)) { return false; }
+		for (const auto& arm : node->attachments)
+		{
+			const auto* branch=network.getEdge(arm.edgeId);
+			if (!branch || branch->lanes.size()!=1 || branch->lanes.front().lineLeft!=LineType::None
+				|| branch->lanes.front().lineRight!=LineType::None) { continue; }
+			const auto* joint=network.getNode(branch->nodeA==nodeId ? branch->nodeB : branch->nodeA);
+			if (!joint || joint->attachments.size()!=2) { continue; }
+			const int id=joint->attachments[0].edgeId==branch->id ? joint->attachments[1].edgeId : joint->attachments[0].edgeId;
+			for (const auto& object : network.objects())
+			{
+				if (object.id<0 || object.parentEdgeId!=id || object.type!=RoadObjectType::ServiceArea) { continue; }
+				const auto* road=network.getEdge(id);
+				const auto curve=network.getBezier(id);
+				if (!road || !curve) { continue; }
+				const auto area=ServiceArea::layout(*road,*curve,object,world);
+				if (area && area->at(branch->nodeA==nodeId ? -area->gate() : area->gate(),0).distanceFrom(node->position)<.5) { return true; }
 			}
 		}
 		return false;
@@ -479,6 +506,8 @@ Array<PartMeshEntry> RoadRenderer::buildNodeCapParts(const RoadNetwork& network,
                                                      const World& world, [[maybe_unused]] int div,
                                                      bool onlyOpenEdges)
 {
+	// 場内の舗装と節点まで延ばしたランプで覆われている。交差点の隅切りを重ねると柵が白線を横切る。
+	if (coveredByServiceArea(network,nodeId,world)) { return {}; }
 	const auto layout = JunctionGeometry::build(network, nodeId, onlyOpenEdges, &world);
 	Array<PartMeshEntry> entries;
 	if (layout.asphalt.vertices.isEmpty()) { return entries; }

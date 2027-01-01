@@ -11,6 +11,7 @@
 #include "src/ui/CollapsibleHudPanel.hpp"
 #include "src/ui/LandParcelPanel.hpp"
 #include "src/road/RoadMarkingGenerator.hpp"
+#include "src/road/LaneTaper.hpp"
 #include "src/render/WorldRenderer.hpp"
 #include "src/render/TreeGeometry.hpp"
 #include "src/render/CityLighting.hpp"
@@ -179,6 +180,26 @@ void registerUrbanUsabilityTests(TestRunner& runner)
 			camera.walk({0,1},1,world);
 			context.expect(camera.eyePosition().distanceFrom(eye)<.0001,U"Opposite keys undo the displacement");
 		}
+	});
+	runner.add(U"RoadMarkings.LaneReduction",[](TestContext& context)
+	{
+		RoadNetwork roads;
+		const int a=roads.addNode({0,0,0}),b=roads.addNode({120,0,0}),c=roads.addNode({240,0,0});
+		const int wide=*roads.addEdge(a,b,{40,0,0},{80,0,0},RoadType::Arterial,4);
+		const int narrow=*roads.addEdge(b,c,{160,0,0},{200,0,0},RoadType::Arterial,2);
+		for (int id : {wide,narrow}) { roads.getEdge(id)->edgeState=EdgeState::Open; }
+		roads.rebuildNodeConnectivity(a,b);
+		const auto& approach=*roads.getEdge(wide);
+		const auto merge=LaneTaper::ahead(roads,approach,0);
+		context.expect(merge && merge->side==1 && !LaneTaper::ahead(roads,approach,1) && approach.cutoffB>=15.f,
+			U"Only the disappearing lane merges toward the through lane before the transition");
+		auto& taper=*roads.getEdge(narrow);
+		taper.lanes=approach.lanes;
+		taper.lanes[1].offsetB_R=taper.lanes[1].offsetB_L;
+		taper.lanes[3].offsetB_R=taper.lanes[3].offsetB_L;
+		const auto passing=LaneTaper::ahead(roads,approach,1);
+		context.expect(passing && passing->side==-1 && !LaneTaper::ahead(roads,approach,0) && !LaneTaper::ahead(roads,taper,3),
+			U"An overtaking lane tapers toward the left, with no merge arrow on the reverse expansion");
 	});
 	runner.add(U"RoadMarkings.SeamRequiresBothApproaches",[](TestContext& context)
 	{

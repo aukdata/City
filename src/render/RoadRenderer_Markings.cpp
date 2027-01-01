@@ -6,6 +6,7 @@
 #include "../road/JunctionGuidance.hpp"
 #include "../road/RoadMarkingGenerator.hpp"
 #include "../road/NodeMarkings.hpp"
+#include "../road/LaneTaper.hpp"
 
 using namespace RoadRenderDetail;
 
@@ -196,7 +197,7 @@ namespace
 	void appendBezierLine(Array<RoadRenderer::LaneLineBatch>& out,
 	                      const Vec3& from, const Vec3& to,
 	                      const Vec3& tanFrom, const Vec3& tanTo,
-	                      float lineWidth, const ColorF& color, [[maybe_unused]] const World& world, const MeshData* surface = nullptr, bool roundBend = false)
+	                      float lineWidth, const ColorF& color, [[maybe_unused]] const World& world, const MeshData* surface = nullptr, bool roundBend = false, float dash = 0, float gap = 0)
 	{
 		const Vec3 diff = to - from;
 		if (diff.lengthSq() < 0.01) return;
@@ -221,6 +222,9 @@ namespace
 
 		const int divisions = Clamp(static_cast<int>(Ceil(dist / 1.5)),12,64);
 		const double hw = static_cast<double>(lineWidth * 0.5f);
+		// 短い継ぎ目には破線の周期が収まるときだけ、整数本を均等に割り付ける。
+		const int cycles=gap>0 ? static_cast<int>(Round(dist/(dash+gap))) : 0;
+		const double phaseScale=cycles*(dash+gap)/divisions;
 		MeshData md;
 
 		for (int k = 0; k <= divisions; ++k)
@@ -240,9 +244,13 @@ namespace
 			md.vertices << makeVert(p - right * hw, 0, static_cast<float>(t));
 			md.vertices << makeVert(p + right * hw, 1, static_cast<float>(t));
 
-			if (k > 0)
-				appendQuad(md.indices, base - 2, base - 1, base, base + 1);
+			// 次の区間は破線の先頭から描き始めるので、手前は空白で終える。
+			if (k>0 && (gap<=0 || Math::Fmod((divisions-k+.5)*phaseScale,static_cast<double>(dash+gap))>=gap))
+			{
+				appendQuad(md.indices,base-2,base-1,base,base+1);
+			}
 		}
+		if (md.indices.isEmpty()) { return; }
 		if (surface) { md = RoadGeometry::projectMarking(md,*surface); }
 		if (!md.vertices.isEmpty())
 			out << RoadRenderer::LaneLineBatch{ color.removeSRGBCurve(), md };
@@ -537,6 +545,38 @@ namespace
 			return best;
 		};
 		const auto seat = [&](MeshData& mesh) { for (auto& vertex : mesh.vertices) { vertex.pos.y = static_cast<float>(seatHeight(Vec3{ vertex.pos })); } };
+		// 標示のある道路が一本だけなら、切り口から場内舗装の始まる節点まで外側線を通す。
+		const auto* junction=network.getNode(nodeId);
+		if (junction && !junction->customMarkings && set.lines.isEmpty())
+		{
+			const RoadEdge* ramp=nullptr;
+			for (const auto& arm : junction->attachments)
+			{
+				const auto* road=network.getEdge(arm.edgeId);
+				if (!road || !road->lanes.any([](const Lane& lane) { return lane.lineLeft!=LineType::None || lane.lineRight!=LineType::None; })) { continue; }
+				if (ramp || road->lanes.size()!=1) { return; }
+				ramp=road;
+			}
+			if (!ramp || !ramp->isRoadbedBuilt()) { return; }
+			const auto curve=network.getBezier(ramp->id);
+			if (!curve) { return; }
+			const bool start=ramp->nodeA==nodeId;
+			MeshData paint;
+			const auto& lane=ramp->lanes.front();
+			const auto outline=[&](LineType type,float a,float b)
+			{
+				if (type!=LineType::SolidWhite) { return; }
+				appendDashedStrip(paint.vertices,paint.indices,*curve,world,insidePavement(*ramp,a,0),insidePavement(*ramp,b,1),
+					lineStyleFor(type).lineWidth*.5f,0,0,
+					start ? 0.f : curve->totalLength-ramp->cutoffB,start ? ramp->cutoffA : curve->totalLength,
+					static_cast<float>(kRoadLineLift),ramp->usesDesignHeight());
+			};
+			outline(lane.lineLeft,lane.offsetA_L,lane.offsetB_L);
+			outline(lane.lineRight,lane.offsetA_R,lane.offsetB_R);
+			seat(paint);
+			if (!paint.indices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ColorF{1},paint}; }
+			return;
+		}
 		Array<Optional<CubicBezier>> curves;
 		// 導流帯のない分合流（料金所側の鼻）は、2 本のランプが長く重なって切り口が節点から遠い（90m 以上）。
 		// 切り口どうしを 1 本の 3 次曲線で結ぶと路面からずれて扇状に広がるので、線をつながる道路の形に沿わせる。
@@ -862,6 +902,41 @@ static std::function<Vec3(const Vec3&, const Vec3&)> sharedEndLineAdjust(const R
 		return result;
 	};
 }
+/// @brief 絞り始めを起点に、まだ十分な幅のある車線へ合流矢印を最大3本描く。
+static MeshData mergeArrows(const RoadNetwork& network,const RoadEdge& edge,const CubicBezier& curve,float begin,float end)
+{
+	MeshData mesh;
+	if (edge.lanes.size()<2 || (edge.roadType!=RoadType::Expressway && edge.roadType!=RoadType::Arterial)) { return mesh; }
+	for (int i=0;i<static_cast<int>(edge.lanes.size());++i)
+	{
+		const auto merge=LaneTaper::ahead(network,edge,i);
+		if (!merge) { continue; }
+		const Lane& lane=edge.lanes[i];
+		const bool forward=lane.dir==LaneDir::Forward;
+		const float sign=forward ? 1.f : -1.f;
+		const float pitch=Clamp(edge.speedLimit*.25f,13.f,25.f);
+		const float origin=forward ? curve.totalLength-edge.cutoffB : edge.cutoffA;
+		for (int k=0;k<3;++k)
+		{
+			const float center=origin-sign*((k+.5f)*pitch-merge->distance);
+			if (center-3.f<begin || center+3.f>end) { continue; }
+			const auto point=[&](double x,float y)
+			{
+				const float arc=center+y*sign;
+				const double offset=lane.centerAt(arc/curve.totalLength)+x*merge->side*sign;
+				return curve.positionAt(arc)+tangentToRight(curve.tangentAt(arc))*offset;
+			};
+			const auto bar=[&](Vec3 a,Vec3 b) { appendBar(mesh.vertices,mesh.indices,a,b,.16f); };
+			const Vec3 bend=point(-.65f,-.45f),tip=point(.88f,2.42f);
+			bar(point(-.65f,-2.5f),bend);
+			bar(bend,tip);
+			bar(point(-.32f,1.44f),tip);
+			bar(point(.76f,.88f),tip);
+		}
+	}
+	return mesh;
+}
+
 PaintMeshes RoadRenderDetail::laneLineMeshes(
 	const RoadNetwork& network, const RoadEdge& edge, const CubicBezier& bezier, const World& world,
 	float marginA, float marginB, const Array<RoadMarkingPlacement>& placements)
@@ -881,8 +956,24 @@ PaintMeshes RoadRenderDetail::laneLineMeshes(
 	for (const RoadMarkingPlacement& marking : placements)
 	{
 		if (marking.kind != RoadMarkingKind::LaneLine || marking.scope != RoadMarkingScope::Edge) continue;
-		const float sStart = Max(edgeRange.sStart, marking.arcOffset);
-		const float sEnd = Min(edgeRange.sEnd, marking.arcOffset + marking.length);
+		float sStart = Max(edgeRange.sStart, marking.arcOffset);
+		float sEnd = Min(edgeRange.sEnd, marking.arcOffset + marking.length);
+		// 幅1m未満の先端は外側線だけを残し、境界の破線と重ねない。
+		if (marking.autoGenerated && !marking.opposingTraffic
+			&& (marking.boundaryType==LineType::DashedWhite || marking.boundaryType==LineType::DashedWhiteThick))
+		{
+			for (const auto& lane : edge.lanes)
+			{
+				const float a=LaneTaper::width(lane,true),b=LaneTaper::width(lane,false);
+				if (Min(a,b)>=1.f) { continue; }
+				const auto same=[&](float x,float y) { return Abs(marking.lateralCenter-x)<.01f && Abs(marking.lateralEnd-y)<.01f; };
+				if (!same(lane.offsetA_L,lane.offsetB_L) && !same(lane.offsetA_R,lane.offsetB_R)) { continue; }
+				if (Max(a,b)<=1.f) { sEnd=sStart; break; }
+				const float limit=bezier.totalLength*(1.f-a)/(b-a);
+				if (a<b) { sStart=Max(sStart,limit); }
+				else { sEnd=Min(sEnd,limit); }
+			}
+		}
 		if (sEnd - sStart <= 0.1f) continue;
 
 		const float tStart = Clamp(sStart / Max(1.0f, bezier.totalLength), 0.0f, 1.0f);
@@ -892,7 +983,8 @@ PaintMeshes RoadRenderDetail::laneLineMeshes(
 		if (!startRange.valid || !endRange.valid) continue;
 
 		const float lineWidth = Clamp(marking.width, 0.12f, 0.32f);
-		const float halfLineWidth = lineWidth * 0.5f;
+		const float halfLineWidth = (marking.autoGenerated && marking.boundaryType==LineType::DashedWhiteThick
+			? lineStyleFor(marking.boundaryType).lineWidth : lineWidth) * .5f;
 		const float startMin = startRange.left + halfLineWidth + 0.45f;
 		const float startMax = startRange.right - halfLineWidth - 0.45f;
 		const float endMin = endRange.left + halfLineWidth + 0.45f;
@@ -941,6 +1033,20 @@ PaintMeshes RoadRenderDetail::laneLineMeshes(
 			approachStrokes(arterialStyle(marking.opposingTraffic), sStart, sEnd, bezier.totalLength,
 				priorityA, priorityB, atJunction(edge.nodeA), atJunction(edge.nodeB), paint);
 		}
+		else if (marking.autoGenerated && type==LineType::DashedWhiteThick)
+		{
+			// 2mの路面分割に丸めると3mの破線が2mと4mで交互になる。弧長で端点を決める。
+			const auto adjust=sharedEndLineAdjust(network,edge,lateralA,true);
+			const float span=sEnd-sStart;
+			const int count=Max(1,static_cast<int>(Round(span/(style.dashLen+style.gapLen))));
+			const float pitch=span/count;
+			for (int i=0;i<count;++i)
+			{
+				const float start=sStart+i*pitch;
+				appendDashedStrip(md.vertices,md.indices,bezier,world,offsetA,offsetB,halfLineWidth,0,0,
+					start,start+Min(style.dashLen,pitch*.6f),static_cast<float>(kRoadLineLift),edge.usesDesignHeight(),adjust);
+			}
+		}
 		else
 		{
 			appendDashedStrip(md.vertices, md.indices, bezier, world, offsetA, offsetB, halfLineWidth,
@@ -953,6 +1059,16 @@ PaintMeshes RoadRenderDetail::laneLineMeshes(
 		{
 			const ColorF lineColor = style.color.removeSRGBCurve();
 			batches << RoadRenderer::LaneLineMeshData{ lineColor, std::move(md) };
+		}
+	}
+	if (placements.any([](const auto& line) { return line.autoGenerated && line.kind==RoadMarkingKind::LaneLine; }))
+	{
+		auto arrows=mergeArrows(network,edge,bezier,edgeRange.sStart,edgeRange.sEnd);
+		if (!arrows.indices.isEmpty())
+		{
+			arrows=RoadGeometry::projectMarking(arrows,surface);
+			if (!overlap.indices.isEmpty()) { arrows=RoadGeometry::excludeSurface(arrows,overlap); }
+			if (!arrows.indices.isEmpty()) { batches << RoadRenderer::LaneLineMeshData{ColorF{1},std::move(arrows)}; }
 		}
 	}
 	return batches;
@@ -1428,11 +1544,6 @@ PaintMeshes RoadRenderDetail::crosswalkMeshes(
 Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildJointBlendLaneLines(
 	const RoadNetwork& network, int nodeId, const RoadNode& node, const World& world) const
 {
-	auto calcEdgeLine = [&](const RoadEdge& edge, float offset) -> EdgeLineInfo
-	{
-		return calcEdgeLineAt(network, nodeId, world, edge, offset);
-	};
-
 	const RoadEdge* edgeA = network.getEdge(node.attachments[0].edgeId);
 	const RoadEdge* edgeB = network.getEdge(node.attachments[1].edgeId);
 	if (!edgeA || !edgeB) return {};
@@ -1445,230 +1556,59 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildJointBlendLaneLines(
 	}
 	Array<LaneLineBatch> batches;
 
-	// 共通フレームに正規化された車線情報
-	struct LaneAtNode
+	// 同じ境界を隣り合う車線ごとに二度描かない。増減部では外周だけを結び、
+	// 消える車線の内側の破線を外側線へ向けて斜めに接続しない。
+	struct End { EdgeLineInfo line; LineType type; };
+	const auto endAt=[&](const RoadEdge& edge,const Lane& lane,bool driverLeft)
 	{
-		Vec3     leftPos,  leftTan;
-		Vec3     rightPos, rightTan;
-		LineType lineLeft;
-		LineType lineRight;
-		float    centerCommon;
-		int      rawFlow;
-		int      groupId;
+		const auto curve=network.getBezier(edge.id);
+		const bool atA=edge.nodeA==nodeId;
+		const bool left=driverLeft==(lane.dir==LaneDir::Forward);
+		const float cut=atA ? edge.cutoffA : edge.cutoffB;
+		const float fraction=curve ? Clamp((cut-.1f)/Max(.01f,curve->totalLength),0.f,.45f) : 0.f;
+		const float t=atA ? fraction : 1.f-fraction;
+		const float offset=left ? Math::Lerp(lane.offsetA_L,lane.offsetB_L,t) : Math::Lerp(lane.offsetA_R,lane.offsetB_R,t);
+		return End{calcEdgeLineAt(network,nodeId,world,edge,offset),left ? lane.lineLeft : lane.lineRight};
 	};
-
-	// Transport the cross section through the bend using edge orientation.
-	// Projecting onto one world-space right vector collapses the other arm at 90 degrees.
-	const bool referenceStartsAtNode = edgeA->nodeA == nodeId;
-
-	auto buildInfos = [&](const RoadEdge& edge, bool isNodeAEdge) -> Array<LaneAtNode>
+	Array<std::pair<Vec3,Vec3>> painted;
+	const auto join=[&](const End& a,const End& b)
 	{
-		Array<LaneAtNode> out;
-		out.reserve(edge.lanes.size());
-		for (const auto& L : edge.lanes)
+		if (a.type==LineType::None || b.type==LineType::None) { return; }
+		const auto& p=a.line.pos;
+		const auto& q=b.line.pos;
+		for (const auto& [x,y] : painted)
 		{
-			const float oL = isNodeAEdge ? L.offsetA_L : L.offsetB_L;
-			const float oR = isNodeAEdge ? L.offsetA_R : L.offsetB_R;
-			const auto  infoL = calcEdgeLine(edge, oL);
-			const auto  infoR = calcEdgeLine(edge, oR);
-			const bool swap = edge.id != edgeA->id && isNodeAEdge == referenceStartsAtNode;
-
-			LaneAtNode info;
-			if (swap)
-			{
-				info.leftPos  = infoR.pos;  info.leftTan  = infoR.tangent;
-				info.rightPos = infoL.pos;  info.rightTan = infoL.tangent;
-				info.lineLeft = L.lineRight;
-				info.lineRight = L.lineLeft;
-			}
-			else
-			{
-				info.leftPos  = infoL.pos;  info.leftTan  = infoL.tangent;
-				info.rightPos = infoR.pos;  info.rightTan = infoR.tangent;
-				info.lineLeft = L.lineLeft;
-				info.lineRight = L.lineRight;
-			}
-			info.centerCommon = (oL+oR)*0.5f*(swap ? -1.0f : 1.0f);
-
-			const bool outgoing = (L.dir == LaneDir::Forward) == isNodeAEdge;
-			info.rawFlow = (edge.id == edgeA->id ? outgoing : !outgoing) ? 0 : 1;
-			info.groupId = -1;
-
-			out << info;
+			if ((p.distanceFromSq(x)<.001 && q.distanceFromSq(y)<.001) || (p.distanceFromSq(y)<.001 && q.distanceFromSq(x)<.001)) { return; }
 		}
-		return out;
+		painted << std::pair{p,q};
+		const auto style=lineStyleFor(NodeMarkings::stronger(a.type,b.type));
+		appendBezierLine(batches,p,q,a.line.tangent,b.line.tangent,style.lineWidth,style.color,world,&surface,true,style.dashLen,style.gapLen);
 	};
-
-	const bool isNodeA_A = (edgeA->nodeA == nodeId);
-	const bool isNodeA_B = (edgeB->nodeA == nodeId);
-
-	auto infosA = buildInfos(*edgeA, isNodeA_A);
-	auto infosB = buildInfos(*edgeB, isNodeA_B);
-
-	// groupId の付与: centerCommon 昇順に並べ、rawFlow が変わるたびに新グループ
-	auto assignGroups = [](Array<LaneAtNode>& infos) -> int
+	const auto flow=[&](const RoadEdge& from,const RoadEdge& to)
 	{
-		if (infos.isEmpty()) return 0;
-		Array<int> ids(infos.size());
-		for (int i = 0; i < static_cast<int>(infos.size()); ++i) ids[i] = i;
-		ids.sort_by([&](int a, int b)
+		const auto in=LaneTaper::ordered(from,nodeId,true),out=LaneTaper::ordered(to,nodeId,false);
+		if (in.isEmpty() || out.isEmpty()) { return; }
+		join(endAt(from,from.lanes[in.front()],true),endAt(to,to.lanes[out.front()],true));
+		join(endAt(from,from.lanes[in.back()],false),endAt(to,to.lanes[out.back()],false));
+		const size_t n=Min(in.size(),out.size());
+		const bool extraLeft=in.size()!=out.size() && LaneTaper::extraLeft(node,from,in,to,out);
+		const auto divider=[&](const RoadEdge& edge,const Array<int>& ids,size_t i)
 		{
-			return infos[a].centerCommon < infos[b].centerCommon;
-		});
-		int gid = 0;
-		int prevFlow = infos[ids[0]].rawFlow;
-		infos[ids[0]].groupId = gid;
-		for (int k = 1; k < static_cast<int>(ids.size()); ++k)
-		{
-			const int i = ids[k];
-			if (infos[i].rawFlow != prevFlow) { ++gid; prevFlow = infos[i].rawFlow; }
-			infos[i].groupId = gid;
-		}
-		return gid + 1;
-	};
-
-	const int numGroupsA = assignGroups(infosA);
-	const int numGroupsB = assignGroups(infosB);
-	const int numGroups  = Max(numGroupsA, numGroupsB);
-
-	// 未ペア車線テーパー: 左右両方を targetPos に収束
-	auto drawTaper = [&](const LaneAtNode& l, const Vec3& targetPos, const Vec3& targetTan)
-	{
-		if (l.lineLeft != LineType::None)
-		{
-			const auto lineStyle = lineStyleFor(l.lineLeft);
-			appendBezierLine(batches, l.leftPos, targetPos, l.leftTan, targetTan,
-			                 lineStyle.lineWidth, lineStyle.color, world, &surface, true);
-		}
-		if (l.lineRight != LineType::None)
-		{
-			const auto lineStyle = lineStyleFor(l.lineRight);
-			appendBezierLine(batches, l.rightPos, targetPos, l.rightTan, targetTan,
-			                 lineStyle.lineWidth, lineStyle.color, world, &surface, true);
-		}
-	};
-
-	// グループ境界を越えた参照のために、ペアリングと未ペアをグローバル追跡
-	Array<int> globalPairA(infosA.size(), -1);
-	Array<int> globalPairB(infosB.size(), -1);
-	Array<int> unpairedA, unpairedB;
-
-	for (int group = 0; group < numGroups; ++group)
-	{
-		Array<int> idsA, idsB;
-		for (int i = 0; i < static_cast<int>(infosA.size()); ++i)
-			if (infosA[i].groupId == group) idsA << i;
-		for (int j = 0; j < static_cast<int>(infosB.size()); ++j)
-			if (infosB[j].groupId == group) idsB << j;
-
-		const auto sortInsideOut = [&](const Array<LaneAtNode>& infos)
-		{
-			return [&infos](int a, int b)
-			{
-				return Math::Abs(infos[a].centerCommon) < Math::Abs(infos[b].centerCommon);
-			};
+			const auto& left=edge.lanes[ids[i-1]];
+			const auto& right=edge.lanes[ids[i]];
+			const bool atA=edge.nodeA==nodeId;
+			auto result=endAt(edge,left,false);
+			result.type=NodeMarkings::stronger(result.type,endAt(edge,right,true).type);
+			if (Min(LaneTaper::width(left,atA),LaneTaper::width(right,atA))<1.f) { result.type=LineType::None; }
+			return result;
 		};
-		idsA.sort_by(sortInsideOut(infosA));
-		idsB.sort_by(sortInsideOut(infosB));
-
-		Array<int>  pairIdx(idsA.size(), -1);
-		Array<bool> usedB(idsB.size(), false);
-		for (int k = 0; k < static_cast<int>(idsA.size()); ++k)
+		for (size_t i=1;i<n;++i)
 		{
-			const float ca = infosA[idsA[k]].centerCommon;
-			float best = 1e9f; int bestM = -1;
-			for (int m = 0; m < static_cast<int>(idsB.size()); ++m)
-			{
-				if (usedB[m]) continue;
-				const float d = Math::Abs(ca - infosB[idsB[m]].centerCommon);
-				if (d < best) { best = d; bestM = m; }
-			}
-			if (bestM >= 0) { pairIdx[k] = bestM; usedB[bestM] = true; }
+			join(divider(from,in,i+(extraLeft ? in.size()-n : 0)),divider(to,out,i+(extraLeft ? out.size()-n : 0)));
 		}
-
-		for (int k = 0; k < static_cast<int>(idsA.size()); ++k)
-		{
-			if (pairIdx[k] < 0) continue;
-			const auto& lA = infosA[idsA[k]];
-			const auto& lB = infosB[idsB[pairIdx[k]]];
-			const LineType lineL = (lA.lineLeft != LineType::None && lB.lineLeft != LineType::None) ? lA.lineLeft : LineType::None;
-			const LineType lineR = (lA.lineRight != LineType::None && lB.lineRight != LineType::None) ? lA.lineRight : LineType::None;
-			if (lineL != LineType::None)
-			{
-				const auto lineStyle = lineStyleFor(lineL);
-				appendBezierLine(batches, lA.leftPos, lB.leftPos, lA.leftTan, lB.leftTan,
-				                 lineStyle.lineWidth, lineStyle.color, world, &surface, true);
-			}
-			if (lineR != LineType::None)
-			{
-				const auto lineStyle = lineStyleFor(lineR);
-				appendBezierLine(batches, lA.rightPos, lB.rightPos, lA.rightTan, lB.rightTan,
-				                 lineStyle.lineWidth, lineStyle.color, world, &surface, true);
-			}
-		}
-
-		for (int k = 0; k < static_cast<int>(idsA.size()); ++k)
-			if (pairIdx[k] >= 0) globalPairA[idsA[k]] = idsB[pairIdx[k]];
-		for (int m = 0; m < static_cast<int>(idsB.size()); ++m)
-			if (usedB[m])
-			{
-				for (int k = 0; k < static_cast<int>(idsA.size()); ++k)
-					if (pairIdx[k] == m) { globalPairB[idsB[m]] = idsA[k]; break; }
-			}
-
-		for (int k = 0; k < static_cast<int>(idsA.size()); ++k)
-			if (pairIdx[k] < 0) unpairedA << idsA[k];
-		for (int m = 0; m < static_cast<int>(idsB.size()); ++m)
-			if (!usedB[m]) unpairedB << idsB[m];
-	}
-
-	auto findInnerNeighbor = [](const Array<LaneAtNode>& infos, int xIdx) -> int
-	{
-		const float xc = infos[xIdx].centerCommon;
-		const float xMag = Math::Abs(xc);
-		const bool xPositive = (xc >= 0.0f);
-		int bestIdx = -1;
-		float bestMag = -1.0f;
-		for (int i = 0; i < static_cast<int>(infos.size()); ++i)
-		{
-			if (i == xIdx) continue;
-			const float c = infos[i].centerCommon;
-			if ((c >= 0.0f) != xPositive) continue;
-			const float mag = Math::Abs(c);
-			if (mag >= xMag) continue;
-			if (mag > bestMag) { bestMag = mag; bestIdx = i; }
-		}
-		return bestIdx;
 	};
-
-	auto computeTaperTarget = [&](int xIdx, bool fromIsA)
-		-> Optional<std::pair<Vec3, Vec3>>
-	{
-		const auto& infosFrom = fromIsA ? infosA : infosB;
-		const auto& infosTo   = fromIsA ? infosB : infosA;
-		const auto& globalPairFrom = fromIsA ? globalPairA : globalPairB;
-
-		const int innerIdx = findInnerNeighbor(infosFrom, xIdx);
-		if (innerIdx < 0) return none;
-		const int pairedIdx = globalPairFrom[innerIdx];
-		if (pairedIdx < 0) return none;
-		const LaneAtNode& Y  = infosFrom[innerIdx];
-		const LaneAtNode& pY = infosTo[pairedIdx];
-		const bool outerIsRight = (Y.centerCommon >= 0.0f);
-		if ((outerIsRight ? pY.lineRight : pY.lineLeft)==LineType::None) { return none; }
-		return std::make_pair(
-			outerIsRight ? pY.rightPos : pY.leftPos,
-			outerIsRight ? pY.rightTan : pY.leftTan);
-	};
-
-	for (int xIdx : unpairedA)
-	{
-		if (const auto target=computeTaperTarget(xIdx,true)) { drawTaper(infosA[xIdx],target->first,target->second); }
-	}
-	for (int xIdx : unpairedB)
-	{
-		if (const auto target=computeTaperTarget(xIdx,false)) { drawTaper(infosB[xIdx],target->first,target->second); }
-	}
+	flow(*edgeA,*edgeB);
+	flow(*edgeB,*edgeA);
 
 	return batches;
 }

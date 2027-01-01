@@ -400,17 +400,26 @@ namespace
 		};
 		// 舗装の両端をランプへ絞る。横断勾配の変化点で床版を分割。
 		const double half=a.halfRow();
+		const auto& settings=GenerationSettings::get();
+		const double rampHalf=settings.expressway_rampLaneWidth*.5;
+		// 外側と本線側で幅の異なるランプの路肩を、場内の舗装幅へ滑らかにすり付ける。
+		const auto shoulder=[&](double x,double width)
+		{
+			return (rampHalf+width-2.5)*ServiceArea::blend(1.-(a.gate()-Abs(x))/(a.taper*.4));
+		};
+		const auto outer=[&](double x) { return a.boundary(x)+shoulder(x,settings.expressway_rampOuterShoulder); };
 		for (double x=-a.gate();x<a.gate();x+=2.)
 		{
 			const double end=Min(x+2.,a.gate());
 			for (const auto [z0,z1] : {std::pair{-2.5,2.},std::pair{2.,12.},std::pair{12.,42.}})
 			{
-				if (Max(a.boundary(x),a.boundary(end))<=z0) { continue; }
+				if (Max(outer(x),outer(end))<=z0) { continue; }
 				auto slab=MeshData::Box(Float3{0,0,0},Float3{1,1,1});
 				for (auto& v : slab.vertices)
 				{
 					const double u=v.pos.x<0 ? x : end;
-					const double z=Min(a.boundary(u),v.pos.z<0 ? z0 : z1);
+					const double inner=z0<0 ? z0-shoulder(u,settings.expressway_rampInnerShoulder) : z0;
+					const double z=Min(outer(u),v.pos.z<0 ? inner : z1);
 					v.pos=Float3{a.at(u,z,v.pos.y<0 ? -5. : 0.)};
 					const auto n=v.normal;
 					v.normal=Float3{a.along*n.x+a.left*n.z+Vec3{0,n.y,0}};
@@ -463,7 +472,8 @@ namespace
 		for (double sign : {-1.,1.})
 		{
 			fence(sign*(half+a.shopWidth*.5)*.5,a.door-.2,half-a.shopWidth*.5);
-			const double laneEdge=GenerationSettings::get().expressway_rampLaneWidth*.5;
+			// ランプ側の白線に合わせて路盤端から10cm内側に置く。
+			const double laneEdge=rampHalf-.1;
 			for (double x=0.;x<a.gate();x+=3.)
 			{
 				stripe({sign*x,-laneEdge},{sign*Min(x+3.,a.gate()),-laneEdge},.2);

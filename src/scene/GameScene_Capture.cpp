@@ -460,9 +460,10 @@ void GameScene::updateStreamingBenchmark()
 void GameScene::updateCaptureCityRenders()
 {
 	// --capture-city --rest-areas は通常生成した上下線を走らせ、同じ敷地を時系列で追う。
-	static const bool restReview=System::GetCommandLineArgs().contains(U"--rest-areas") && !getData().captureRoadRenders;
-	if (restReview && m_captureIndex==0) { m_captureIndex=38; }
-	const int kCaptureCount = getData().captureRoadRenders ? 6 : (restReview ? 60 : 40);
+	static const bool laneReview=System::GetCommandLineArgs().contains(U"--lane-transitions") && !getData().captureRoadRenders;
+	static const bool restReview=laneReview || (System::GetCommandLineArgs().contains(U"--rest-areas") && !getData().captureRoadRenders);
+	if (restReview && m_captureIndex==0) { m_captureIndex=laneReview ? 40 : 38; }
+	const int kCaptureCount = getData().captureRoadRenders ? 6 : (laneReview ? 46 : restReview ? 60 : 40);
 	const int warmupFrames = m_captureIndex == 22 ? 240 : 80;
 
 	m_clock.speed = TimeSpeed::Paused;
@@ -792,6 +793,28 @@ void GameScene::updateCaptureCityRenders()
 		case 40: case 41: case 42: case 43: case 44: case 45: case 46: case 47: case 48: case 49:
 		case 50: case 51: case 52: case 53: case 54: case 55: case 56: case 57: case 58: case 59:
 		{
+			// 同一シードで休憩施設の出入口・本線の車線減少・増加を順に確認する。
+			if (laneReview && InRange(m_captureIndex,42,44))
+			{
+				const bool reduction=m_captureIndex!=43;
+				double longest=0;
+				for (const auto& edge : m_network.edges())
+				{
+					if (edge.id<0 || edge.roadType!=RoadType::Expressway || edge.tunnel || edge.lanes.size()<2) { continue; }
+					const Lane& lane=edge.lanes.front();
+					const float a=lane.offsetA_R-lane.offsetA_L,b=lane.offsetB_R-lane.offsetB_L;
+					if (lane.lineRight!=LineType::DashedWhiteThick || (reduction ? b : a)>.1f || (reduction ? a : b)<2.8f) { continue; }
+					const auto curve=m_network.getBezier(edge.id);
+					if (!curve || curve->totalLength<=longest) { continue; }
+					longest=curve->totalLength;
+					const float arc=reduction ? 0.f : curve->totalLength;
+					const Vec3 forward=-tangentToRight(curve->tangentAt(arc));
+					m_camera.setCaptureState(curve->positionAt(arc),m_captureIndex==44 ? 173.f : 130.f,static_cast<float>(Atan2(forward.x,forward.z)),static_cast<float>(75_deg));
+					DBG_LOG(U"[LaneCamera] view={} edge={} width={:.1f}->{:.1f} length={:.1f}"_fmt(m_captureIndex,edge.id,a,b,longest));
+				}
+				if (!longest) { DebugLog::print(U"[LaneCamera] no full taper"); }
+				break;
+			}
 			const bool garden=m_captureIndex%2!=0;
 			int best=-1;
 			for (const auto& object : m_network.objects())
@@ -807,7 +830,8 @@ void GameScene::updateCaptureCityRenders()
 				if (score<=best) { continue; }
 				best=score;
 				const Vec3 forward=area->left;
-				m_camera.setCaptureState(area->at(0,20.),static_cast<float>(area->gate()*1.85),
+				const bool mouth=laneReview && m_captureIndex==45;
+				m_camera.setCaptureState(mouth ? area->at(-area->gate()+12.,3.) : area->at(0,20.),mouth ? 69.f : static_cast<float>(area->gate()*1.85),
 					static_cast<float>(Atan2(forward.x,forward.z)),static_cast<float>(67_deg));
 				DBG_LOG(U"[RestCamera] view={} edge={} garden={} active={}"_fmt(m_captureIndex,edge->id,garden,active));
 			}
@@ -912,7 +936,9 @@ void GameScene::updateCaptureCityRenders()
 	{
 		const FilePath directory=U"Screenshot/"+getData().captureFolder;
 		FileSystem::CreateDirectories(directory);
-		const String name=m_captureIndex<40 ? captureFileName(m_captureIndex)
+		const String name=laneReview && m_captureIndex>=44 ? String{m_captureIndex==44 ? U"full_reduction.png" : U"gate.png"}
+			: laneReview && m_captureIndex>=42 ? String{m_captureIndex==42 ? U"reduction.png" : U"addition.png"}
+			: m_captureIndex<40 ? captureFileName(m_captureIndex)
 			: U"rest_{}_{}.png"_fmt(m_captureIndex%2 ? U"garden" : U"compact",m_captureIndex/2-20);
 		const String fileName=getData().captureFolder+U"/"+name;
 		ScreenCapture::SaveCurrentFrame(fileName);
