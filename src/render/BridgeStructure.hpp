@@ -23,7 +23,7 @@ namespace BridgeStructure
 	}
 	/// @param columnOffset 柱の中心を床版の中心から横へずらす量 [m]（右が正）。梁は床版の中心に残す。
 	inline MeshData pier(Vec3 position,Vec3 right,double ground,double top,double roadWidth,double fraction=1,double columnOffset=0,
-		double minimumSoffit = -Math::Inf)
+		double minimumSoffit = -Math::Inf, Optional<double> foundationGround = none)
 	{
 		MeshData mesh;const Vec3 along{-right.z,0,right.x};
 		auto point=[&](double x,double y,double z){return Vec3{position.x,y,position.z}+right*x+along*z;};
@@ -47,7 +47,7 @@ namespace BridgeStructure
 				mesh.indices << TriangleIndex32{n,n+1,n+2};
 			}
 		};
-		join(ring(ground-.25,4.8,4.2),ring(ground+.16,4.8,4.2));
+		join(ring(foundationGround.value_or(ground)-.25,4.8,4.2),ring(ground+.16,4.8,4.2));
 		const double columnHeight=Max(.2,columnTop-ground-.15);
 		const double poured=Clamp(fraction,0.0,1.0);
 		if(poured>.01) join(ring(ground+.15,2.45,1.85),ring(ground+.15+columnHeight*poured,2.1,1.65));
@@ -106,7 +106,17 @@ namespace BridgeStructure
 				top, object.columnLeft, object.columnRight, groundAt(centre), fraction, object.scale, object.heightOverride,
 				(rightEdge - left) * .5 - .5, minimumSoffit);
 		}
-		return pier(centre,right,groundAt(centre+right*object.columnLeft),top,rightEdge-left,fraction,object.columnLeft,minimumSoffit);
+		const Vec3 column = centre + right * object.columnLeft;
+		const Vec3 along{-right.z,0,right.x};
+		const double ground = groundAt(column);
+		double foundationGround = ground;
+		// 斜面で谷側の角が浮かないよう、基礎の下端を平面寸法内の地表より下まで延ばす。
+		for (const double lateral : {-2.4,0.,2.4})
+		for (const double longitudinal : {-2.1,0.,2.1})
+		{
+			foundationGround = Min(foundationGround,groundAt(column + right*lateral + along*longitudinal));
+		}
+		return pier(centre,right,ground,top,rightEdge-left,fraction,object.columnLeft,minimumSoffit,foundationGround);
 	}
 	/// @brief 同じ支点から沓座と下道による梁下面の制限を取り出す。施工途中も完成後も同じ高さにする。
 	inline MeshData support(const RoadEdge& edge, const CubicBezier& curve, const RoadObject& object,
