@@ -138,20 +138,44 @@ struct SimGraph
 
 	/// @brief 駐車目的のない一般経路が本線渋滞時に休憩施設へ流れ込むのを防ぐ。
 	HashSet<int> restEntrances, restAisles;
+	HashTable<int,int> restFreight; ///< 店舗側の通路から、同じ分流・合流を持つ大型車通路を引く。
 	void indexRestAreas(const RoadNetwork& network)
 	{
-		restEntrances.clear(); restAisles.clear();
+		restEntrances.clear(); restAisles.clear(); restFreight.clear();
+		// 分岐間の通路は片方向。IDの連番や地点名に頼らず、保存後も接続から組を復元する。
+		const auto adjacent=[&](const Edge* edge,bool before)
+		{
+			const auto* node=edge ? getNode(before ? edge->nodeA : edge->nodeB) : nullptr;
+			if (!node) { return static_cast<const Edge*>(nullptr); }
+			for (int id : node->edgeIds)
+			{
+				const auto* e=getEdge(id);
+				if (e && e->id!=edge->id && e->roadType==RoadType::Expressway && e->lanes.size()==1
+					&& (before ? e->nodeB : e->nodeA)==node->id) { return e; }
+			}
+			return static_cast<const Edge*>(nullptr);
+		};
 		for (const auto& object : network.objects())
 		{
 			if (object.id<0 || object.type!=RoadObjectType::ServiceArea) { continue; }
-			restAisles.insert(object.parentEdgeId);
-			const auto* middle=getEdge(object.parentEdgeId);
-			const auto* start=middle ? getNode(middle->nodeA) : nullptr;
-			if (!start || start->edgeIds.size()!=2) { continue; }
-			for (int id : start->edgeIds)
+			const auto* shop=getEdge(object.parentEdgeId);
+			const auto* in=adjacent(shop,true);
+			const auto* out=adjacent(shop,false);
+			if (!in || !out) { continue; }
+			const auto* split=getNode(in->nodeA);
+			const auto* ramp=adjacent(in,true);
+			if (!split || !ramp) { continue; }
+			restEntrances.insert(ramp->id);
+			restAisles.insert(shop->id);
+			for (int id : split->edgeIds)
 			{
-				const auto* edge=getEdge(id);
-				if (edge && edge->nodeB==start->id && edge->roadType==RoadType::Expressway && edge->lanes.size()==1) { restEntrances.insert(id); }
+				const auto* fork=getEdge(id);
+				if (!fork || fork==in || fork->nodeA!=split->id) { continue; }
+				const auto* truck=adjacent(fork,false);
+				const auto* merge=adjacent(truck,false);
+				if (!merge || merge->nodeB!=out->nodeB) { continue; }
+				restFreight[shop->id]=truck->id;
+				restAisles.insert(truck->id);
 			}
 		}
 	}

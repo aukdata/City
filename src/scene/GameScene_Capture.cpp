@@ -860,7 +860,8 @@ void GameScene::updateCaptureCityRenders()
 		{
 			if (const auto* route = std::get_if<RouteResponse>(&response)) { m_vehicleManager.applyRouteResponse(*route); }
 		}
-		const double kCaptureTimeStep = restReview ? .2 : 1.0 / 60.0;
+		// 最初の俯瞰は分流直後の2通路、その後は駐車・徒歩・合流までを追う。
+		const double kCaptureTimeStep = restReview ? (m_captureIndex<=41 ? .12 : .2) : 1.0 / 60.0;
 		m_clock.now += kCaptureTimeStep;
 		m_vehicleManager.setTrafficDemand(calculateTrafficDemand(m_economy.population, m_citySnapshot, m_clock.hour));
 		m_vehicleManager.setTrafficFocus(m_camera.focusPoint());
@@ -870,6 +871,23 @@ void GameScene::updateCaptureCityRenders()
 		{
 			m_pedestrianManager.update(kCaptureTimeStep,m_camera.eyePosition(),m_world,m_network,
 				*m_simGraph,m_vehicleManager,m_trainNetwork,m_trainManager,&m_busSystem);
+			if (restReview && m_captureFrame%10==0)
+			{
+				HashTable<int,int> moving;
+				for (const auto& v : m_vehicleManager.vehicles())
+				{
+					if (v.location==VehicleLocation::OnLane && v.speed>.5f && m_simGraph->restAisles.contains(v.currentEdge))
+					{
+						moving[v.currentEdge]=v.id;
+					}
+				}
+				for (const auto& [shop,truck] : m_simGraph->restFreight)
+				{
+					if (!moving.contains(shop) || !moving.contains(truck)) { continue; }
+					DBG_LOG(U"[RestParallel] time={:.1f} shop={} car={} freight={} truck={}"_fmt(
+						m_pedestrianManager.now(),shop,moving.at(shop),truck,moving.at(truck)));
+				}
+			}
 		}
 		for (auto& request : m_vehicleManager.collectRequests()) { m_simThread.pushRequest(std::move(request)); }
 	}

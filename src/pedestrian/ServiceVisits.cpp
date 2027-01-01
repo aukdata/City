@@ -39,7 +39,7 @@ namespace
 			{
 				if ((inbound ? conn.toEdgeId : conn.fromEdgeId)!=edge->id) { continue; }
 				const int id=inbound ? conn.fromEdgeId : conn.toEdgeId;
-				if (links.contains(id) || (i>0 && graph.restEntrances.contains(id))) { continue; }
+				if (links.contains(id) || (graph.restEntrances.contains(id) && !(inbound && i==1))) { continue; }
 				const auto* other=graph.getEdge(id);
 				const int lane=inbound ? conn.fromLaneIndex : conn.toLaneIndex;
 				const int here=inbound ? conn.toLaneIndex : conn.fromLaneIndex;
@@ -61,7 +61,7 @@ namespace
 	}
 
 	/// @brief 乗用車は店舗前で後退出庫。大型車は手前の通路から斜めに入り、前進して反対側の通路に抜ける。
-	ParkingSpace stall(const ServiceArea& a,int edge,int index)
+	ParkingSpace stall(const ServiceArea& a,int edge,int truckEdge,int index)
 	{
 		ParkingSpace space;
 		space.key=(int64{1}<<58)+(static_cast<int64>(edge)<<8)+index;
@@ -69,30 +69,30 @@ namespace
 		const double x=a.bay(index);
 		const auto path=[&](double sign,BuildingAccessPoint& gate,Array<Vec3>& points,double& distance)
 		{
-			const auto point=a.at(sign*a.gate(),0);
-			gate={space.key,edge,0,static_cast<float>(a.arc+sign*a.gate()),point.xz(),BuildingType::Shop};
-			const auto add=[&](double u,double z)
+			const bool truck=a.heavy(index);
+			const bool inbound=sign<0;
+			const double lane=truck && inbound ? a.truckAisle : a.aisle;
+			const double radius=inbound ? a.turnRadius : (a.aisle-a.truckRow-a.truckHalf*a.truckAxis.y)/(1.-a.truckAxis.x);
+			const double u=truck ? x+sign*(a.truckHalf*a.truckAxis.x+radius*a.truckAxis.y) : x-(inbound ? 4.6 : 2.1);
+			const Vec3 point=a.at(u,lane);
+			const double arcScale=Sqrt(1.+Square(a.grade));
+			gate={space.key,truck && inbound ? truckEdge : edge,0,static_cast<float>(a.arc+u*arcScale),point.xz(),BuildingType::Shop};
+			if (!inbound) { space.gateArc=static_cast<float>(a.arc+(truck ? x+4.35 : x-6.1)*arcScale); }
+			const auto add=[&](double dx,double z)
 			{
-				const Vec3 p=a.at(u,z);
+				const Vec3 p=a.at(dx,z);
 				if (!points.isEmpty()) { distance+=points.back().distanceFrom(p); }
 				points << p;
 			};
-			const bool truck=a.heavy(index);
-			const double lane=truck ? (sign<0 ? a.truckAisle : 2*a.truckRow-a.truckAisle) : a.aisle;
-			for (int j=0;j<=32;++j)
-			{
-				const double t=j/32.;
-				add(sign*(a.gate()-a.taper*t),lane*a.blend(t));
-			}
 			if (truck)
 			{
-				// 3:4 の斜め車室。中央から直線 7.25 m の先を半径 11 m で通路に接続。
+				// 3:4 の斜め車室。車室の前後をそれぞれの通路に接する円弧で結ぶ。
 				space.loadingLength=2.*a.truckHalf;
 				for (int j=0;j<=16;++j)
 				{
 					const double angle=Atan2(a.truckAxis.y,a.truckAxis.x)*j/16.;
-					add(x+sign*(a.truckHalf*a.truckAxis.x+a.turnRadius*(a.truckAxis.y-Sin(angle))),
-						lane-sign*a.turnRadius*(1-Cos(angle)));
+					add(x+sign*(a.truckHalf*a.truckAxis.x+radius*(a.truckAxis.y-Sin(angle))),
+						lane-sign*radius*(1-Cos(angle)));
 				}
 				add(x,a.truckRow);
 				if (sign>0) { space.reverseEnd=points.size()-1; }
@@ -100,7 +100,7 @@ namespace
 			}
 			const double r=4.6;
 			// 出庫は車室から一度進行方向の手前へ下がってから、前進に切り替える。
-			if (sign>0) { add(x-r-1.5,a.aisle); space.reverseEnd=points.size()-1; }
+			if (sign>0) { add(u,a.aisle); add(x-r-1.5,a.aisle); space.reverseEnd=points.size()-1; }
 			for (int j=0;j<=12;++j)
 			{
 				const double angle=j*Math::HalfPi/12.;
@@ -139,10 +139,12 @@ void PedestrianManager::updateRestStops(VehicleManager& vehicles,const SimGraph&
 			const auto curve=roads.getBezier(edge);
 			if (!road || !curve || !graph.getEdge(edge)) { continue; }
 			const auto a=ServiceArea::layout(*road,*curve,obj,world);
-			if (!a) { continue; }
+			if (!a || !graph.restFreight.contains(edge)) { continue; }
+			const int truckEdge=graph.restFreight.at(edge);
+			auto freight=highway(graph,truckEdge,true,vehicles.outsideConnections());
 			auto incoming=highway(graph,edge,true,vehicles.outsideConnections());
 			auto outgoing=highway(graph,edge,false,vehicles.outsideConnections());
-			if (incoming.size()<3 || outgoing.size()<3)
+			if (incoming.size()<4 || outgoing.size()<4 || freight.size()<4)
 			{
 				DBG_LOG(U"[RestVisit] unavailable edge={} in={} out={} position={}"_fmt(edge,incoming.size(),outgoing.size(),a->center));
 				continue;
@@ -150,15 +152,17 @@ void PedestrianManager::updateRestStops(VehicleManager& vehicles,const SimGraph&
 			live.insert(edge);
 			auto& stop=m_restStops[edge];
 			stop.incoming=std::move(incoming);
+			stop.freightIncoming=std::move(freight);
 			stop.outgoing=std::move(outgoing);
 			if (!stop.bays.isEmpty() && stop.bays.size()==static_cast<size_t>(a->count())
+				&& stop.bays.back().space.road.edgeId==truckEdge
 				&& stop.bays.front().space.path.back().distanceFrom(a->at(a->bay(0),a->row))<.05) { continue; }
-			for (const auto& b : stop.bays) { if (b.driver>=0) { m_visitors[b.driver].state=PedestrianState::Inside; } }
+			for (const auto& b : stop.bays) { if (b.driver>=0) { vehicles.releaseExit(m_visitors[b.driver].parkedVehicle); m_visitors[b.driver].state=PedestrianState::Inside; } }
 			stop.bays.clear();
 			for (int i=0;i<a->count();++i)
 			{
 				RestBay b;
-				b.space=stall(*a,edge,i);
+				b.space=stall(*a,edge,truckEdge,i);
 				const double x=a->bay(i);
 				if (a->heavy(i))
 				{
@@ -174,14 +178,14 @@ void PedestrianManager::updateRestStops(VehicleManager& vehicles,const SimGraph&
 				b.footpath << a->at(0,a->door-.5,.11);
 				stop.bays << std::move(b);
 			}
-			DBG_LOG(U"[RestVisit] edge={} origin={} entry={} exit={} merge={} destination={} cars={} trucks={} garden={} position={} along={} rise={:.2f}"_fmt(
-				edge,stop.incoming.front().edgeId,stop.incoming[stop.incoming.size()-2].edgeId,stop.outgoing[1].edgeId,
-				stop.outgoing[2].edgeId,stop.outgoing.back().edgeId,a->cars,a->trucks,a->garden,a->center,a->along,a->rise));
+			DBG_LOG(U"[RestVisit] edge={} truckEdge={} origin={} entry={} exit={} merge={} destination={} cars={} trucks={} garden={} position={} along={} rise={:.2f}"_fmt(
+				edge,truckEdge,stop.incoming.front().edgeId,stop.incoming[stop.incoming.size()-3].edgeId,stop.outgoing[2].edgeId,
+				stop.outgoing[3].edgeId,stop.outgoing.back().edgeId,a->cars,a->trucks,a->garden,a->center,a->along,a->rise));
 		}
 		for (auto it=m_restStops.begin();it!=m_restStops.end();)
 		{
 			if (live.contains(it->first)) { ++it; continue; }
-			for (const auto& b : it->second.bays) { if (b.driver>=0) { m_visitors[b.driver].state=PedestrianState::Inside; } }
+			for (const auto& b : it->second.bays) { if (b.driver>=0) { vehicles.releaseExit(m_visitors[b.driver].parkedVehicle); m_visitors[b.driver].state=PedestrianState::Inside; } }
 			it=m_restStops.erase(it);
 		}
 	}
@@ -190,12 +194,13 @@ void PedestrianManager::updateRestStops(VehicleManager& vehicles,const SimGraph&
 		// 初期交通には既に休憩中の客と分流直前の車も含む。以後の来客は必ず地図境界から出発。
 		if (m_now>=stop.nextArrival)
 		{
-			const int initial=m_firstRestUpdate ? static_cast<int>(stop.bays.size()/4) : 0;
+			const int initial=m_firstRestUpdate ? static_cast<int>(stop.bays.size()/4)+1 : 0;
 			stop.nextArrival=m_now+120+random()%70;
 			for (int j=0;j<=initial;++j)
 			{
 				const int n=static_cast<int>(stop.bays.size());
-				const bool freight=j>0 ? j%3==1 : random()%3==0;
+				const bool parked=j>1;
+				const bool freight=m_firstRestUpdate ? (parked ? j%3==2 : j==0) : random()%3==0;
 				// 車種ごとに探索開始位置を選ぶ。大型車を常に列の先頭に集めない。
 				const int cars=static_cast<int>(std::count_if(stop.bays.begin(),stop.bays.end(),
 					[](const RestBay& bay){ return bay.space.loadingLength==0; }));
@@ -220,7 +225,7 @@ void PedestrianManager::updateRestStops(VehicleManager& vehicles,const SimGraph&
 				p.parkedType=freight ? VehicleType::LargeTruck : VehicleType::PassengerCar;
 				p.destination=edge;
 				p.visit={edge,0.f,0.f,true};
-				if (j>0)
+				if (parked)
 				{
 					p.parkedVehicle=vehicles.allocateParkedId();
 					p.state=PedestrianState::Resting;
@@ -229,13 +234,13 @@ void PedestrianManager::updateRestStops(VehicleManager& vehicles,const SimGraph&
 				}
 				else
 				{
-					auto route=stop.incoming;
-					if (m_firstRestUpdate) { route.erase(route.begin(),route.end()-3); }
+					auto route=freight ? stop.freightIncoming : stop.incoming;
+					if (m_firstRestUpdate) { route.erase(route.begin(),route.end()-4); }
 					const auto& start=route.front();
-					const float arc=m_firstRestUpdate ? Max(8.f,start.edgeLength*.38f) : 12.f;
+					const float arc=m_firstRestUpdate ? Max(8.f,start.edgeLength*(freight ? .66f : .23f)) : 12.f;
 					const BuildingAccessPoint origin{-1,start.edgeId,start.laneIndex,arc,{},BuildingType::Shop};
 					const auto car=vehicles.boardPassenger(p.id,origin,b.space.road,graph,roads,-1,p.parkedType,route);
-					if (!car) { stop.nextArrival=m_now+5; break; }
+					if (!car) { stop.nextArrival=m_now+5; continue; }
 					p.parkedVehicle=*car;
 					p.state=PedestrianState::RidingCar;
 					DBG_LOG(U"[RestVisit] inbound edge={} car={} start={} bay={} truck={} t={:.1f}"_fmt(edge,*car,start.edgeId,p.space,freight,m_now));
@@ -243,24 +248,7 @@ void PedestrianManager::updateRestStops(VehicleManager& vehicles,const SimGraph&
 				b.driver=i;
 			}
 		}
-		// 列が長いと、車室番号順の出庫では奥の車が取り残される。戻った順に出口を予約。
-		int next=-1;
-		bool moving=false;
-		for (const auto& bay : stop.bays)
-		{
-			if (bay.driver<0) { continue; }
-			const auto& driver=m_visitors[bay.driver];
-			moving |= driver.state==PedestrianState::Parking || driver.state==PedestrianState::LeavingParking;
-			if (driver.state==PedestrianState::WaitingCar && (next<0 || driver.waitingSince<m_visitors[next].waitingSince))
-			{
-				next=bay.driver;
-			}
-		}
-		// 通路では約17km/h、車室前では約9km/h。残距離に応じて連続的に減速する。
-		const auto advance=[&](double fromBay)
-		{
-			return m_stepDt*Min(4.8,Sqrt(2.6*2.6+2.*Max(0.,fromBay-9.)));
-		};
+		// 車路上は通常の追従制御。車室へ曲がる間だけ、その手前に後続車用の停止位置を残す。
 		for (auto& b : stop.bays)
 		{
 			if (b.driver<0) { continue; }
@@ -274,8 +262,10 @@ void PedestrianManager::updateRestStops(VehicleManager& vehicles,const SimGraph&
 			};
 			if (p.state==PedestrianState::Parking)
 			{
-				p.parkingDistance=Min(space.length,p.parkingDistance+advance(space.length-p.parkingDistance));
+				vehicles.holdBayEntry(p.parkedVehicle,p.parkedType,space.road);
+				p.parkingDistance=Min(space.length,p.parkingDistance+2.6*m_stepDt);
 				if (p.parkingDistance<space.length) { continue; }
+				vehicles.releaseExit(p.parkedVehicle);
 				p.position=b.footpath.front();
 				p.step=1;
 				p.state=PedestrianState::Walking;
@@ -286,10 +276,24 @@ void PedestrianManager::updateRestStops(VehicleManager& vehicles,const SimGraph&
 				double budget=p.speed*m_stepDt;
 				while (budget>0)
 				{
+					// 大型車からの徒歩客が店舗側通路を横断する間だけ、横断口を車線上に確保する。
+					const bool crossing=space.loadingLength>0 && p.step==(p.returning ? 2u : 3u);
+					if (crossing)
+					{
+						const auto* lane=graph.getEdge(edge);
+						if (!lane) { break; }
+						Vehicle crossingSpace;
+						crossingSpace.id=p.parkedVehicle;
+						crossingSpace.currentEdge=edge;
+						crossingSpace.currentLane=0;
+						crossingSpace.arcPos=lane->length*.5f;
+						if (!vehicles.reserveExit(crossingSpace,graph,crossingSpace.arcPos)) { break; }
+					}
 					const Vec3 delta=b.footpath[p.step]-p.position;
 					const double length=delta.length();
 					p.heading=static_cast<float>(Atan2(delta.x,delta.z));
 					if (length>budget) { p.position+=delta*(budget/length); break; }
+					if (crossing) { vehicles.releaseExit(p.parkedVehicle); }
 					p.position=b.footpath[p.step];
 					budget-=length;
 					if (!p.returning && p.step+1==b.footpath.size())
@@ -301,7 +305,6 @@ void PedestrianManager::updateRestStops(VehicleManager& vehicles,const SimGraph&
 					}
 					if (p.returning && p.step==0)
 					{
-						p.waitingSince=m_now;
 						p.state=PedestrianState::WaitingCar;
 						report(U"returned");
 						break;
@@ -317,26 +320,38 @@ void PedestrianManager::updateRestStops(VehicleManager& vehicles,const SimGraph&
 				p.step=b.footpath.size()-2;
 				report(U"leavingShop");
 			}
-			else if (b.driver==next && !moving)
+			else if (p.state==PedestrianState::WaitingCar || p.state==PedestrianState::LeavingParking)
 			{
-				moving=true;
-				p.state=PedestrianState::LeavingParking;
-				p.parkingDistance=space.exitLength;
-			}
-			else if (p.state==PedestrianState::LeavingParking)
-			{
-				p.parkingDistance=Max(0.,p.parkingDistance-advance(space.exitLength-p.parkingDistance));
+				Vehicle car;
+				car.id=p.parkedVehicle;
+				car.type=p.parkedType;
+				car.currentEdge=space.exit.edgeId;
+				car.currentLane=space.exit.lane;
+				car.arcPos=space.exit.arc;
+				car.originBuilding=space.key;
+				if (p.state==PedestrianState::WaitingCar)
+				{
+					if (!vehicles.reserveExit(car,graph,space.gateArc)) { continue; }
+					p.state=PedestrianState::LeavingParking;
+					p.parkingDistance=space.exitLength;
+					continue;
+				}
+				p.parkingDistance=Max(0.,p.parkingDistance-2.6*m_stepDt);
 				if (p.parkingDistance>0.) { continue; }
 				const auto& end=stop.outgoing.back();
-				const BuildingAccessPoint destination{-1,end.edgeId,end.laneIndex,end.edgeLength-12,{},BuildingType::Shop};
-				if (!vehicles.boardPassenger(-1,space.exit,destination,graph,roads,p.parkedVehicle,p.parkedType,stop.outgoing)) { continue; }
+				car.goalEdgeId=end.edgeId;
+				car.goalLane=end.laneIndex;
+				car.goalArc=end.edgeLength-12;
+				car.outsideTrip=-1;
+				car.routeWaypoints=stop.outgoing;
+				car.position=space.exitPath.front();
+				if (!vehicles.joinFromLot(car,graph)) { continue; }
 				p.position=space.exitPath.front();
 				report(U"departed");
 				p.state=PedestrianState::Inside;
 				b.driver=-1;
 			}
 		}
-		if (moving) { for (const auto& b : stop.bays) { vehicles.blockParking(b.space.key); } }
 	}
 	m_firstRestUpdate=false;
 }

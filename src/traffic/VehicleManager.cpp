@@ -751,7 +751,7 @@ void VehicleManager::advanceOnConnection(Vehicle& v, double dt,
 		if (nextEdge)
 		{
 			const bool fwd = isForwardLane(*nextEdge, v.currentLane);
-			if (v.originBuilding>=0 && v.routeIdx==3 && v.routeWaypoints.size()>=3
+			if (v.originBuilding>=0 && v.routeIdx==4 && v.routeWaypoints.size()>=4
 				&& simGraph.restAisles.contains(v.routeWaypoints.front().edgeId) && nextEdge->roadType==RoadType::Expressway)
 			{
 				DBG_LOG(U"[RestVisit] merged car={} bay={} edge={} lane={} speed={:.1f} time={:.1f}"_fmt(

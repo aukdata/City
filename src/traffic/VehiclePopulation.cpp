@@ -44,6 +44,16 @@ bool VehicleManager::dispatch(VehicleType type,const SimGraph& graph,bool local,
 	return true;
 }
 
+void VehicleManager::holdBayEntry(int id,VehicleType type,const BuildingAccessPoint& gate)
+{
+	if (m_lotExits.contains(id)) { return; }
+	Vehicle car;
+	car.id=id; car.type=type; car.currentEdge=gate.edgeId; car.currentLane=gate.lane; car.arcPos=gate.arc;
+	auto& span=m_lotExits[id];
+	span[0]=span[1]=car;
+	m_laneTraffic.reserve(car,car.currentLane);
+}
+
 /// @brief 車室から走行車線への引継ぎ。先行車と後続車のどちらにも十分な空きが必要。
 bool VehicleManager::reserveExit(const Vehicle& v,const SimGraph& graph,float gateArc)
 {
@@ -77,7 +87,7 @@ bool VehicleManager::tryAutomaticSpawn(int edgeId, const SimGraph& graph,
 {
 	if (m_origins) { return dispatch(type,graph,m_localSpawnSet.contains(edgeId)); }
 	const auto* edge = graph.getEdge(edgeId);
-	if (!edge || edge->length < 24) { return false; }
+	if (!edge || graph.restAisles.contains(edgeId) || graph.restEntrances.contains(edgeId) || edge->length < 24) { return false; }
 	if (type == VehicleType::LargeTruck && edge->roadType == RoadType::LocalRoad) { return false; }
 	const auto* road = network ? network->getEdge(edgeId) : nullptr;
 	if (network && !road)

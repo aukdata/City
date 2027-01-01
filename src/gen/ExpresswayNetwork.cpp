@@ -1,4 +1,5 @@
 ﻿#include "ExpresswayNetwork.hpp"
+#include "../world/ServiceArea.hpp"
 #include "../road/PierLayout.hpp"
 #include "../traffic/OutsideConnections.hpp"
 #include "../road/RoadEnvironment.hpp"
@@ -3104,7 +3105,7 @@ namespace ExpresswayNetwork
 					// 本線沿いの候補を地盤高とランプ曲率で比較し、舗装の下に大きな切盛土が出る場所を避ける。
 					Vec3 aisleStart{}, aisleEnd{}; CubicBezier lead, back; double bestScore = Math::Inf;
 					for (const double offset : { c.expressway_serviceOffset * .4, c.expressway_serviceOffset * .55, c.expressway_serviceOffset * .7 })
-					for (const double fraction : { .24, .26, .29, .31 })
+					for (const double fraction : { .21, .23, .255, .28 })
 					{
 						const double inner = c.expressway_serviceLength * fraction;
 						const Vec3 p = aisle(s - side * (half - inner),offset), q = aisle(s + side * (half - inner),offset);
@@ -3113,8 +3114,9 @@ namespace ExpresswayNetwork
 						const auto out = rampCurve(q, direction, b, travelOut + rightOf(travelOut) * angle, Math::Lerp(q.y, b.y, 1.0 / 3), Math::Lerp(q.y, b.y, 2.0 / 3));
 						const double radius = Min(in.minimumHorizontalRadius(), out.minimumHorizontalRadius());
 						const double room = p.xz().distanceFrom(q.xz())*.5;
-						const double span = Min(room-7.,large ? 146. : 117.);
-						if (span < 98.) { continue; }
+						const double span=room;
+						if (span<ServiceArea::taper+ServiceArea::endClearance+30.
+							|| radius<ExpresswayNetwork::minimumCurveRadius(c.expressway_rampSpeed)*.98) { continue; }
 						const Vec2 center = (flat(p)+flat(q))*.5;
 						const Vec2 left = -rightOf(direction);
 						double earthwork = 0.;
@@ -3124,7 +3126,7 @@ namespace ExpresswayNetwork
 							for (double depth : {0.,8.,16.,24.,32.,42.,54.})
 							{
 								if (depth>42. && Abs(run)>(large ? 30. : 15.)) { continue; }
-								if (Abs(run)>span-55. && depth>5.+.7*(span-Abs(run))) { continue; }
+								if (depth>5.+40.*ServiceArea::blend((span-Abs(run))/ServiceArea::taper) && depth<=42.) { continue; }
 								const Vec2 point = center+direction*run+left*depth;
 								if (!landAt(world,point) || crossings.interval(point,5.).second>-1e8
 									|| (depth==0. && (point-flat(carriagewayPoint(route.line,s+side*run,side,{}))).dot(left)<13.))
@@ -3137,28 +3139,64 @@ namespace ExpresswayNetwork
 								++samples;
 							}
 						}
-						const double required = ExpresswayNetwork::minimumCurveRadius(c.expressway_rampSpeed);
-						const double score = earthwork / Max(1,samples) + 800.*Square(Max(0.,1.-radius/required))
-							+ Square(offset-c.expressway_serviceOffset*.4)*.003 + Square(Max(0.,(large ? 154. : 125.)-room))*.003;
+						const double score = earthwork / Max(1,samples)
+							+ Square(offset-c.expressway_serviceOffset*.4)*.003 + Square(Max(0.,(large ? 176. : 145.)-room))*.003;
 						if (score >= bestScore) { continue; }
 						bestScore = score; aisleStart = p; aisleEnd = q; lead = in; back = out;
 					}
 					if (!IsFinite(bestScore)) { continue; }
 					const int start = roads.addNode(aisleStart, NodeType::Joint), end = roads.addNode(aisleEnd, NodeType::Joint);
-					const CubicBezier straight{ aisleStart, aisleStart.lerp(aisleEnd, 1.0 / 3), aisleStart.lerp(aisleEnd, 2.0 / 3), aisleEnd };
-					const auto first = addRamp(roads, world, diverge, start, lead, c.expressway_rampSpeed, rampEdges);
-					const auto middle = addRamp(roads, world, start, end, straight, 20, rampEdges);
-					const auto last = addRamp(roads, world, end, merge, back, c.expressway_rampSpeed, rampEdges);
+					const auto first=addRamp(roads,world,diverge,start,lead,c.expressway_rampSpeed,rampEdges);
+					const auto last=addRamp(roads,world,end,merge,back,c.expressway_rampSpeed,rampEdges);
+					if (!first || !last) { return none; }
 					addAuxiliary(way, diverge, false); addAuxiliary(way, merge, true);
 					shiftRamp(first, false); shiftRamp(last, true);
-					if (middle)
+
+					// 本線側の大型車通路と店舗側の通路。両端の分流・合流にも通常の車線接続を生成する。
+					const double span=aisleStart.xz().distanceFrom(aisleEnd.xz());
+					const Vec3 axis=(aisleEnd-aisleStart)/span, left=-tangentToRight(axis);
+					const double run=ServiceArea::taper;
+					double raise=0.;
+					for (double x=run;x<=span-run;x+=6.)
 					{
-						// 施設側の外側線は入口と出口を横切らず、拡幅した舗装の縁に沿わせる。
-						roads.getEdge(*middle)->lanes.front().lineLeft=LineType::None;
+						const Vec3 base=aisleStart+axis*x;
+						for (double z : {ServiceArea::truckAisle,ServiceArea::truckRow,ServiceArea::aisle,ServiceArea::door})
+						{
+							raise=Max(raise,groundAt(world,flat(base+left*z))+.08-base.y);
+						}
+					}
+					const auto passage=[&](int fromId,int toId,Vec3 ctrlA,Vec3 ctrlB)
+					{
+						const auto id=roads.addEdge(fromId,toId,ctrlA,ctrlB,RoadType::Expressway,1);
+						if (!id) { return -1; }
+						finishEdge(roads,world,*id,[](RoadEdge& edge)
+						{
+							ExpresswayCrossSection::applyRamp(edge,20);
+							edge.parts.remove_if([](const RoadPart& part){ return part.type!=RoadPartType::Roadbed; });
+							edge.lanes.front().lineLeft=edge.lanes.front().lineRight=LineType::None;
+						});
+						rampEdges << *id;
+						plazaEdges.insert(*id);
+						return *id;
+					};
+					for (const bool truck : {true,false})
+					{
+						const Vec3 offset=left*(truck ? ServiceArea::truckAisle : ServiceArea::aisle)+Vec3{0,Min(raise,1.2),0};
+						const Vec3 fromPoint=aisleStart+axis*run+offset,toPoint=aisleEnd-axis*run+offset;
+						const int u=roads.addNode(fromPoint,NodeType::Joint),v=roads.addNode(toPoint,NodeType::Joint);
+						const Vec3 handle=axis*(run/3.);
+						const int in=passage(start,u,aisleStart+handle,fromPoint-handle);
+						const int straight=passage(u,v,fromPoint.lerp(toPoint,1./3),fromPoint.lerp(toPoint,2./3));
+						const int out=passage(v,end,toPoint+handle,aisleEnd-handle);
+						if (in<0 || straight<0 || out<0) { return none; }
+						if (truck) { continue; }
 						RoadObject area;
-						area.parentEdgeId = *middle; area.arcPos = static_cast<float>(straight.totalLength * .5);
-						area.type = RoadObjectType::ServiceArea;
-						area.scale = service.name.ends_with(U"SA") ? 1.6f : 1.0f;
+						area.parentEdgeId=straight;
+						area.arcPos=roads.getEdge(straight)->length*.5f;
+						area.lateralOffset=static_cast<float>(ServiceArea::aisle);
+						area.heightOverride=static_cast<float>(Min(raise,1.2));
+						area.type=RoadObjectType::ServiceArea;
+						area.scale=large ? 1.6f : 1.f;
 						roads.addObject(area);
 					}
 					if (first) { addDivergeBlinker(roads, *first, travelIn, flat(a)); }
@@ -3407,6 +3445,34 @@ namespace ExpresswayNetwork
 			if (clear) { earthwork.insert(id); }
 		}
 		const int grounded = earthwork.empty() ? 0 : RoadTerrainFit::apply(roads, world, earthwork, rampSet, c.expressway_rampMaximumFill);
+		// 2本の車路の間と外周の三角形は線状の道路土工の外に残る。
+		// 舗装に掛かる地形格子だけを下げ、折れ点付近の格子補間が路面を突き抜けないようにする。
+		Array<World::GridHeight> grading;
+		constexpr double spacing=static_cast<double>(CHUNK_SIZE)/HEIGHT_CELLS;
+		for (const auto& object : roads.objects())
+		{
+			if (object.id<0 || object.type!=RoadObjectType::ServiceArea || !plazaEdges.contains(object.parentEdgeId)) { continue; }
+			const auto* road=roads.getEdge(object.parentEdgeId);
+			const auto curve=roads.getBezier(object.parentEdgeId);
+			if (!road || !curve) { continue; }
+			const auto area=ServiceArea::layout(*road,*curve,object,world);
+			if (!area) { continue; }
+			const int radius=static_cast<int>(Ceil((area->gate()+spacing*2)/spacing));
+			const int cx=static_cast<int>(area->center.x/spacing),cz=static_cast<int>(area->center.z/spacing);
+			for (int z=Max(0,cz-radius);z<=Min(WORLD_CHUNKS*HEIGHT_CELLS,cz+radius);++z)
+			for (int x=Max(0,cx-radius);x<=Min(WORLD_CHUNKS*HEIGHT_CELLS,cx+radius);++x)
+			{
+				const Vec3 delta=Vec3{x*spacing,0,z*spacing}-area->center;
+				const double u=delta.dot(area->along),v=delta.dot(area->left);
+				if (Abs(u)>area->gate()+spacing || v < -spacing || v>area->boundary(Max(0.,Abs(u)-spacing))+spacing) { continue; }
+				const Vec2 point{x*spacing,z*spacing};
+				const double level=area->at(u,v).y-.32;
+				if (level<=world.waterPlanningHeight(point.x,point.y)+c.crossings_earthworkWaterMargin
+					|| groundAt(world,point)<=level || crossings.interval(point,2.).second>-1e8) { continue; }
+				grading << World::GridHeight{x,z,static_cast<float>(level)};
+			}
+		}
+		world.setGridHeights(grading);
 		int elevated = 0, tunnels = 0;
 		for (const int id : generated)
 		{

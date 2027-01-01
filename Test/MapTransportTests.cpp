@@ -434,7 +434,8 @@ void registerMapTransportTests(TestRunner& runner)
 		people.initialize(world,roads,cars.buildingAccess(),rail,0);
 		HashTable<int,int> phase;
 		HashSet<int> facilities;
-		bool truckReturned=false, carReturned=false;
+		bool truckReturned=false, carReturned=false, parallel=false;
+		HashSet<int> enteredByRoad;
 		HashTable<int64,ServiceArea> areas;
 		for (const auto& obj : roads.objects())
 		{
@@ -458,7 +459,11 @@ void registerMapTransportTests(TestRunner& runner)
 				auto& step=phase[p.parkedVehicle];
 				const auto previous=step;
 				if (!step && p.state==PedestrianState::RidingCar) { step=1; }
-				if (step==1 && p.state==PedestrianState::Parking) { step=2; }
+				if (step==1 && p.state==PedestrianState::Parking)
+				{
+					context.expect(enteredByRoad.contains(p.parkedVehicle),U"occupied the assigned aisle before parking");
+					step=2;
+				}
 				if (step==2 && p.state==PedestrianState::Walking && !p.returning)
 				{
 					const auto& a=areas.at(p.destination);
@@ -480,9 +485,23 @@ void registerMapTransportTests(TestRunner& runner)
 				if (step==5 && p.state==PedestrianState::LeavingParking) { step=6; }
 				if (step!=previous) { trace << U"{:.1f},{},{},{},{},{}"_fmt(.2*frame,p.parkedVehicle,p.parkedType==VehicleType::LargeTruck,p.destination,p.space&255,step); }
 			}
+			HashSet<int> occupiedRoads;
 			for (const auto& v : cars.vehicles())
 			{
 				const auto* e=graph.getEdge(v.currentEdge);
+				if (graph.restAisles.contains(v.currentEdge) && v.location==VehicleLocation::OnLane)
+				{
+					if (v.speed>.5f) { occupiedRoads.insert(v.currentEdge); }
+					if (phase[v.id]==1 && v.goalEdgeId==v.currentEdge)
+					{
+						const int shop=static_cast<int>((v.destinationBuilding>>8)&0x3ffffff);
+						const bool truck=v.type==VehicleType::LargeTruck;
+						if (graph.restFreight.contains(shop) && v.currentEdge==(truck ? graph.restFreight.at(shop) : shop))
+						{
+							enteredByRoad.insert(v.id);
+						}
+					}
+				}
 				if (e && phase[v.id]==6 && e->lanes.size()>=2 && e->roadType==RoadType::Expressway)
 				{
 					phase[v.id]=7;
@@ -492,7 +511,16 @@ void registerMapTransportTests(TestRunner& runner)
 					carReturned |= v.type==VehicleType::PassengerCar;
 				}
 			}
+			for (const auto& [shop,truck] : graph.restFreight)
+			{
+				if (!parallel && occupiedRoads.contains(shop) && occupiedRoads.contains(truck))
+				{
+					parallel=true;
+					DebugLog::print(U"[RestParallel] time={:.1f} shop={} truck={}"_fmt(.2*frame,shop,truck));
+				}
+			}
 		}
+		context.expect(parallel,U"both aisles in one rest area carry moving vehicles at the same time");
 		context.expect(truckReturned && carReturned,U"both freight and passenger vehicles visit the shop and rejoin the mainline");
 		context.expect(facilities.size()>=2,U"cars returning to the mainline after a shop visit at {} facilities"_fmt(facilities.size()));
 	});

@@ -16,11 +16,11 @@ struct ServiceArea
 	static constexpr Vec2 truckAxis{.6,.8};
 	static constexpr double truckAisle=truckRow-truckHalf*truckAxis.y-turnRadius*(1.-truckAxis.x);
 	static constexpr double aisle = 28.5, row = 34.3, walk = 39., door = 42.;
-	static constexpr double taper = 58., lead = 70.;
+	static constexpr double taper=72., endClearance=21.;
 	int count() const { return cars+trucks; }
 	bool heavy(int i) const { return i>=cars; }
 	double halfRow() const { return cars*.5*pitch+3.+(garden ? 6. : 0.); }
-	double gate() const { return halfRow()+lead; }
+	double gate() const { return arc+taper; }
 
 	/// @brief 中央の横断口と、余裕がある土地では駐車列の途中にも植栽帯を確保する。
 	double bay(int i) const
@@ -40,10 +40,10 @@ struct ServiceArea
 		return 2.5+39.5*blend((gate()-Abs(x))/taper);
 	}
 
-	/// @brief 取付部で横断勾配をつけ、通路・車室・停車姿勢を同じ高さにする。
+	/// @brief 両通路の計画高に沿う同一平面へ舗装・車室・歩道を置く。
 	Vec3 at(double x, double z, double up = 0.) const
 	{
-		return center + along*x + left*z + Vec3{0, grade*x + rise*Clamp((z-2.)/10.,0.,1.) + up, 0};
+		return center + along*x + left*z + Vec3{0, grade*x-rise*blend((Abs(x)-arc)/taper)+up, 0};
 	}
 
 	/// @brief 直線通路の両端に入出庫用の余裕を残す。分割・撤去で収まらなくなった車室は使わない。
@@ -51,15 +51,17 @@ struct ServiceArea
 	{
 		if (edge.lanes.size()!=1 || edge.lanes.front().dir!=LaneDir::Forward || !isPassable(edge,0)) { return none; }
 		const float s = object.arcPos;
-		const double room = Min(s-edge.cutoffA,curve.totalLength-s-edge.cutoffB);
+		const double room = Min(s-edge.cutoffA,curve.totalLength-s-edge.cutoffB)-endClearance;
 		const bool large=object.scale>1.2f;
 		const Vec3 centerPoint=curve.positionAt(s);
 		const Vec3 tangent=curve.tangentAt(s), left=-tangentToRight(tangent);
 		const Vec3 along{left.z,0,-left.x};
 		const auto ground=[&](Vec3 p) { return world.sampleHeight(static_cast<float>(p.x),static_cast<float>(p.z)); };
-		ServiceArea area{centerPoint,along,left,s,tangent.y/Max(.001,tangent.xz().length()),0.,0.,0,0,false};
+		// 親エッジは店舗側の通路。本線側の舗装基準へ戻して車室を測る。
+		if (Abs(object.lateralOffset-aisle)>.01 || Abs(s-curve.totalLength*.5)>.1) { return none; }
+		ServiceArea area{centerPoint-left*aisle,along,left,s,tangent.y/Max(.001,tangent.xz().length()),Max(0.f,object.heightOverride),0.,0,0,false};
 		area.center.y=RoadGeometry::markingY(edge,centerPoint,ground(centerPoint));
-		const int pairs=Min(large ? 23 : 13,static_cast<int>((room-lead-11.)/pitch));
+		const int pairs=Min(large ? 23 : 13,static_cast<int>((room-3.)/pitch));
 		if (pairs<6) { return none; }
 		// 外周まで平坦で、標準台数を削らずに列を分割できる土地だけを緑地型にする。
 		double relief=0.;
@@ -71,26 +73,15 @@ struct ServiceArea
 				relief=Max(relief,Abs(static_cast<double>(ground(area.at(x,z))-ground(base))));
 			}
 		}
-		area.garden=room>=pairs*pitch+lead+17. && relief<.85;
+		area.garden=room>=pairs*pitch+9. && relief<.85;
 		area.cars=pairs*2;
 		area.trucks=2*static_cast<int>((pairs*pitch-6.)/truckPitch);
 		area.shopWidth=Min(large ? 56. : 25.,area.halfRow()*1.32);
-		for (double x : {-area.gate(),area.gate()})
+		for (double x : {-area.arc,area.arc})
 		{
-			const Vec3 p = curve.positionAt(static_cast<float>(s+x));
-			if (area.at(x,0).xz().distanceFrom(p.xz())>.12 || Abs(area.at(x,0).y-(edge.usesDesignHeight()?p.y:ground(p))-kRoadLineLift)>.18) { return none; }
+			const Vec3 p=curve.positionAt(static_cast<float>(s+x));
+			if (area.at(x,aisle).xz().distanceFrom(p.xz())>.12) { return none; }
 		}
-		double raise = 0;
-		for (double x=-area.gate();x<=area.gate();x+=4.)
-		{
-			for (const double z : {truckAisle,truckRow,aisle,row,walk,door})
-			{
-				if (z>area.boundary(x)) { continue; }
-				const Vec3 p = area.at(x,z);
-				raise = Max(raise,ground(p)+.08-p.y);
-			}
-		}
-		area.rise=Min(1.2,raise);
 		return area;
 	}
 };

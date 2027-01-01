@@ -26,6 +26,8 @@ public:
 	/// @brief 市内の通常交通と市外行きの車に共通の車室管理を接続する。
 	void useParking(PedestrianManager& parking) { m_origins=&parking; }
 	bool reserveExit(const Vehicle& car,const SimGraph& graph,float gateArc);
+	/// @brief 車線から車室へ旋回中の車体を、後続車の追従判定に残す。
+	void holdBayEntry(int id,VehicleType type,const BuildingAccessPoint& gate);
 	void releaseExit(int id) { m_lotExits.erase(id); }
 	bool joinFromLot(Vehicle& car,const SimGraph& graph);
 	/// @brief ネットワーク変更通知

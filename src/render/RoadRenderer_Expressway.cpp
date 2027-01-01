@@ -376,7 +376,7 @@ namespace
 	}
 
 	/// @brief 休憩施設の一方通行の車路、前向き駐車列、歩道と売店。車体は駐車中も交通側が描く。
-	void appendServiceArea(std::array<MeshData, MaterialCount>& meshes, const ServiceArea& a, double length, const Lane& laneInfo)
+	void appendServiceArea(std::array<MeshData, MaterialCount>& meshes, const ServiceArea& a)
 	{
 		const float yaw = static_cast<float>(Atan2(a.along.z,a.along.x));
 		const auto box = [&](size_t mat,double x,double z,double bottom,double w,double d,double h)
@@ -403,7 +403,7 @@ namespace
 		for (double x=-a.gate();x<a.gate();x+=2.)
 		{
 			const double end=Min(x+2.,a.gate());
-			for (const auto [z0,z1] : {std::pair{1.8,2.},std::pair{2.,12.},std::pair{12.,42.}})
+			for (const auto [z0,z1] : {std::pair{-2.5,2.},std::pair{2.,12.},std::pair{12.,42.}})
 			{
 				if (Max(a.boundary(x),a.boundary(end))<=z0) { continue; }
 				auto slab=MeshData::Box(Float3{0,0,0},Float3{1,1,1});
@@ -462,13 +462,11 @@ namespace
 		};
 		for (double sign : {-1.,1.})
 		{
-			const double run=Max(0.,length*.5-a.gate()-1.);
-			fence(sign*(a.gate()+run*.5),3.,run);
 			fence(sign*(half+a.shopWidth*.5)*.5,a.door-.2,half-a.shopWidth*.5);
-			const double laneEdge=-laneInfo.offsetA_L;
-			if (laneInfo.lineLeft==LineType::None && run>0.)
+			const double laneEdge=GenerationSettings::get().expressway_rampLaneWidth*.5;
+			for (double x=0.;x<a.gate();x+=3.)
 			{
-				stripe({sign*length*.5,laneEdge},{sign*a.gate(),laneEdge},.2);
+				stripe({sign*x,-laneEdge},{sign*Min(x+3.,a.gate()),-laneEdge},.2);
 			}
 			for (double u=2.;u<=a.taper;u+=2.)
 			{
@@ -479,7 +477,7 @@ namespace
 			// 入口は車種別に分岐し、出口では両通路が合流。進路の間に残る面だけを島にする。
 			const auto nose=[&](double t,double side)
 			{
-				const double u=28.+t*36.;
+				const double u=a.taper*(.48+t*.62);
 				return Vec2{sign*(a.gate()-u),a.truckRow*a.blend(u/a.taper)+side*5.5*Min(1.,t*2.2)};
 			};
 			for (int i=0;i<18;++i)
@@ -492,7 +490,7 @@ namespace
 			stripe(nose(1.,-1.),nose(1.,1.),.24);
 			if (a.garden)
 			{
-				const double x=sign*(half+15.);
+				const double x=sign*(a.gate()-.95*a.taper);
 				box(Concrete,x,a.truckRow,0.,16.,7.4,.14);
 				box(Turf,x,a.truckRow,.14,15.6,7.,.08);
 				for (double dx : {-5.,0.,5.}) { tree(x+dx,a.truckRow+Sin(dx)); }
@@ -635,7 +633,7 @@ Array<RoadRenderer::FacilityMesh> RoadRenderer::buildFacilityMeshes(const RoadNe
 		}
 		else if (object.type == RoadObjectType::ServiceArea)
 		{
-			if (const auto a=ServiceArea::layout(edge,*curve,object,world)) { appendServiceArea(meshes,*a,curve->totalLength,edge.lanes.front()); }
+			if (const auto a=ServiceArea::layout(edge,*curve,object,world)) { appendServiceArea(meshes,*a); }
 		}
 		else { appendBlinker(meshes, base, tangent); }
 	}

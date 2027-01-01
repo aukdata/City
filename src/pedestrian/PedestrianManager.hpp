@@ -187,7 +187,7 @@ private:
 	struct RestStop
 	{
 		Array<RestBay> bays;
-		Array<RouteWaypoint> incoming, outgoing;
+		Array<RouteWaypoint> incoming, freightIncoming, outgoing;
 		double nextArrival=0;
 	};
 	HashTable<int,RestStop> m_restStops;
