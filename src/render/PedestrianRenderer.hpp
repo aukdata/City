@@ -15,7 +15,8 @@ public:
 	/// @brief Prepare instance geometry and shaders while the loading screen is active.
 	void preload();
 	void render(const Array<Pedestrian>& people, double now, const BasicCamera3D& camera,
-		const std::function<bool(Vec3)>& visible = {},const Array<PedestrianManager::BusSign>& signs = {});
+		const std::function<bool(Vec3)>& visible = {},const Array<PedestrianManager::BusSign>& signs = {},
+		const Array<Pedestrian>& visitors = {});
 	[[nodiscard]] const Stats& stats() const { return m_stats; }
 
 private:

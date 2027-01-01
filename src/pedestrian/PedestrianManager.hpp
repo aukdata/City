@@ -82,6 +82,8 @@ public:
 	/// @brief 明示的な目的地変更。通常生成とテストは同じ乗換計画を使う。
 	bool beginTrip(int personId, int64 destination, PedestrianTripMode mode);
 	[[nodiscard]] const Array<Pedestrian>& people() const { return m_people; }
+	/// @brief 市内の人口・住宅に含めない通過客。
+	const Array<Pedestrian>& visitors() const { return m_visitors; }
 	[[nodiscard]] const PedestrianNetwork& network() const { return m_walk; }
 	/// @brief 乗降用の歩道と同じ座標系で標柱を描く。
 	struct BusSign { Vec3 point,back; };
@@ -161,6 +163,24 @@ private:
 	void releaseSpace(Pedestrian& person);
 	void updateParking(VehicleManager& vehicles,const SimGraph& graph,const RoadNetwork& roads);
 	void resumeWalk(Pedestrian& person,int node,bool finalWalk);
+	/// @brief 休憩施設の車室は到着前に確保し、出庫が完了するまで他車に割り当てない。
+	struct RestBay
+	{
+		ParkingSpace space;
+		Array<Vec3> footpath;
+		int driver=-1;
+	};
+	struct RestStop
+	{
+		Array<RestBay> bays;
+		Array<RouteWaypoint> incoming, outgoing;
+		double nextArrival=0;
+	};
+	HashTable<int,RestStop> m_restStops;
+	Array<Pedestrian> m_visitors;
+	bool m_restDirty=true, m_firstRestUpdate=true;
+	void updateRestStops(VehicleManager& vehicles,const SimGraph& graph,const RoadNetwork& roads,const World& world);
+	void restArrival(const VehicleManager::PassengerArrival& arrival);
 	Array<Pedestrian> m_people;
 	HashTable<int64, Parking> m_parking;
 	Array<int> m_nearStation, m_nearParking;

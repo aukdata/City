@@ -153,6 +153,7 @@
     <ClCompile Include="src\pedestrian\PedestrianNetwork.cpp" />
     <ClCompile Include="src\pedestrian\PedestrianManager.cpp" />
     <ClCompile Include="src\pedestrian\PedestrianTransfers.cpp" />
+    <ClCompile Include="src\pedestrian\ServiceVisits.cpp" />
     <ClCompile Include="src\pedestrian\PedestrianTrips.cpp" />
     <ClCompile Include="src\traffic\TrafficGraph.cpp" />
     <ClCompile Include="src\traffic\TrafficLight.cpp" />

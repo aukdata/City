@@ -22,6 +22,7 @@
 #include "../src/road/NodeMarkings.hpp"
 #include "../src/traffic/OutsideConnections.hpp"
 #include "../src/traffic/VehicleManager.hpp"
+#include "../src/pedestrian/PedestrianManager.hpp"
 #include "../src/traffic/TrafficGraph.hpp"
 #include <thread>
 #include <atomic>
@@ -380,6 +381,51 @@ void registerMapTransportTests(TestRunner& runner)
 		context.expect(summary.junctions == 1, U"the third city is reached by a branch line ({} junctions)"_fmt(summary.junctions));
 		auditGeometry(context, roads, summary, U"three cities");
 		saveSignSheet(roads, U"junction");
+	});
+	runner.add(U"Expressway.RestVisit", [=](TestContext& context)
+	{
+		World world; flatWorld(world, [](Vec2) { return 20.0f; });
+		RoadNetwork roads;
+		ExpresswayNetwork::generate(42,world,roads,{town({22000,30000},MapGenerator::SettlementKind::RegionalCity,U"西市"),
+			town({42000,34000},MapGenerator::SettlementKind::RegionalCity,U"東市")});
+		const auto graph=SimGraph::build(roads);
+		VehicleManager cars;
+		cars.init(graph,roads);
+		cars.setTrafficDemand({});
+		TrainNetwork rail;
+		TrainManager trains;
+		PedestrianManager people;
+		people.initialize(world,roads,cars.buildingAccess(),rail,0);
+		HashTable<int,int> phase;
+		HashSet<int> facilities;
+		for (int frame=0;frame<2000;++frame)
+		{
+			cars.update(.2,.2*frame,graph,roads,{});
+			people.update(.2,{},world,roads,graph,cars,rail,trains);
+			HashSet<int64> occupied;
+			for (const auto& p : people.visitors())
+			{
+				if (p.state==PedestrianState::Inside) { continue; }
+				if (!occupied.insert(p.space).second) { context.expect(false,U"double booking"); return; }
+				auto& step=phase[p.parkedVehicle];
+				if (!step && p.state==PedestrianState::RidingCar) { step=1; }
+				if (step==1 && p.state==PedestrianState::Parking) { step=2; }
+				if (step==2 && p.state==PedestrianState::Walking && !p.returning) { step=3; }
+				if (step==3 && p.state==PedestrianState::Resting && p.visit.shop) { step=4; }
+				if (step==4 && p.state==PedestrianState::Walking && p.returning) { step=5; }
+				if (step==5 && p.state==PedestrianState::LeavingParking) { step=6; }
+			}
+			for (const auto& v : cars.vehicles())
+			{
+				const auto* e=graph.getEdge(v.currentEdge);
+				if (e && phase[v.id]==6 && e->lanes.size()>=2 && e->roadType==RoadType::Expressway)
+				{
+					phase[v.id]=7;
+					facilities.insert(v.routeWaypoints.front().edgeId);
+				}
+			}
+		}
+		context.expect(facilities.size()>=2,U"cars returning to the mainline after a shop visit at {} facilities"_fmt(facilities.size()));
 	});
 	runner.add(U"Expressway.TrafficKeepsMainlineSpeed", [=](TestContext& context)
 	{

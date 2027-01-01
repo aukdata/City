@@ -67,7 +67,10 @@ public:
 	struct PassengerArrival { int passengerId; int64 parkingKey; Vec3 position; bool arrived; };
 	/// @brief 駐車場の出入口から、指定した駐車場へ向かう実車を生成する。満車線では乗車を待つ。
 	Optional<int> boardPassenger(int passengerId, const BuildingAccessPoint& from, const BuildingAccessPoint& to,
-		const SimGraph& graph, const RoadNetwork& roads, int parkedId=-1, VehicleType type=VehicleType::PassengerCar);
+		const SimGraph& graph, const RoadNetwork& roads, int parkedId=-1, VehicleType type=VehicleType::PassengerCar,
+		const Array<RouteWaypoint>& reservedRoute={});
+	/// @brief ゲーム開始時に既に施設を利用中の車にも、出庫後まで固有の車両番号を割り当てる。
+	int allocateParkedId() { return m_nextId++; }
 	Array<PassengerArrival> drainPassengerArrivals();
 
 	/// @brief 共用車路で入出庫中の車がいるときは、後続車を車道側で待たせる。

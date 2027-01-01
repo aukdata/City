@@ -459,6 +459,7 @@ void PedestrianManager::transfers(
 	{
 		if (!InRange(arrival.passengerId, 0, static_cast<int>(m_people.size()) - 1))
 		{
+			restArrival(arrival);
 			continue;
 		}
 		auto& person = m_people[arrival.passengerId];
@@ -933,7 +934,11 @@ void PedestrianManager::appendParkingCars(Array<Vehicle>& visible) const
 			else { car.speed=speed; }
 			car.position=parked ? b : a.lerp(b,Clamp(distance/Max(.001,length),0.,1.));
 			Vec3 tangent=noseOut ? a-b : b-a;
-			if (leaving && !space.direct && !noseOut)
+			if (exitLane && space.reverseEnd)
+			{
+				if (i<=space.reverseEnd) { tangent=-tangent; }
+			}
+			else if (leaving && !space.direct && !noseOut)
 			{
 				// 車室からは後退し、構内通路では前向きに出庫する。
 				const Vec3 nose=path.back()-path[path.size()-2];
@@ -946,6 +951,18 @@ void PedestrianManager::appendParkingCars(Array<Vehicle>& visible) const
 			break;
 		}
 	};
+	for (const auto& [id,stop] : m_restStops)
+	{
+		for (const auto& bay : stop.bays)
+		{
+			if (bay.driver<0) { continue; }
+			const auto& driver=m_visitors[bay.driver];
+			if (driver.state==PedestrianState::RidingCar) { continue; }
+			const bool leaving=driver.state==PedestrianState::LeavingParking;
+			append(bay.space,driver.parkedVehicle,driver.parkedType,driver.parkingDistance,
+				leaving || driver.state==PedestrianState::Parking ? 2.f : 0.f,leaving,false);
+		}
+	}
 	for (const auto& [key,home] : m_homeCars)
 	{
 		if (home.state==GarageState::Away) { continue; }

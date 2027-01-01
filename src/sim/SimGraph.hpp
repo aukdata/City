@@ -69,6 +69,7 @@ struct SimGraph
 			g.nodes[node.id] = snapshotNode(node);
 		}
 
+		g.indexRestAreas(network);
 		return g;
 	}
 
@@ -131,6 +132,27 @@ struct SimGraph
 			const RoadNode* rn = network.getNode(nid);
 			if (!rn) { nodes.erase(nid); continue; }
 			nodes[nid] = snapshotNode(*rn);
+		}
+		indexRestAreas(network);
+	}
+
+	/// @brief 駐車目的のない一般経路が本線渋滞時に休憩施設へ流れ込むのを防ぐ。
+	HashSet<int> restEntrances, restAisles;
+	void indexRestAreas(const RoadNetwork& network)
+	{
+		restEntrances.clear(); restAisles.clear();
+		for (const auto& object : network.objects())
+		{
+			if (object.id<0 || object.type!=RoadObjectType::ServiceArea) { continue; }
+			restAisles.insert(object.parentEdgeId);
+			const auto* middle=getEdge(object.parentEdgeId);
+			const auto* start=middle ? getNode(middle->nodeA) : nullptr;
+			if (!start || start->edgeIds.size()!=2) { continue; }
+			for (int id : start->edgeIds)
+			{
+				const auto* edge=getEdge(id);
+				if (edge && edge->nodeB==start->id && edge->roadType==RoadType::Expressway && edge->lanes.size()==1) { restEntrances.insert(id); }
+			}
 		}
 	}
 

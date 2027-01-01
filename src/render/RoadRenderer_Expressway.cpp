@@ -1,5 +1,6 @@
 ﻿#include "RoadRenderer.hpp"
 #include "MeshGeometry.hpp"
+#include "../world/ServiceArea.hpp"
 #include "../gen/ExpresswayCrossSection.hpp"
 #include "../gen/GenerationSettings.hpp"
 #include "../road/RoadGeometry.hpp"
@@ -12,7 +13,7 @@ using MeshGeometry::appendOrientedBox;
 namespace
 {
 	/// @brief 施設ごとの材質。
-	enum FacilityMaterial : size_t { Canopy, Steel, Concrete, Booth, Etc, General, Housing, LampUpper, LampLower, Asphalt, Paint, CarLight, CarDark, CarRed, Wall, Roof, Glass, CushionRed, CushionWhite,
+	enum FacilityMaterial : size_t { Canopy, Steel, Concrete, Booth, Etc, General, Housing, LampUpper, LampLower, Asphalt, Paint, Frame, Wall, Roof, Glass, CushionRed, CushionWhite,
 		Fascia, Soffit, Downlight, IslandTop, Yellow, Black, SignalGreen, MaterialCount };
 
 	/// @brief IC の料金所（NEXCO 設計要領 第六集の寸法）。base は屋根の中心の路面、tangent は連絡路の A→B（出口の進行方向）。
@@ -89,7 +90,7 @@ namespace
 				{
 					const double display = -travel * 7.0;
 					box(Steel, display, islandMiddle, curb, .1, 1.2, .1);
-					box(CarDark, display, islandMiddle, curb + 1.2, .2, .45, .6);
+					box(Frame, display, islandMiddle, curb + 1.2, .2, .45, .6);
 					box(SignalGreen, display - travel * .11, islandMiddle, curb + 1.3, .02, .25, .45);
 					// 発進制御機（開閉バー）: ブースの先に筐体、腕は黄黒の縞で車線を塞ぐ。
 					const double gate = travel * 2.6;
@@ -111,7 +112,7 @@ namespace
 				const double nose = lane.exit ? -Toll::kExitUpstream + 4.0 : Toll::kEntranceUpstream - 4.0;
 				const double post = farIsland->left + farIsland->width * .5;
 				box(Steel, nose, post, curb, .14, 2.8, .14);
-				box(CarDark, nose, post, curb + 2.6, .3, .55, .55);
+				box(Frame, nose, post, curb + 2.6, .3, .55, .55);
 				box(SignalGreen, nose - travel * .16, post, curb + 2.7, .02, .35, .35);
 			}
 			// ETC 路側アンテナ: 屋根の進入側の梁から車線の上に吊る（一般レーンはなし）。
@@ -169,37 +170,78 @@ namespace
 		}
 	}
 
-	/// @brief PA/SA: 本線側の駐車場（区画線と駐車車両）と、通路の外側のトイレ・売店棟。
-	/// @param padTop 駐車場の舗装面の高さ。造成した盛土として下へ厚みを持たせ、地形に埋もれないようにする。
-	void appendServiceArea(std::array<MeshData, MaterialCount>& meshes, Vec3 base, Vec2 tangent, double length, double size, int seed, double padTop)
+	/// @brief 休憩施設の一方通行の車路、前向き駐車列、歩道と売店。車体は駐車中も交通側が描く。
+	void appendServiceArea(std::array<MeshData, MaterialCount>& meshes, const ServiceArea& a, double length)
 	{
-		const Vec2 right{ tangent.y, -tangent.x };
-		const float yaw = static_cast<float>(std::atan2(tangent.y, tangent.x));
-		const auto at = [&](double along, double lateral, double up) { return Vec3{ base.x + tangent.x * along + right.x * lateral, base.y + up, base.z + tangent.y * along + right.y * lateral }; };
-		const double padLength = length * .82, padNear = 4.0, padWidth = 30.0;
-		constexpr double kPadDepth = 4.0;
-		const double lift = padTop - base.y;
-		appendOrientedBox(meshes[Asphalt], at(0, padNear + padWidth * .5, lift - kPadDepth * .5 + .03), Float3{ static_cast<float>(padLength), static_cast<float>(kPadDepth), static_cast<float>(padWidth) }, yaw);
-		// 2 列の駐車区画（2.5m 間隔）。車両の有無と色は位置から決める。
-		for (const double row : { padNear + 6.0, padNear + padWidth - 6.0 })
+		const float yaw = static_cast<float>(Atan2(a.along.z,a.along.x));
+		const auto box = [&](size_t mat,double x,double z,double bottom,double w,double d,double h)
 		{
-			for (double along = -padLength * .5 + 2; along < padLength * .5 - 2; along += 2.5)
+			auto& mesh=meshes[mat];
+			const size_t start=mesh.vertices.size();
+			const Vec3 center=a.at(x,z,bottom+h*.5);
+			appendOrientedBox(mesh,center,Float3{static_cast<float>(w),static_cast<float>(h),static_cast<float>(d)},yaw);
+			for (size_t i=start;i<mesh.vertices.size();++i)
 			{
-				appendOrientedBox(meshes[Paint], at(along, row, lift + .06), Float3{ .12f, .02f, 5.0f }, yaw);
-				const uint32 hash = static_cast<uint32>(seed * 73856093) ^ static_cast<uint32>(static_cast<int>(along * 4) * 19349663) ^ static_cast<uint32>(static_cast<int>(row) * 83492791);
-				if (hash % 10 < 3) { continue; }
-				const size_t colour = hash % 3 == 0 ? CarDark : hash % 3 == 1 ? CarLight : CarRed;
-				appendOrientedBox(meshes[colour], at(along + 1.25, row, lift + .48), Float3{ 1.7f, .72f, 4.3f }, yaw);
-				appendOrientedBox(meshes[colour], at(along + 1.25, row - .2, lift + 1.08), Float3{ 1.5f, .5f, 2.2f }, yaw);
-				appendOrientedBox(meshes[Glass], at(along + 1.25, row - .2, lift + 1.1), Float3{ 1.52f, .36f, 2.24f }, yaw);
+				auto& v=mesh.vertices[i].pos;
+				const Vec3 delta=Vec3{v}-center;
+				v.y=static_cast<float>(v.y+a.at(x+delta.dot(a.along),z+delta.dot(a.left)).y-a.at(x,z).y);
 			}
+		};
+		const auto fence=[&](double x,double z,double w)
+		{
+			if (w<.2) { return; }
+			box(Steel,x,z,.53,w,.1,.22);
+			for (int i=0;i<=Ceil(w/3.);++i) { box(Steel,x-w*.5+i*w/Ceil(w/3.),z,0,.09,.09,.73); }
+		};
+		const double span=2*a.gate()+3.;
+		box(Asphalt,0,4.5,-5,span,5.,5.);
+		box(Asphalt,0,13.5,-5,span,13.,5.);
+		box(Concrete,0,17.8,-.02,span,4.4,.13);
+		box(Concrete,0,3.,0,span-25,1.5,.13);
+		fence(0,3.,span-26.);
+		for (double sign : {-1.,1.})
+		{
+			const double run=(length-span)*.5;
+			fence(sign*(span+run)*.5,3.,run);
+			fence(sign*(span+a.shopWidth)*.25,19.7,(span-a.shopWidth)*.5);
 		}
-		// 通路の外側（左）に休憩施設棟。SA は売店・食堂を含む大きい棟。
-		const double width = 36 * size, depth = 14 * size;
-		appendOrientedBox(meshes[Wall], at(0, -(8 + depth * .5), 2.6), Float3{ static_cast<float>(width), 5.2f, static_cast<float>(depth) }, yaw);
-		appendOrientedBox(meshes[Glass], at(0, -8.05, 1.8), Float3{ static_cast<float>(width * .8), 2.6f, .1f }, yaw);
-		appendOrientedBox(meshes[Roof], at(0, -(8 + depth * .5), 5.45), Float3{ static_cast<float>(width + 3), .5f, static_cast<float>(depth + 4) }, yaw);
-		appendOrientedBox(meshes[Asphalt], at(0, -(4 + depth * .25), .03), Float3{ static_cast<float>(width + 12), .05f, static_cast<float>(depth * .5 + 8) }, yaw);
+		for (int i=0;i<=a.count;++i)
+		{
+			box(Paint,i*a.pitch-a.halfRow(),a.row,.012,.12,ParkingLayout::kBayDepth,.016);
+			if (i==a.count) { break; }
+			for (const double side : {-.74,.74}) { box(Concrete,a.bay(i)+side,14.32,0,.58,.16,.12); }
+		}
+		// 歩行者の通る車止めの間と、車路の端に暗い縁取りを残す。
+		box(Paint,0,15.45,.01,2*a.halfRow(),.12,.02);
+		box(Yellow,0,15.83,.12,span,.16,.012);
+		for (double x=-a.halfRow();x<a.halfRow();x+=14)
+		{
+			box(Paint,x,a.aisle,.014,2.8,.16,.015);
+			for (int i=0;i<6;++i) { box(Paint,x+1.4-i*.14,a.aisle,.014,.15,.17+i*.17,.015); }
+		}
+		const double width=a.shopWidth;
+		box(Concrete,0,25,-5,width+1,10,5.11);
+		box(Wall,0,25,.11,width,10,4.);
+		box(Roof,0,25,4.11,width+.6,10.6,.42);
+		box(Glass,0,19.93,.65,width-2,.14,2.35);
+		box(Housing,0,19.8,.11,3.7,.2,2.95);
+		box(Glass,0,19.67,.14,3.3,.08,2.62);
+		box(Steel,0,19.58,.11,.07,.06,2.72);
+		for (double x=2.;x<width*.5-.6;x+=2.)
+		{
+			for (double sign : {-1.,1.}) { box(Booth,x*sign,19.8,.1,.14,.24,3.2); }
+		}
+		box(Soffit,0,18.9,3.18,width+1,3.,.25);
+		box(General,0,17.38,3.4,width+1,.16,.56);
+		box(Booth,0,17.26,3.5,4,.14,.36);
+		for (double sign : {-1.,1.})
+		{
+			box(Steel,sign*(width*.5-.4),17.8,.11,.2,.2,3.1);
+			box(Steel,sign*width*.29,25,4.53,2.3,1.8,.78);
+			box(Steel,sign*(a.halfRow()+3),15.9,.11,.16,.16,6.);
+			box(IslandTop,sign*(a.halfRow()+3),15.2,6.,.44,1.6,.17);
+			box(Downlight,sign*(a.halfRow()+3),14.7,5.96,.36,.52,.04);
+		}
 	}
 
 	void appendBlinker(std::array<MeshData, MaterialCount>& meshes, Vec3 base, Vec2 tangent)
@@ -252,25 +294,15 @@ Array<RoadRenderer::FacilityMesh> RoadRenderer::buildFacilityMeshes(const RoadNe
 		}
 		else if (object.type == RoadObjectType::ServiceArea)
 		{
-			// 舗装面は通路の高さと、駐車場の範囲で最も高い地盤のうち高い方（最大 1.5m 持ち上げ）。
-			const Vec2 side{ tangent.y, -tangent.x };
-			double ground = base.y;
-			for (double along = -curve->totalLength * .4; along <= curve->totalLength * .4; along += 12)
-			{
-				for (const double lateral : { 6.0, 18.0, 32.0 })
-				{
-					ground = Max(ground, static_cast<double>(world.sampleHeight(static_cast<float>(base.x + tangent.x * along + side.x * lateral), static_cast<float>(base.z + tangent.y * along + side.y * lateral))));
-				}
-			}
-			appendServiceArea(meshes, base, tangent, curve->totalLength, object.scale, object.id, Min(ground + .05, base.y + 1.5));
+			if (const auto a=ServiceArea::layout(edge,*curve,object,world)) { appendServiceArea(meshes,*a,curve->totalLength); }
 		}
 		else { appendBlinker(meshes, base, tangent); }
 	}
 	static constexpr std::array<ColorF, MaterialCount> kColors{
 		ColorF{ .80, .90, .88 }, ColorF{ .58, .60, .60 }, ColorF{ .66, .66, .62 }, ColorF{ .92, .92, .90 },
 		ColorF{ .42, .20, .55 }, ColorF{ .10, .50, .26 }, ColorF{ .73, .50, .06 }, ColorF{ 1 }, ColorF{ 1 },
-		ColorF{ .19, .19, .20 }, ColorF{ .92, .92, .90 }, ColorF{ .86, .87, .88 }, ColorF{ .12, .13, .16 }, ColorF{ .58, .12, .10 },
-		ColorF{ .86, .82, .74 }, ColorF{ .30, .31, .33 }, ColorF{ .36, .48, .56 }, ColorF{ .78, .10, .08 }, ColorF{ .93, .93, .91 },
+		ColorF{ .19, .19, .20 }, ColorF{ .92, .92, .90 },
+		ColorF{ .12, .13, .16 }, ColorF{ .86, .82, .74 }, ColorF{ .30, .31, .33 }, ColorF{ .36, .48, .56 }, ColorF{ .78, .10, .08 }, ColorF{ .93, .93, .91 },
 		ColorF{ .94, .94, .92 }, ColorF{ .78, .79, .78 }, ColorF{ 1.0, .98, .90 }, ColorF{ .72, .72, .69 }, ColorF{ .95, .76, .05 }, ColorF{ .08, .08, .09 }, ColorF{ .15, .95, .45 } };
 	Array<FacilityMesh> result;
 	for (size_t i = 0; i < meshes.size(); ++i)

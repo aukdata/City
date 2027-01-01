@@ -746,6 +746,12 @@ void VehicleManager::advanceOnConnection(Vehicle& v, double dt,
 		if (nextEdge)
 		{
 			const bool fwd = isForwardLane(*nextEdge, v.currentLane);
+			if (v.originBuilding>=0 && v.routeIdx==3 && v.routeWaypoints.size()>=3
+				&& simGraph.restAisles.contains(v.routeWaypoints.front().edgeId) && nextEdge->roadType==RoadType::Expressway)
+			{
+				DBG_LOG(U"[RestVisit] merged car={} bay={} edge={} lane={} speed={:.1f} time={:.1f}"_fmt(
+					v.id,v.originBuilding,v.currentEdge,v.currentLane,v.speed,m_lastGameNow));
+			}
 			const RoadEdge* re = network.getEdge(v.currentEdge);
 			const bool isNodeA = re && (re->nodeA == v.connectionNodeId);
 			const float cutoff = re ? (isNodeA ? re->cutoffA : re->cutoffB) : 0.0f;
@@ -1253,7 +1259,7 @@ bool VehicleManager::fallbackRandomTransit(Vehicle& v,
 	Array<const LaneConnection*> candidates;
 	for (const auto& conn : node->laneConnections)
 	{
-		if (conn.fromEdgeId == v.currentEdge && conn.fromLaneIndex == v.currentLane)
+		if (conn.fromEdgeId == v.currentEdge && conn.fromLaneIndex == v.currentLane && !simGraph.restEntrances.contains(conn.toEdgeId))
 			candidates << &conn;
 	}
 
@@ -1281,7 +1287,7 @@ bool VehicleManager::fallbackRandomTransit(Vehicle& v,
 
 	Array<int> edgeCandidates;
 	for (const int eid : exitNode->edgeIds)
-		if (eid != v.currentEdge) edgeCandidates << eid;
+		if (eid != v.currentEdge && !simGraph.restEntrances.contains(eid)) edgeCandidates << eid;
 
 	if (edgeCandidates.isEmpty()) { v.currentEdge = -1; return false; }
 

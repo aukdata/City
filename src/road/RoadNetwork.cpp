@@ -549,6 +549,18 @@ Array<Lane> RoadNetwork::buildDefaultLanes(int numLanes, RoadType rt)
 int RoadNetwork::addObject(RoadObject obj)
 {
 	obj.id = m_nextObjectId++;
+	// 旧セーブにも同じ取付口を開ける。外側の防護柵・照明は施設側で出入口を避けて配置する。
+	if (obj.type == RoadObjectType::ServiceArea)
+	{
+		if (auto* edge=getEdge(obj.parentEdgeId); edge && edge->roadType==RoadType::Expressway && edge->lanes.size()==1)
+		{
+			edge->parts.remove_if([](const RoadPart& part)
+			{
+				return part.offsetR()<=0 && (part.type==RoadPartType::Guardrail || part.type==RoadPartType::Slope
+					|| part.defId==U"expressway_light" || part.defId==U"expressway_delineator");
+			});
+		}
+	}
 	if (!m_freeObjectSlots.isEmpty())
 	{
 		const int idx = m_freeObjectSlots.back();

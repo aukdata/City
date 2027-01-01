@@ -103,7 +103,7 @@ void TrafficGraph::rebuild(const SimGraph& graph, [[maybe_unused]] GameTime now,
 		{
 			const SimGraph::Edge* fromE = graph.getEdge(conn.fromEdgeId);
 			const SimGraph::Edge* toE   = graph.getEdge(conn.toEdgeId);
-			if (!fromE || !toE) continue;
+			if (!fromE || !toE || graph.restEntrances.contains(conn.toEdgeId) || graph.restAisles.contains(conn.toEdgeId)) continue;
 
 			// from 側車線が走行可能か
 			if (conn.fromLaneIndex < 0 || conn.fromLaneIndex >= static_cast<int>(fromE->lanes.size())) continue;

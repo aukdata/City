@@ -37,6 +37,7 @@ struct ParkingSpace
 	BuildingAccessPoint exit{};
 	Array<Vec3> exitPath; ///< 出庫先の車線から車室まで。出庫時は逆順にたどる。
 	double exitLength=0;
+	size_t reverseEnd=0; ///< 出庫時に後退から前進へ切り替える経路上の点。0 は連続した従来の出庫。
 	bool leaseable=false; ///< 住宅が月極で確保できる車室。駅・店舗の専用駐車場は除く。
 	bool direct=false; ///< 間口の小さな車室では進入した経路を後退して道路へ戻る。
 	BuildingAccessPoint road{};

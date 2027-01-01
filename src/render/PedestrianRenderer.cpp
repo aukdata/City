@@ -189,7 +189,8 @@ void PedestrianRenderer::prepare()
 	for (auto& part : m_far) { part.source.material.diffuse=ColorF{1}; }
 }
 void PedestrianRenderer::render(
-	const Array<Pedestrian>& people, double now, const BasicCamera3D& camera, const std::function<bool(Vec3)>& visible,const Array<PedestrianManager::BusSign>& signs)
+	const Array<Pedestrian>& people, double now, const BasicCamera3D& camera, const std::function<bool(Vec3)>& visible,const Array<PedestrianManager::BusSign>& signs,
+	const Array<Pedestrian>& visitors)
 {
 	prepare();
 	m_stats = {};
@@ -220,8 +221,10 @@ void PedestrianRenderer::render(
 	const std::array<ColorF, 10> clothes{ColorF{.25, .42, .59}, ColorF{.76, .35, .26}, ColorF{.33, .52, .34},
 		ColorF{.80, .70, .43}, ColorF{.39, .30, .48}, ColorF{.70, .73, .72}, ColorF{.17, .22, .27},
 		ColorF{.50, .61, .64}, ColorF{.71, .51, .59}, ColorF{.49, .40, .28}};
-	for (const auto& person : people)
+	for (const auto* group : {&people,&visitors})
+	for (const auto& person : *group)
 	{
+		if (person.state==PedestrianState::Resting && group==&visitors) { continue; }
 		const bool walking = person.state == PedestrianState::Walking;
 		const bool visiting=person.state==PedestrianState::Resting;
 		const bool seated=visiting && person.visit.seatHeight>0;

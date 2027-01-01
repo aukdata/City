@@ -20,6 +20,7 @@ void PedestrianManager::rebuild(
 	const World& world, const RoadNetwork& roads, const BuildingAccessIndex& access, const TrainNetwork& trains)
 {
 	m_walk.rebuild(world, roads, access, trains);
+	m_restDirty=true;
 	m_reservedPlaces.clear();
 	m_busDirty=true;
 	m_garagesDirty=true;
@@ -178,6 +179,7 @@ void PedestrianManager::initialize(const World& world, const RoadNetwork& roads,
 	const TrainNetwork& trains, int population)
 {
 	m_people.clear();
+	m_restStops.clear(); m_visitors.clear(); m_firstRestUpdate=true;
 	m_parking.clear();
 	m_spaceOwners.clear();
 	m_trainPassengers.clear();
@@ -625,6 +627,7 @@ void PedestrianManager::update(double dt, Vec3 camera, const World& world, const
 	if (m_carsEnabled) { updateGarages(vehicles); }
 	transfers(vehicles, graph, roads, trains);
 	updateParking(vehicles,graph,roads);
+	if (m_carsEnabled) { updateRestStops(vehicles,graph,roads,world); }
 	m_busyCrossings.clear();
 	m_busyJunctions.clear();
 	for (const auto& vehicle : vehicles.vehicles())

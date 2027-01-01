@@ -1,4 +1,5 @@
 ﻿#include "TransportLandscape.hpp"
+#include "../world/ServiceArea.hpp"
 #include "MountainRoadGeometry.hpp"
 #include "../world/World.hpp"
 #include "../road/RoadEnvironment.hpp"
@@ -6,6 +7,20 @@
 Array<ParcelGeometry::Quad> TransportLandscape::footprints(const TrainNetwork& railway,const RoadNetwork& roads,const World& world)
 {
 	auto result=RailwaySite::landscapeFootprints(railway,world);
+	for (const auto& object : roads.objects())
+	{
+		if (object.id<0 || object.type!=RoadObjectType::ServiceArea) { continue; }
+		const auto* road=roads.getEdge(object.parentEdgeId);
+		if (!road) { continue; }
+		const auto curve=roads.getBezier(road->id);
+		if (!curve) { continue; }
+		if (const auto a=ServiceArea::layout(*road,*curve,object,world))
+		{
+			const RailwaySite::Frame frame{a->center,a->along,-a->left};
+			result<<RailwaySite::rectangle(frame,-21.,0.,-a->gate()-2,a->gate()+2);
+			result<<RailwaySite::rectangle(frame,-31.,-17.,-a->shopWidth*.5-1,a->shopWidth*.5+1);
+		}
+	}
 	for (const auto& edge : roads.edges())
 	{
 		if (edge.id>=0 && (!edge.routeIds.isEmpty() || edge.designGrade) && !edge.useElevation && !edge.tunnel)

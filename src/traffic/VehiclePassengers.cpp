@@ -4,7 +4,8 @@
 #include "../gen/GenerationSettings.hpp"
 
 Optional<int> VehicleManager::boardPassenger(int passengerId, const BuildingAccessPoint& from,
-	const BuildingAccessPoint& to, const SimGraph& graph, const RoadNetwork& roads, int parkedId, VehicleType type)
+	const BuildingAccessPoint& to, const SimGraph& graph, const RoadNetwork& roads, int parkedId, VehicleType type,
+	const Array<RouteWaypoint>& reservedRoute)
 {
 	const bool reserved=type==VehicleType::Bus && m_busMerges.contains(parkedId);
 	if (!reserved && vehicleCount() >= GenerationSettings::get().traffic_maximumVehicles)
@@ -49,7 +50,16 @@ Optional<int> VehicleManager::boardPassenger(int passengerId, const BuildingAcce
 		car.position = curve->positionAt(from.arc) + tangentToRight(curve->tangentAt(from.arc)) *
 														 origin->lanes[from.lane].centerAt(from.arc / origin->length);
 	}
-	if (!reserved) { requestRoute(car, graph); }
+	if (!reservedRoute.isEmpty())
+	{
+		car.routeWaypoints=reservedRoute;
+		car.outsideTrip=from.buildingKey<0 ? 1 : (to.buildingKey<0 ? -1 : 0);
+		if (from.edgeId==reservedRoute.front().edgeId && origin->roadType==RoadType::Expressway && origin->lanes.size()>1)
+		{
+			car.speed=origin->speedLimit/3.6f*.72f;
+		}
+	}
+	else if (!reserved) { requestRoute(car, graph); }
 	m_laneTraffic.reserve(car, car.currentLane);
 	m_vehicleIndices[car.id] = m_vehicles.size();
 	const int id = car.id;
