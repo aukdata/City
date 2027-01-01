@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <Siv3D.hpp>
+#include "../road/RailProfile.hpp"
 
 /// @brief 道路計画パネルの状態と入力。Test と本体で同じ表示を使う。
 namespace RoadPlanToolbar
@@ -7,12 +8,14 @@ namespace RoadPlanToolbar
 	enum class Action : uint8
 	{
 		None, Local, Collector, Arterial, OneWay, RailBallast, RailSlab, Tram,
-		Generate, Snap, Undo, Redo, Lower, Ground, Raise, Construct, Clear
+		Generate, Snap, Undo, Redo, Lower, Ground, Raise, Construct, Clear,
+		Single, Double, Quadruple, Concrete, Timber, NewRail, Standard, Weathered
 	};
 
 	struct State
 	{
 		int preset = 0;
+		RailProfile rail; ///< 道路から切り替えた際も直前の選択を使う。
 		size_t points = 0;
 		bool valid = false, canUndo = false, canRedo = false;
 		bool generated = false, snapping = true;
@@ -32,6 +35,23 @@ namespace RoadPlanToolbar
 		/// @brief 下書きのエラーを保持したまま、現在の路線選択・残高を反映する。
 		String statusText() const;
 	};
+
+	/// @brief R と X が共用する選択欄。既存の道路パネルの上段に収める。
+	struct RailButton
+	{
+		Rect rect;
+		StringView label;
+		Action action;
+		bool enabled;
+		bool selected;
+	};
+
+	inline constexpr int kRailWidth = 358, kRailHeight = 144;
+	[[nodiscard]] std::array<RailButton, 11> railButtons(int width, const RailProfile& rail);
+	[[nodiscard]] Action drawRailOptions(const Font& font, int width, const RailProfile& rail);
+	/// @brief 変更した項目以外の線数・材質・状態は保持する。
+	bool selectRail(Action action, RailProfile& rail);
+	[[nodiscard]] int railPreset(const RailProfile& rail);
 
 	inline constexpr int kHeight = 426;
 	/// @brief 道路種別、経路の編集、着工の操作を描画し、このフレームの選択を返す。

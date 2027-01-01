@@ -82,6 +82,11 @@ namespace RoadSectionJson
 		j[U"nominalWidth"]       = lane.nominalWidth;
 		j[U"type"]               = static_cast<uint8>(lane.type);
 		j[U"bidirectional"] = lane.bidirectional;
+		if (lane.type == LaneType::Rail)
+		{
+			j[U"sleeper"] = static_cast<uint8>(lane.sleeper);
+			j[U"railCondition"] = static_cast<uint8>(lane.railCondition);
+		}
 		return j;
 	}
 
@@ -100,7 +105,19 @@ namespace RoadSectionJson
 		lane.lineRight          = static_cast<LineType>(j[U"lineRight"].get<uint8>());
 		lane.nominalWidth       = j[U"nominalWidth"].get<float>();
 		lane.type               = static_cast<LaneType>(j[U"type"].get<uint8>());
-		lane.bidirectional = j[U"bidirectional"].getOr<bool>(false);
+		lane.bidirectional = j.contains(U"bidirectional") && j[U"bidirectional"].getOr<bool>(false);
+		if (lane.type == LaneType::Rail)
+		{
+			if (j.contains(U"sleeper") && j[U"sleeper"].getOr<int>(0) == static_cast<int>(SleeperMaterial::Timber))
+			{
+				lane.sleeper = SleeperMaterial::Timber;
+			}
+			const int condition = j.contains(U"railCondition") ? j[U"railCondition"].getOr<int>(0) : 0;
+			if (InRange(condition, 0, static_cast<int>(RailCondition::Weathered)))
+			{
+				lane.railCondition = static_cast<RailCondition>(condition);
+			}
+		}
 		return lane;
 	}
 
@@ -132,6 +149,7 @@ RoadTemplatePreset RoadTemplatePreset::fromEdge(const RoadEdge& edge, const Stri
 	preset.speedLimit = edge.speedLimit;
 	preset.parts      = edge.parts;
 	preset.lanes      = edge.lanes;
+	for (auto& lane : preset.lanes) { lane.reservedBy = -1; }
 	return preset;
 }
 

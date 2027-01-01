@@ -232,7 +232,7 @@ void GameScene::handleInput()
 			m_panelManager.hide(U"draw_template");
 			m_panelManager.show(U"draw_template", U"道路計画  [R]", panelRightPos(U"draw_template"));
 			m_roadPlanSnapIndex.rebuild(m_network);
-			if (m_draftRoadPlan.editor.points().isEmpty()) { m_drawTemplate = RoadPlanDraft::makeRoadTemplate(m_draftRoadPlan.preset); }
+			if (m_draftRoadPlan.editor.points().isEmpty()) { m_drawTemplate = RoadPlanDraft::makeRoadTemplate(m_draftRoadPlan.preset, m_railProfile); }
 			clearSelection();
 		}
 	}
@@ -288,6 +288,11 @@ void GameScene::handleInput()
 		if (m_mode == EditMode::RoadPlan)
 			clearDraftRoadPlan();
 		m_mode = (m_mode == EditMode::TrainDraw) ? EditMode::None : EditMode::TrainDraw;
+		m_panelManager.hide(U"draw_template");
+		if (m_mode == EditMode::TrainDraw)
+		{
+			m_panelManager.show(U"rail_profile", U"線路の敷設  [X]", panelRightPos(U"rail_profile"));
+		}
 		m_trainDrawStartNode = none;
 	}
 
@@ -1347,12 +1352,13 @@ void GameScene::handleTrainDraw()
 						DebugLog::print(U"鉄道の曲率・勾配を満たす経路がありません");
 						m_soundEffects.play(SoundEffects::Cue::Reject); return;
 					}
+					const float limit = m_railProfile.bed == RailBed::Pavement ? 40.0f : 80.0f;
 					Array<int> changed{from,nodeId}; int previous = from;
 					for (size_t i=0;i<alignment->curves.size();++i)
 					{
 						const auto& curve = alignment->curves[i];
 						const int next = i+1==alignment->curves.size() ? nodeId : m_trainNetwork.addNode(curve.p3);
-						const int edgeId = m_trainNetwork.addEdge(previous,next,curve.p1,curve.p2,80,true);
+						const int edgeId = m_trainNetwork.addEdge(previous, next, curve.p1, curve.p2, limit, m_railProfile);
 						if (edgeId >= 0) { m_network.updateEdgeElevation(edgeId,m_world); m_network.generatePiersForEdge(edgeId,m_world); }
 						changed << next; previous = next;
 					}

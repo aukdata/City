@@ -19,6 +19,39 @@ namespace
 	constexpr uint32 kMaxRouteCount             = 200'000;
 	constexpr uint32 kMaxRouteEdgeCount         = 200'000;
 
+	// v18〜24 の既存 1 バイトを維持する。未使用だった上位ビットがゼロなら PC・標準。
+	constexpr uint8 kChangeRight = 1 << 0;
+	constexpr uint8 kBidirectional = 1 << 1;
+	constexpr uint8 kTimber = 1 << 2;
+	constexpr uint8 kNewRail = 1 << 3;
+	constexpr uint8 kWeatheredRail = 1 << 4;
+
+	/// @brief 運用と軌道の外観を独立に符号化する。列車の予約は実行時だけ保持する。
+	uint8 laneFlags(const Lane& lane)
+	{
+		uint8 flags = (lane.canChangeLaneRight ? kChangeRight : 0) | (lane.bidirectional ? kBidirectional : 0);
+		if (lane.type == LaneType::Rail)
+		{
+			if (lane.sleeper == SleeperMaterial::Timber) { flags |= kTimber; }
+			if (lane.railCondition == RailCondition::New) { flags |= kNewRail; }
+			if (lane.railCondition == RailCondition::Weathered) { flags |= kWeatheredRail; }
+		}
+		return flags;
+	}
+
+	/// @brief 旧形式の道路と両方向単線も同じフラグから復元する。
+	void restoreLaneFlags(Lane& lane, uint8 flags)
+	{
+		lane.canChangeLaneRight = (flags & kChangeRight) != 0;
+		lane.bidirectional = (flags & kBidirectional) != 0;
+		if (lane.type == LaneType::Rail)
+		{
+			lane.sleeper = (flags & kTimber) ? SleeperMaterial::Timber : SleeperMaterial::Concrete;
+			lane.railCondition = (flags & kWeatheredRail) ? RailCondition::Weathered
+				: (flags & kNewRail) ? RailCondition::New : RailCondition::Standard;
+		}
+	}
+
 	bool validateCount(uint32 count, uint32 maxAllowed, StringView label)
 	{
 		if (count <= maxAllowed)
@@ -348,7 +381,7 @@ bool RoadBinary::write(const FilePath& path, int32 cx, int32 cy,
 			w.write(static_cast<uint8>(lane.lineLeft));
 			w.write(static_cast<uint8>(lane.lineRight));
 			w.write(static_cast<uint8>(lane.canChangeLaneLeft ? 1 : 0));
-			w.write(static_cast<uint8>((lane.canChangeLaneRight ? 1 : 0) | (lane.bidirectional ? 2 : 0)));
+			w.write(laneFlags(lane));
 		}
 
 		// v2: useElevation
@@ -517,8 +550,7 @@ namespace
 				lane.lineLeft  = static_cast<LineType>(lineL);
 				lane.lineRight = static_cast<LineType>(lineR);
 				lane.canChangeLaneLeft  = (canL != 0);
-				lane.canChangeLaneRight = (canR & 1) != 0;
-				lane.bidirectional = (canR & 2) != 0;
+				restoreLaneFlags(lane, canR);
 			}
 			e.laneVehicles = Array<Array<int>>(e.lanes.size());
 

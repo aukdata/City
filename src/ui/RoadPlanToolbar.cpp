@@ -59,24 +59,30 @@ namespace RoadPlanToolbar
 			if (!label.isEmpty()) { (primary ? bold : font)(label).drawAt(rect.center(), enabled ? ColorF{0.97} : ColorF{0.54}); }
 		};
 
-		bold(railway ? U"1   軌道を選ぶ" : U"1   道路を選ぶ").draw(kPad, 4, accent);
+		const auto selectedBed = static_cast<Action>(static_cast<int>(Action::Local) + railPreset(state.rail));
+		bold(!railway ? U"1   道路を選ぶ" : state.preset == 6 ? U"1   軌道  40 km/h" : U"1   軌道  80 km/h").draw(kPad, 4, accent);
 		font(U"幅員 {:.1f} m"_fmt(state.width)).draw(Arg::topRight = Point{width - 104, 4}, muted);
-		button({width - 92, 0, 84, 28}, railway ? U"道路へ" : U"鉄道へ", railway ? Action::Local : Action::RailBallast);
-		constexpr StringView names[] = {U"生活道路", U"サブ幹線", U"幹線道路", U"一方通行", U"複線・バラスト", U"複線・スラブ", U"軌道併設道路"};
-		constexpr StringView details[] = {U"2車線  30 km/h", U"2車線  40 km/h", U"4車線  50 km/h", U"1車線  30 km/h", U"上下線  80 km/h", U"上下線  80 km/h", U"車道＋複線  40 km/h"};
-		for (int i = 0; i < (railway ? 3 : 4); ++i)
+		button({width - 92, 0, 84, 28}, railway ? U"道路へ" : U"鉄道へ", railway ? Action::Local : selectedBed);
+		if (railway)
 		{
-			const int preset = i + (railway ? 4 : 0);
-			const Rect rect{i % 2 ? right : kPad, 34 + (i / 2) * 54, half, 48};
-			const bool selected = state.preset == preset;
-			button(rect, U"", static_cast<Action>(static_cast<int>(Action::Local) + preset), true, selected);
-			if (!railway)
+			RailProfile rail = state.rail;
+			selectRail(static_cast<Action>(static_cast<int>(Action::Local) + state.preset), rail);
+			const auto choice = drawRailOptions(font, width, rail);
+			if (choice != Action::None) { action = choice; }
+		}
+		else
+		{
+			constexpr StringView names[] = {U"生活道路", U"サブ幹線", U"幹線道路", U"一方通行"};
+			constexpr StringView details[] = {U"2車線  30 km/h", U"2車線  40 km/h", U"4車線  50 km/h", U"1車線  30 km/h"};
+			for (int i = 0; i < 4; ++i)
 			{
-				drawLanes(rect.pos + Point{25, 24}, preset == 2 ? 4 : (preset == 3 ? 1 : 2), selected ? accent : muted);
+				const Rect rect{i % 2 ? right : kPad, 34 + (i / 2) * 54, half, 48};
+				const bool selected = state.preset == i;
+				button(rect, U"", static_cast<Action>(static_cast<int>(Action::Local) + i), true, selected);
+				drawLanes(rect.pos + Point{25, 24}, i == 2 ? 4 : (i == 3 ? 1 : 2), selected ? accent : muted);
+				bold(names[i]).draw(rect.x + 48, rect.y + 3, ColorF{0.96});
+				font(details[i]).draw(rect.x + 48, rect.y + 24, selected ? ColorF{0.81, 0.94, 0.98} : muted);
 			}
-			const int x = rect.x + (railway ? 10 : 48);
-			bold(names[preset]).draw(x, rect.y + 3, ColorF{0.96});
-			font(details[preset]).draw(x, rect.y + 24, selected ? ColorF{0.81, 0.94, 0.98} : muted);
 		}
 
 		bold(U"2   経路を作る").draw(kPad, 146, accent);
@@ -120,5 +126,77 @@ namespace RoadPlanToolbar
 		button({kPad, 385, inner - 116, 40}, U"確定して着工   Enter", Action::Construct, state.canBuild());
 		button({width - kPad - 108, 385, 108, 40}, U"破棄   Esc", Action::Clear, state.points > 0);
 		return action;
+	}
+
+	int railPreset(const RailProfile& rail)
+	{
+		return rail.bed == RailBed::Pavement ? 6 : rail.bed == RailBed::Slab ? 5 : 4;
+	}
+
+	bool selectRail(Action action, RailProfile& rail)
+	{
+		switch (action)
+		{
+		case Action::Single: rail.tracks = RailTracks::Single; break;
+		case Action::Double: rail.tracks = RailTracks::Double; break;
+		case Action::Quadruple: rail.tracks = RailTracks::Quadruple; break;
+		case Action::RailBallast: rail.bed = RailBed::Ballast; break;
+		case Action::RailSlab: rail.bed = RailBed::Slab; break;
+		case Action::Tram: rail.bed = RailBed::Pavement; break;
+		case Action::Concrete: rail.sleeper = SleeperMaterial::Concrete; break;
+		case Action::Timber: rail.sleeper = SleeperMaterial::Timber; break;
+		case Action::NewRail: rail.condition = RailCondition::New; break;
+		case Action::Standard: rail.condition = RailCondition::Standard; break;
+		case Action::Weathered: rail.condition = RailCondition::Weathered; break;
+		default: return false;
+		}
+		return true;
+	}
+
+	std::array<RailButton, 11> railButtons(int width, const RailProfile& rail)
+	{
+		constexpr int kPad = 8, kGap = 4, kRow = 36, kButtonHeight = 31, kTop = 34;
+		const auto rect = [=](int row, int column)
+		{
+			const int columns = row == 2 ? 5 : 3;
+			const int split = row == 2 ? 8 : 0;
+			const int span = width - 2 * kPad + kGap - split;
+			const int left = column * span / columns;
+			return Rect{kPad + left + (column >= 2 ? split : 0), kTop + row * kRow,
+				(column + 1) * span / columns - left - kGap, kButtonHeight};
+		};
+		const bool exposed = rail.bed != RailBed::Pavement;
+		return {{
+			{rect(0,0), U"単線・双方向", Action::Single, true, rail.tracks == RailTracks::Single},
+			{rect(0,1), U"複線", Action::Double, true, rail.tracks == RailTracks::Double},
+			{rect(0,2), U"複々線", Action::Quadruple, true, rail.tracks == RailTracks::Quadruple},
+			{rect(1,0), U"バラスト", Action::RailBallast, true, rail.bed == RailBed::Ballast},
+			{rect(1,1), U"スラブ", Action::RailSlab, true, rail.bed == RailBed::Slab},
+			{rect(1,2), U"車道併設", Action::Tram, true, !exposed},
+			{rect(2,0), exposed ? U"PC枕木" : U"舗装", Action::Concrete, exposed, exposed && rail.sleeper == SleeperMaterial::Concrete},
+			{rect(2,1), exposed ? U"木枕木" : U"埋込", Action::Timber, exposed, exposed && rail.sleeper == SleeperMaterial::Timber},
+			{rect(2,2), U"新設", Action::NewRail, true, rail.condition == RailCondition::New},
+			{rect(2,3), U"標準", Action::Standard, true, rail.condition == RailCondition::Standard},
+			{rect(2,4), U"経年", Action::Weathered, true, rail.condition == RailCondition::Weathered}
+		}};
+	}
+
+	Action drawRailOptions(const Font& font, int width, const RailProfile& rail)
+	{
+		Action result = Action::None;
+		for (const auto& item : railButtons(width, rail))
+		{
+			const bool hover = item.enabled && item.rect.mouseOver();
+			const auto box = item.rect.rounded(5);
+			box.draw(!item.enabled ? ColorF{.12,.14,.17} : item.selected ? ColorF{.13,.30,.38} : ColorF{.17,.21,.26});
+			if (item.selected || hover) { box.drawFrame(1, hover ? ColorF{.95} : ColorF{.45,.85,.96}); }
+			if (hover)
+			{
+				Cursor::RequestStyle(CursorStyle::Hand);
+				if (MouseL.down()) { result = item.action; }
+			}
+			font(item.label).drawAt(item.rect.center(), item.enabled ? ColorF{.97} : ColorF{.66});
+		}
+		return result;
 	}
 }

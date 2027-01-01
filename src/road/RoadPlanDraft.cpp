@@ -340,12 +340,13 @@ RoadPlanSnapIndex::Hit RoadPlanSnapIndex::find(const RoadNetwork& network, Vec3 
 	return result;
 }
 
-RoadEdge RoadPlanDraft::makeRoadTemplate(int preset)
+RoadEdge RoadPlanDraft::makeRoadTemplate(int preset, RailProfile profile)
 {
 	RoadEdge road;
 	if (InRange(preset,4,6))
 	{
-		TransportCrossSection::railway(road,true,preset==5,preset==6);
+		profile.bed = preset == 6 ? RailBed::Pavement : preset == 5 ? RailBed::Slab : RailBed::Ballast;
+		TransportCrossSection::railway(road, profile);
 		road.speedLimit = preset==6 ? 40.0f : 80.0f; return road;
 	}
 	road.roadType = (preset == 1 || preset == 2) ? RoadType::Arterial : RoadType::LocalRoad;

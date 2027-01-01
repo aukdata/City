@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "../time/GameClock.hpp"
 #include "RoadEnums.hpp"
+#include "RailProfile.hpp"
 #include "RoadPartTypes.hpp"
 #include "BezierUtil.hpp"
 
@@ -353,6 +354,8 @@ struct Lane
 	LaneType  type = LaneType::Normal;     ///< 機能種別
 
 	bool bidirectional = false; ///< 単線・留置線だけ両方向を許可する。
+	SleeperMaterial sleeper = SleeperMaterial::Concrete; ///< 軌道の枕木材質
+	RailCondition railCondition = RailCondition::Standard; ///< 軌道の外観。閉塞・通行状態とは独立。
 	int reservedBy = -1; ///< 軌道の列車予約。実行時のみ保持し、保存しない。
 
 	/// @brief 路盤の材質と独立して走行資格を判定する。
@@ -538,16 +541,24 @@ struct RoadEdge
 		return L;
 	}
 
+	/// @brief 車と列車が共用する方向・開閉・路盤の判定。予約は運行側で別に調べる。
+	[[nodiscard]] bool laneOpenFor(int index, LaneDir dir, GameTime now, TransportMode mode) const
+	{
+		if (edgeState != EdgeState::Open && edgeState != EdgeState::Existing) { return false; }
+		if (index < 0 || index >= static_cast<int>(lanes.size())) { return false; }
+		const Lane lane = tempOps.isEmpty() ? lanes[index] : effectiveLane(index, now);
+		return lane.allows(mode) && isRoadbedBuilt() && (lane.op == OpState::Open || lane.op == OpState::Provisional)
+			&& (lane.dir == dir || lane.bidirectional);
+	}
+
 	/// @brief 指定方向の走行可能な車線インデックス一覧を返す
 	Array<int> openLanes(LaneDir dir, GameTime now, TransportMode mode = TransportMode::Road) const
 	{
 		Array<int> result;
-		if (edgeState != EdgeState::Open && edgeState != EdgeState::Existing) return result;
+		if (edgeState != EdgeState::Open && edgeState != EdgeState::Existing) { return result; }
 		for (int i = 0; i < static_cast<int>(lanes.size()); ++i)
 		{
-			const Lane L = effectiveLane(i, now);
-			if (L.allows(mode) && isRoadbedBuilt() && (L.op == OpState::Open || L.op == OpState::Provisional) && (L.dir == dir || L.bidirectional))
-				result << i;
+			if (laneOpenFor(i, dir, now, mode)) { result << i; }
 		}
 		return result;
 	}

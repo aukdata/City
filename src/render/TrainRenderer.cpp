@@ -17,14 +17,32 @@ namespace
 	constexpr float kSleeperHalfW  = .105f;  // 上面の半幅（進行方向）[m]
 	constexpr int   kSegments      = 50;
 
-	/// @brief 軌道の上面。UVの横は中心からの実距離、縦はレール頭部の半幅または枕木の締結位置を負値で持つ。
+	/// @brief Track_PS と共通。負の V の整数部に状態・木材・枕木ごとの濃淡を格納する。
+	float trackTag(const Lane& lane, uint32 variation = 0)
+	{
+		constexpr int kVariations = 8;
+		const int style = 2 * static_cast<int>(lane.railCondition) + (lane.sleeper == SleeperMaterial::Timber ? 1 : 0);
+		return static_cast<float>(style * kVariations + variation % kVariations);
+	}
+
+	/// @brief 位置に固定した枕木ごとのばらつき。区間 ID や再構築の順序に依存しない。
+	uint32 sleeperVariation(const Vec3& point)
+	{
+		const auto cell = [](double metres) { return static_cast<uint32>(static_cast<int32>(Floor(metres * 4))); };
+		uint32 value = (cell(point.x) * 0x9e3779b9u) ^ (cell(point.z) * 0x85ebca6bu);
+		value ^= value >> 16;
+		value *= 0x7feb352du;
+		return value ^ (value >> 15);
+	}
+
+	/// @brief U は横方向の実距離。V の小数部はレール頭部半幅、または枕木の奥行き方向。
 	void addTrackQuad(MeshData& mesh, const Float3& leftA, const Float3& leftB,
-		const Float3& rightA, const Float3& rightB, float halfWidth, float detail)
+		const Float3& rightA, const Float3& rightB, float halfWidth, float detail, float halfDepth = 0)
 	{
 		const uint32 base = static_cast<uint32>(mesh.vertices.size());
 		const Float3 up{0,1,0};
-		mesh.vertices << Vertex3D{leftA,up,{-halfWidth,-detail}} << Vertex3D{leftB,up,{-halfWidth,-detail}}
-			<< Vertex3D{rightA,up,{halfWidth,-detail}} << Vertex3D{rightB,up,{halfWidth,-detail}};
+		mesh.vertices << Vertex3D{leftA,up,{-halfWidth,-detail+halfDepth}} << Vertex3D{leftB,up,{-halfWidth,-detail-halfDepth}}
+			<< Vertex3D{rightA,up,{halfWidth,-detail+halfDepth}} << Vertex3D{rightB,up,{halfWidth,-detail-halfDepth}};
 		mesh.indices << TriangleIndex32{base,base+1,base+2} << TriangleIndex32{base+2,base+1,base+3};
 	}
 
@@ -172,7 +190,14 @@ MeshData TrainRenderer::trackGeometry(const TrackEdge& edge, const CubicBezier& 
 	// 線路 1 本をレール 2 本と枕木列へ分解し、静的メッシュとしてまとめて構築する。
 	MeshData mesh;
 	const int segments = distant ? Max(4, kSegments / 5) : kSegments;
-	mesh.vertices.reserve((segments + 1) * 4 + (static_cast<int>(edge.length / .65f) + 2) * 4);
+	constexpr float kPitch = .65f;
+	const bool embedded = edge.hasRoadLanes();
+	const int sleepers = (distant || embedded) ? 0 : Max(1, static_cast<int>(Round(bez.totalLength / kPitch)));
+	const size_t tracks = edge.lanes.count_if([](const Lane& lane) { return lane.type == LaneType::Rail; });
+	const size_t quads = tracks * (segments * 2 + sleepers);
+	mesh.vertices.reserve(quads * 4);
+	mesh.indices.reserve(quads * 2);
+	const float top = TransportCrossSection::railTop(edge);
 
 	for (const auto& lane : edge.lanes)
 	{
@@ -196,7 +221,7 @@ MeshData TrainRenderer::trackGeometry(const TrackEdge& edge, const CubicBezier& 
 
 				// レール中心（左右どちらか）
 				const Vec3  center = pos + right * (sideSign * kRailOffset)
-				                         + Vec3{ 0, TransportCrossSection::railTop(edge), 0 };
+				                         + Vec3{ 0, top, 0 };
 
 				edgeL << Float3{
 					static_cast<float>((center - right * kRailHalfW).x),
@@ -211,39 +236,31 @@ MeshData TrainRenderer::trackGeometry(const TrackEdge& edge, const CubicBezier& 
 			for (int i = 0; i < segments; ++i)
 			{
 				// 上面（CW = Siv3D 表面）: edgeL[i], edgeL[i+1], edgeR[i], edgeR[i+1]
-				addTrackQuad(mesh,edgeL[i],edgeL[i+1],edgeR[i],edgeR[i+1],kRailHalfW,kRailHeadHalfW);
+				addTrackQuad(mesh,edgeL[i],edgeL[i+1],edgeR[i],edgeR[i+1],kRailHalfW,trackTag(lane)+kRailHeadHalfW);
 			}
 		}
 
-		// ---- 枕木（約0.65m ごと） ----
-		const int numSleepers = Max(1, static_cast<int>(Round(edge.length / .65f)));
-
-		for (int si = 0; !distant && !edge.hasRoadLanes() && si < numSleepers; ++si)
+		const bool timber = lane.sleeper == SleeperMaterial::Timber;
+		const bool aged = lane.railCondition == RailCondition::Weathered;
+		constexpr float kTimberHalfLength = 1.05f, kTimberHalfWidth = .115f;
+		for (int si = 0; si < sleepers; ++si)
 		{
-			// 継ぎ目の両側に半ピッチずつ空け、隣の区間と同じ場所に重ねない。
-			const float fraction = (si + .5f) / numSleepers;
+			// 継ぎ目に半ピッチずつ空ける。レール中心・軌間は動かさず古い枕木にわずかなずれを付ける。
+			const float fraction = (si + .5f) / sleepers;
 			const float t = bez.tFromArcLength(bez.totalLength * fraction);
-			const Vec3  pos    = bez.evaluate(t) + tangentToRight(bez.tangent(t)) * lane.centerAt(fraction);
-			const Vec3  tan    = bez.tangent(t).normalized();
-			const Vec3  right  = Vec3{ tan.z, 0, -tan.x };
-
-			// 枕木の四隅（進行方向 = tan、幅方向 = right）
-			const auto toF3 = [](const Vec3& v) -> Float3 {
-				return Float3{
-					static_cast<float>(v.x),
-					static_cast<float>(v.y),
-					static_cast<float>(v.z) };
-			};
-
-			const Vec3 base = pos + Vec3{ 0, kSleeperY, 0 };
-			const Float3 v0 = toF3(base - right * kSleeperHalfL + tan * kSleeperHalfW);
-			const Float3 v1 = toF3(base + right * kSleeperHalfL + tan * kSleeperHalfW);
-			const Float3 v2 = toF3(base - right * kSleeperHalfL - tan * kSleeperHalfW);
-			const Float3 v3 = toF3(base + right * kSleeperHalfL - tan * kSleeperHalfW);
-
-			addTrackQuad(mesh,v2,v0,v3,v1,kSleeperHalfL,kRailOffset);
+			const Vec3 tangent = bez.tangent(t).normalized();
+			const Vec3 right = tangentToRight(tangent);
+			const Vec3 center = bez.evaluate(t) + right * lane.centerAt(fraction);
+			const uint32 variation = sleeperVariation(center);
+			const float scatter = static_cast<float>((variation >> 3) & 255u) / 255.0f - .5f;
+			const float halfLength = timber ? kTimberHalfLength + scatter * .04f : kSleeperHalfL;
+			const float halfWidth = timber ? kTimberHalfWidth + scatter * .018f : kSleeperHalfW;
+			const Vec3 base = center + Vec3{0, kSleeperY, 0} + tangent * (aged ? scatter * .056f : 0);
+			const Vec3 side = right * halfLength + tangent * (aged ? scatter * .032f : 0);
+			const Vec3 depth = tangent * halfWidth;
+			addTrackQuad(mesh, Float3{base-side-depth}, Float3{base-side+depth},
+				Float3{base+side-depth}, Float3{base+side+depth}, halfLength, trackTag(lane, variation) + .5f, halfWidth);
 		}
-
 	}
 
 	return mesh;

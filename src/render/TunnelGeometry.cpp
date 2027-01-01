@@ -1,6 +1,7 @@
 ﻿#include "TunnelGeometry.hpp"
 #include "../road/RoadGeometry.hpp"
 #include "../road/RoadNetwork.hpp"
+#include "../railway/RailwaySite.hpp"
 #include "../debug/DebugLog.hpp"
 
 namespace
@@ -8,6 +9,69 @@ namespace
 	constexpr double kCutOverlap = .25;
 	constexpr double kCutClearance = .08;
 	constexpr double kMaintenanceWidth = .7;
+	constexpr double kStationTaper = 50;
+	constexpr double kStationReach = RailwaySite::kPlatformLength + 10 + kStationTaper;
+
+	/// @brief ホームを分割した接続点を通り、分岐・他駅・車庫線では止める。
+	const RoadEdge* continuation(const TrainNetwork& railway, const TrackNode& node, int previous)
+	{
+		if (node.type == TrackNodeType::Station || node.edgeIds.size() != 2) { return nullptr; }
+		const auto* next = railway.getEdge(node.edgeIds[0] == previous ? node.edgeIds[1] : node.edgeIds[0]);
+		if (!next || next->depotTrack || next->hasRoadLanes() || next->length < .01f) { return nullptr; }
+		return next;
+	}
+
+	/// @brief 線数の変わる継ぎ目では両側のホームが外側を共有する。駅全体で最大の路盤幅を使う。
+	double stationWidth(const TrainNetwork& railway, const TrackNode& station)
+	{
+		double width = 0;
+		for (const int id : station.edgeIds)
+		{
+			const auto* edge = railway.getEdge(id);
+			if (!edge || edge->depotTrack || edge->hasRoadLanes()) { continue; }
+			int at = station.id;
+			double distance = 0;
+			while (edge && distance < RailwaySite::kPlatformLength - .01)
+			{
+				width = Max(width, static_cast<double>(edge->totalWidth()));
+				distance += edge->length;
+				at = edge->nodeA == at ? edge->nodeB : edge->nodeA;
+				const auto* node = railway.getNode(at);
+				if (!node) { break; }
+				edge = continuation(railway, *node, edge->id);
+			}
+		}
+		return width;
+	}
+
+	/// @brief 各端点から最寄りの地下駅までの弧長と、その駅のホーム部の路盤幅。
+	struct StationApproach
+	{
+		double distance = Math::Inf;
+		double width = 0;
+	};
+
+	StationApproach stationApproach(const TrainNetwork& railway, const RoadEdge& edge, int at)
+	{
+		if (edge.depotTrack) { return {}; }
+		int previous = edge.id;
+		double distance = 0;
+		while (distance < kStationReach)
+		{
+			const auto* node = railway.getNode(at);
+			if (!node) { break; }
+			if (node->type == TrackNodeType::Station && node->stationKind == StationKind::Underground)
+			{
+				return {distance, stationWidth(railway, *node)};
+			}
+			const auto* next = continuation(railway, *node, previous);
+			if (!next || next->id == edge.id) { break; }
+			distance += next->length;
+			previous = next->id;
+			at = next->nodeA == at ? next->nodeB : next->nodeA;
+		}
+		return {};
+	}
 
 	/// @brief Float3メッシュから平面を逆算せず、倍精度の断面と縦断勾配から切削平面を作る。
 	Array<MeshBoolean::HalfSpace> excavationPlanes(Vec3 start,Vec3 end,double half,double crown,bool covered, double floorDepth)
@@ -73,20 +137,28 @@ namespace
 
 /// @brief 鉄道のホーム拡幅と道路の非対称断面を共通の測点列で処理する。
 static TunnelGeometry::Geometry buildSection(const CubicBezier& curve, const World& world, double width,
-	bool railwayTrack, bool stationA, bool stationB, const RoadEdge* road)
+	bool railwayTrack, StationApproach stationA, StationApproach stationB, const RoadEdge* road)
 {
 	using namespace TunnelGeometry;
 	Geometry result;
 	if (curve.totalLength<.01f) { return result; }
 	const double crown=railwayTrack ? RoadEnvironment::kRailTunnelCrown : RoadEnvironment::kRoadTunnelCrown;
 	const double normalHalf=width*.5+kMaintenanceWidth;
+	// 地下駅は既存複線の片側 5.3 m の余裕を、複々線でも路盤の外に残す。
+	constexpr double kStationSideSpace = 5.3, kMinimumStationHalfWidth = 9.5;
+	const auto approachHalf = [&](const StationApproach& station, double arc)
+	{
+		const double distance = station.distance + arc;
+		if (distance >= kStationReach) { return normalHalf; }
+		const double half = Max(kMinimumStationHalfWidth, Max(width, station.width) * .5 + kStationSideSpace);
+		const double blend = Min((kStationReach - distance) / kStationTaper, 1.0);
+		return Math::Lerp(normalHalf, half, blend * blend * (3 - 2 * blend));
+	};
 	// 地下ホーム部分だけを広げ、一般部へ滑らかに戻す。同じ端点断面を隣接面で共有する。
 	const auto profileAt = [&](float arc) -> Profile
 	{
 		if (road) { return roadProfile(*road, curve, arc); }
-		const double distance=Min(stationA ? arc : Math::Inf,stationB ? curve.totalLength-arc : Math::Inf);
-		const double blend=Clamp((150-distance)/50,0.0,1.0);
-		return { curve.positionAt(arc), Math::Lerp(normalHalf,Max(normalHalf,9.5),blend*blend*(3-2*blend)) };
+		return {curve.positionAt(arc), Max(approachHalf(stationA, arc), approachHalf(stationB, curve.totalLength - arc))};
 	};
 	const double surfaceLift=railwayTrack ? .15 : kRoadSurfaceLift;
 	const int count=Max(2,static_cast<int>(Ceil(curve.totalLength/RoadEnvironment::kSectionStep)));
@@ -192,7 +264,15 @@ static TunnelGeometry::Geometry buildSection(const CubicBezier& curve, const Wor
 
 TunnelGeometry::Geometry TunnelGeometry::build(const CubicBezier& curve,const World& world,double width,bool railwayTrack,bool stationA,bool stationB)
 {
-	return buildSection(curve, world, width, railwayTrack, stationA, stationB, nullptr);
+	return buildSection(curve, world, width, railwayTrack,
+		{stationA ? 0.0 : Math::Inf}, {stationB ? 0.0 : Math::Inf}, nullptr);
+}
+
+TunnelGeometry::Geometry TunnelGeometry::buildRailway(const CubicBezier& curve, const World& world,
+	const TrainNetwork& railway, const RoadEdge& edge)
+{
+	return buildSection(curve, world, edge.totalWidth(), true,
+		stationApproach(railway, edge, edge.nodeA), stationApproach(railway, edge, edge.nodeB), nullptr);
 }
 
 namespace
@@ -324,7 +404,7 @@ Array<TunnelGeometry::Section> TunnelGeometry::buildRoadNetwork(const World& wor
 		// 途中で実際に山をくぐる道路だけは、従来どおり坑口と覆工を作る。
 		if (RoadEnvironment::bridgeApproach(roads, edge)
 			&& RoadEnvironment::outdoorSpan(world, *curve, 0.f, curve->totalLength, true)) { continue; }
-		auto geometry=buildSection(*curve,world,edge.totalWidth(),false,false,false,&edge);if (geometry.openings.isEmpty()) { continue; }
+		auto geometry=buildSection(*curve,world,edge.totalWidth(),false,{},{},&edge);if (geometry.openings.isEmpty()) { continue; }
 		sections[edge.id]=result.size(); result<<Section{curve->positionAt(curve->totalLength*.5f),curve->totalLength*.5,std::move(geometry)};
 	}
 	int junctions=0;

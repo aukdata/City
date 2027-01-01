@@ -37,7 +37,7 @@ public:
 	double length() const;
 	double constructionEquivalentLength() const;
 	static Vec3 constrainAngle(Vec3 origin, Vec3 cursor);
-	static RoadEdge makeRoadTemplate(int preset);
+	static RoadEdge makeRoadTemplate(int preset, RailProfile profile = {});
 private:
 	struct State { Array<Vec3> points; bool generated = false; Array<CubicBezier> curves; bool guided = false; };
 	State m_state;

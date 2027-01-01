@@ -1,5 +1,6 @@
 ﻿#include "TestCases.hpp"
 #include "TestRunner.hpp"
+#include "RailProfileTests.hpp"
 #include "src/ui/TrainTimetableEditor.hpp"
 #include "src/ui/KeyboardActions.hpp"
 #include "src/render/TrainRenderer.hpp"
@@ -22,6 +23,19 @@ namespace
 }
 void registerRailwayTimetableTests(TestRunner& runner)
 {
+	runner.add(U"Railway.Profile.Controls", RailProfileTests::controls);
+	runner.add(U"Railway.Profile.TrackAndTunnelGeometry", RailProfileTests::geometry);
+	runner.add(U"Railway.Profile.UndergroundSpans", RailProfileTests::undergroundSpans);
+	runner.add(U"Railway.Profile.Reservations", RailProfileTests::reservations);
+	runner.add(U"Railway.Profile.Continuity", RailProfileTests::continuity);
+	runner.add(U"Railway.Profile.PlatformStops", RailProfileTests::platformStops);
+	runner.add(U"Railway.Profile.PlatformApproach", RailProfileTests::platformApproach);
+	runner.add(U"Railway.Profile.StopEventTracks", RailProfileTests::stopEventTracks);
+	runner.add(U"Railway.Profile.Storage", RailProfileTests::storage);
+	runner.add(U"Railway.Profile.PanelGpu", RailProfileTests::panel);
+#if SIV3D_PLATFORM(WINDOWS)
+	runner.add(U"Railway.Profile.SurfaceGpu", RailProfileTests::surface);
+#endif
 	runner.add(U"Railway.DefaultDailyTimetable", [](TestContext& context)
 	{
 		auto network = sampleNetwork(); const auto& schedule = network.schedules().front();

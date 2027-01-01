@@ -13,6 +13,14 @@ namespace
 		return schedule.stops[reverse ? schedule.stops.size() - 1 - index : index];
 	}
 
+	/// @brief 前区間と同じ側の軌道を次の閉塞でも選ぶ。
+	Optional<float> exitOffset(const RoadEdge& edge, const Train& train)
+	{
+		const auto lane = TransportCrossSection::reservedRailLane(edge, train.forward, train.id);
+		if (!lane) { return none; }
+		return TransportCrossSection::travelOffset(edge.lanes[*lane], train.forward, true);
+	}
+
 	float brakingSpeed(float distance, float deceleration)
 	{
 		// 駅端点まで到達させるため、制動曲線の終端にも小さな速度を残す。
@@ -47,9 +55,9 @@ void TrainManager::updatePosition(Train& train)
 	{
 		const float arc = train.forward ? train.arcPos : curve->totalLength - train.arcPos;
 		const auto* edge = m_network->getEdge(train.currentEdge);
-		const int lane = TransportCrossSection::railLane(*edge,train.forward);
-		if (lane < 0) { finishService(train); return; }
-		train.position = TransportCrossSection::lanePosition(*edge,*curve,arc,lane);
+		const auto lane = TransportCrossSection::reservedRailLane(*edge, train.forward, train.id);
+		if (!lane) { finishService(train); return; }
+		train.position = TransportCrossSection::lanePosition(*edge, *curve, arc, *lane);
 		const Vec3 tangent = curve->tangentAt(arc) * (train.forward ? 1 : -1);
 		train.heading = static_cast<float>(Math::Atan2(tangent.x, tangent.z));
 	}
@@ -57,6 +65,7 @@ void TrainManager::updatePosition(Train& train)
 
 void TrainManager::addTrain(Train train)
 {
+	if (m_network && train.currentEdge >= 0 && !m_network->tryOccupy(train.currentEdge, m_nextId, train.forward, none, train.serviceStops)) { return; }
 	train.id = m_nextId++;
 	m_trains << std::move(train);
 }
@@ -78,6 +87,8 @@ void TrainManager::update(double dt, GameTime now)
 
 void TrainManager::updateTrain(Train& train, double dt)
 {
+	const auto* current = m_network->getEdge(train.currentEdge);
+	if (!current || !exitOffset(*current, train)) { finishService(train); return; }
 	if (train.state == TrainState::WaitingStation)
 	{
 		train.waitRemaining -= static_cast<float>(dt);
@@ -90,10 +101,10 @@ void TrainManager::updateTrain(Train& train, double dt)
 	{
 		if (train.routeProgress + 1 >= static_cast<int>(train.routeEdges.size())) { return; }
 		const auto* next = m_network->getEdge(train.routeEdges[train.routeProgress + 1]);
-		const auto* current = m_network->getEdge(train.currentEdge);
-		if (!current || !next) { finishService(train); return; }
+		if (!next) { finishService(train); return; }
 		const int end = train.forward ? current->nodeB : current->nodeA;
-		if (!m_network->canOccupy(next->id,train.id,next->nodeA == end)) { return; }
+		if (!m_network->canOccupy(next->id, train.id, next->nodeA == end, exitOffset(*current, train),
+			train.serviceStops)) { return; }
 		train.state = TrainState::Running;
 	}
 	advanceTrain(train, dt);
@@ -110,7 +121,6 @@ Optional<StopEntry> TrainManager::nextStop(const Train& train) const
 
 void TrainManager::advanceTrain(Train& train, double dt)
 {
-	if (!m_network->getEdge(train.currentEdge) || TransportCrossSection::railLane(*m_network->getEdge(train.currentEdge),train.forward) < 0) { finishService(train); return; }
 	const float target = targetSpeed(train);
 	const float step = static_cast<float>(dt);
 	train.speed = target > train.speed
@@ -133,7 +143,7 @@ void TrainManager::advanceTrain(Train& train, double dt)
 			train.state = TrainState::WaitingStation;
 			train.speed = 0;
 			train.waitRemaining = stop->dwellSec;
-			if (m_passengerEventsEnabled) { m_stopEvents << StopEvent{train.id,end,m_network->getNode(end)->position}; }
+			recordStop(train, end, false);
 			break;
 		}
 		if (train.routeProgress + 1 >= static_cast<int>(train.routeEdges.size()))
@@ -148,7 +158,8 @@ void TrainManager::advanceTrain(Train& train, double dt)
 			finishService(train);
 			return;
 		}
-		if (!m_network->tryOccupy(nextId, train.id, next->nodeA == end))
+		if (!m_network->tryOccupy(nextId, train.id, next->nodeA == end, exitOffset(*edge, train),
+			train.serviceStops))
 		{
 			train.state = TrainState::WaitingSignal;
 			train.speed = 0;
@@ -172,18 +183,22 @@ float TrainManager::targetSpeed(const Train& train) const
 	float speed = Min(current->speedLimit, TrainConsist::profile(train.type).maximumSpeed) / kKmhPerMetrePerSecond;
 	const auto stop = nextStop(train);
 	float distance = -train.arcPos;
+	auto offset = exitOffset(*current, train);
 	int start = train.forward ? current->nodeA : current->nodeB;
 	for (int index = train.routeProgress; index < static_cast<int>(train.routeEdges.size()); ++index)
 	{
 		const auto* edge = m_network->getEdge(train.routeEdges[index]);
 		if (!edge) { break; }
-		if (index > train.routeProgress && !m_network->canOccupy(edge->id,train.id,edge->nodeA == start))
-		{
-			speed = Min(speed, brakingSpeed(distance, kMaxDecel));
-			break;
-		}
 		if (index > train.routeProgress)
 		{
+			const bool forward = edge->nodeA == start;
+			const auto lane = m_network->availableLane(edge->id, train.id, forward, offset, train.serviceStops);
+			if (!lane)
+			{
+				speed = Min(speed, brakingSpeed(distance, kMaxDecel));
+				break;
+			}
+			offset = TransportCrossSection::travelOffset(edge->lanes[*lane], forward, true);
 			const float limit = Min(edge->speedLimit, TrainConsist::profile(train.type).maximumSpeed) / kKmhPerMetrePerSecond;
 			speed = Min(speed, Math::Sqrt(limit * limit + 2 * kMaxDecel * Max(0.0f, distance)));
 		}
@@ -219,29 +234,53 @@ Array<int> TrainManager::buildServiceRoute(const TrainSchedule& schedule) const
 }
 
 /// @brief 単線を含む運行は終点まで確保する。全線複線なら出発時は編成と前方の閉塞だけを確保する。
-int TrainManager::departureBlocks(const Array<int>& route, TrainType type, int origin) const
+int TrainManager::reserveDeparture(const Array<int>& route, const TrainSchedule& schedule, int origin)
 {
-	const float minimum=TrainConsist::length(type)+kDepartureClearance;
-	float length=0;
-	int firstBlocks=0,freeBlocks=0;
-	bool shared=false;
+	const float minimum = TrainConsist::length(schedule.type) + kDepartureClearance;
+	float length = 0;
+	int blocks = 0;
+	bool shared = false;
+	bool narrows = false;
+	int start = origin;
 	for (const int id : route)
 	{
-		const auto* edge=m_network->getEdge(id);
-		if (!edge || !edge->electrified || (edge->nodeA!=origin && edge->nodeB!=origin)) { return 0; }
-		const bool forward=edge->nodeA==origin;
-		const int lane=TransportCrossSection::railLane(*edge,forward);
-		if (lane<0) { return 0; }
-		shared|=edge->lanes[lane].bidirectional;
-		if (length<minimum+kLookAheadDistance) { ++firstBlocks; }
-		if (m_network->canOccupy(id,m_nextId,forward)) { ++freeBlocks; }
-		else if (length<minimum+kLookAheadDistance || shared) { return 0; }
-		origin=forward ? edge->nodeB : edge->nodeA;
-		length+=edge->length;
+		const auto* edge = m_network->getEdge(id);
+		if (!edge || !edge->electrified || (edge->nodeA != start && edge->nodeB != start)) { return 0; }
+		const bool forward = edge->nodeA == start;
+		if (TransportCrossSection::railLane(*edge, forward) < 0) { return 0; }
+		narrows |= edge->lanes.count_if([](const Lane& lane) { return lane.type == LaneType::Rail; }) <= 2;
+		shared |= edge->lanes.any([](const Lane& lane) { return lane.type == LaneType::Rail && lane.bidirectional; });
+		if (length < minimum + kLookAheadDistance) { ++blocks; }
+		start = forward ? edge->nodeB : edge->nodeA;
+		length += edge->length;
 	}
-	const int count=static_cast<int>(route.size());
-	if (length<=minimum || (shared && freeBlocks!=count)) { return 0; }
-	return shared ? count : firstBlocks;
+	if (length <= minimum) { return 0; }
+	if (shared) { blocks = static_cast<int>(route.size()); }
+
+	// 複々線は発車時に連続して空いている線を探す。途中で塞がっていたら仮予約を全て戻す。
+	const auto* first = m_network->getEdge(route.front());
+	const bool outbound = first->nodeA == origin;
+	// 複々線から複線へ続く便は、複線の中心と一致する内側を優先する。
+	auto candidates = first->openLanes(outbound ? LaneDir::Forward : LaneDir::Backward, 0, TransportMode::Rail);
+	if (outbound == narrows) { candidates.reverse(); }
+	for (const int i : candidates)
+	{
+		float offset = TransportCrossSection::travelOffset(first->lanes[i], outbound, false);
+		start = origin;
+		int reserved = 0;
+		for (; reserved < blocks; ++reserved)
+		{
+			const auto* edge = m_network->getEdge(route[reserved]);
+			const bool forward = edge->nodeA == start;
+			if (!m_network->tryOccupy(edge->id, m_nextId, forward, offset, schedule.stops)) { break; }
+			const int lane = *TransportCrossSection::reservedRailLane(*edge, forward, m_nextId);
+			offset = TransportCrossSection::travelOffset(edge->lanes[lane], forward, true);
+			start = forward ? edge->nodeB : edge->nodeA;
+		}
+		if (reserved == blocks) { return blocks; }
+		while (reserved > 0) { m_network->releaseOccupy(route[--reserved], m_nextId); }
+	}
+	return 0;
 }
 
 /// @brief 車体が複数区間にまたがっていても最後尾からさらに 40m は後続に開けない。
@@ -262,6 +301,7 @@ void TrainManager::releaseBehind(Train& train)
 Train TrainManager::makeScheduledTrain(const TrainSchedule& schedule, Array<int> route, GameTime now) const
 {
 	Train train;
+	train.id = m_nextId;
 	train.type = schedule.type;
 	train.serviceStops = schedule.stops;
 	if (schedule.reverseNext) { train.serviceStops.reverse(); }
@@ -296,27 +336,38 @@ void TrainManager::spawnScheduledTrains(GameTime now)
 		if (!RailTimetable::dueDeparture(schedule, now)) { continue; }
 		if (!signature) { signature = m_network->routingSignature(); }
 		auto route = plannedServiceRoute(schedule, *signature);
-		int origin = serviceStop(schedule,0,schedule.reverseNext).stationNodeId;
-		const int blocks=departureBlocks(route,schedule.type,origin);
+		if (route.isEmpty()) { continue; }
+		const int origin = serviceStop(schedule, 0, schedule.reverseNext).stationNodeId;
+		const int blocks = reserveDeparture(route, schedule, origin);
 		if (!blocks) { continue; }
-		for (int i=0;i<blocks;++i)
-		{
-			const int id=route[i];
-			const auto* edge = m_network->getEdge(id); const bool forward = edge->nodeA == origin;
-			m_network->tryOccupy(id,m_nextId,forward); origin = forward ? edge->nodeB : edge->nodeA;
-		}
 		Train train = makeScheduledTrain(schedule, std::move(route), now);
 		if (blocks<static_cast<int>(train.routeEdges.size())) { train.firstReserved=0; }
 		updatePosition(train);
 		DBG_LOG(U"[Train] spawn id={} type={} cars={} reverse={} sections={}"_fmt(
 			m_nextId, static_cast<int>(train.type), TrainConsist::profile(train.type).cars,
 			train.reverseService, train.routeEdges.size()));
-		const int trainId = m_nextId;
-		addTrain(std::move(train));
-		if (m_passengerEventsEnabled) { m_stopEvents << StopEvent{trainId,serviceStop(schedule,0,schedule.reverseNext).stationNodeId,m_trains.back().position}; }
+		// 発車前に全閉塞を確保済み。先頭を二重に予約せず確保時の ID を使う。
+		++m_nextId;
+		m_trains << std::move(train);
+		recordStop(m_trains.back(), origin, true);
 		schedule.lastSpawnAt = now;
 		schedule.reverseNext = !schedule.reverseNext;
 	}
+}
+
+void TrainManager::recordStop(const Train& train, int stationId, bool departure)
+{
+	if (!m_passengerEventsEnabled) { return; }
+	const int id = departure ? train.routeEdges.front() : train.currentEdge;
+	const auto* edge = m_network->getEdge(id);
+	if (!edge) { return; }
+	const bool atA = edge->nodeA == stationId;
+	const auto lane = TransportCrossSection::reservedRailLane(*edge, atA == departure, train.id);
+	const auto curve = m_network->getBezier(id);
+	if (!lane || !curve) { return; }
+	const auto position = TransportCrossSection::lanePosition(*edge, *curve, atA ? 0.0f : curve->totalLength, *lane);
+	// 同じ更新内で終着・解放まで進んでも、同一座標に接続する上下の進入辺を区別できるようにする。
+	m_stopEvents << StopEvent{train.id, stationId, position, false, id, *lane};
 }
 
 Array<TrainManager::StopEvent> TrainManager::drainStopEvents()

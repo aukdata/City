@@ -891,30 +891,51 @@ float4 Pavement_PS(s3d::PSInput input) : SV_TARGET
 	return shadeCity(input,float4(albedo,1));
 }
 
-// 高欄と軌道は同一メッシュ。レール頭頂部の磨かれた部分と側面の錆、PCまくらぎと締結部を描き分ける。
+// TrainRenderer::trackTag と共通。高欄は通常 UV、軌道は負の V に状態・材質と個体差を持つ。
 float4 Track_PS(s3d::PSInput input) : SV_TARGET
 {
 	if (input.uv.y >= 0) { return Shading_PS(input); }
+	float tag = floor(-input.uv.y);
+	float style = floor(tag / 8);
+	float variant = (tag - style * 8) / 7;
+	float condition = floor(style / 2);
+	float timber = style - condition * 2;
+	float fresh = condition == 1 ? 1 : 0;
+	float aged = condition == 2 ? 1 : 0;
 	float x = abs(input.uv.x);
-	float detail = -input.uv.y;
+	float detail = frac(-input.uv.y);
 	float pixel = max(.001, fwidth(input.uv.x) * .55);
 	float2 p = input.worldPosition.xz;
 	float stain = valueNoise(p * .61);
+	float closeUp = 1 - smoothstep(.044,.27,pixel);
+	float grain = hash21(floor(p * 24)) - .5;
 	if (detail < .25)
 	{
-		float top = 1 - smoothstep(detail - pixel, detail + pixel, x);
+		// 踏面は磨かれたまま、古いレールは側面から不均一に錆が広がる。
+		float polish = detail * (1 - aged * (.10 + stain * .28 + grain * .12 * closeUp));
+		float top = 1 - smoothstep(polish - pixel, polish + pixel, x);
 		float3 rust = lerp(float3(.082,.039,.021),float3(.15,.082,.051),stain);
-		float3 steel = float3(.36,.365,.35) * (.88 + .16 * stain);
+		rust = lerp(rust, float3(.21,.206,.196), fresh * .82);
+		rust *= 1 + aged * (.38 * grain * closeUp + .54 * stain - .25);
+		float3 steel = float3(.36,.365,.35) * (.88 + .16 * stain + .28 * fresh - .17 * aged);
 		return shadeCity(input,float4(lerp(rust,steel,top),1));
 	}
-	float seat = abs(x - detail);
-	float closeUp = 1 - smoothstep(.044,.27,pixel);
+	// 1067 mm 軌間と 65 mm の頭部幅から求めた締結位置。木目は枕木の長手に沿わせる。
+	float seat = abs(x - .566);
 	float clipBand = (1 - smoothstep(.126 - pixel,.126 + pixel,seat)) * closeUp;
-	float dust = (1 - smoothstep(.1,.38,seat)) * .22;
-	float concrete = (.122 + .056 * stain) * (1 - dust);
-	concrete *= 1 + .22 * closeUp * (hash21(floor(p * 24)) - .5);
-	float3 color = lerp(concrete * float3(1.04,1,.925),float3(.042,.031,.024),clipBand);
-	return shadeCity(input,float4(color,1));
+	float dust = (1 - smoothstep(.1,.38,seat)) * (.22 + aged * .24 - fresh * .15);
+	float concrete = (.122 + .056 * stain) * (1 + .38 * fresh - aged * (.18 + .42 * variant));
+	float3 color = concrete * float3(1.04,1,.925);
+	if (timber > 0)
+	{
+		float fibres = valueNoise(float2(input.uv.x * 2.1, detail * 96) + variant * 37);
+		color = lerp(float3(.055,.027,.014),float3(.138,.079,.037),variant);
+		color = lerp(color, float3(.094,.075,.056), aged * (.25 + .59 * stain));
+		color *= 1 + (fibres - .5) * (.87 + .54 * aged) * closeUp - .18 * fresh;
+	}
+	color *= (1 - dust) * (1 + (.22 + aged * .45) * closeUp * grain);
+	float3 fastener = lerp(float3(.042,.031,.024), float3(.134,.064,.031), aged * stain);
+	return shadeCity(input,float4(lerp(color,fastener,clipBand),1));
 }
 
 // 駅のバスベイと高架下。施工の継ぎ目は広場・車路の向きに合わせる。

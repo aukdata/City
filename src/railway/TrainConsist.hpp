@@ -13,7 +13,7 @@ namespace TrainConsist
 	}
 	inline float length(TrainType type) { const auto value=profile(type); return value.cars*value.carSpacing; }
 	/// @brief 先頭から後方への距離を、逆向き区間を含めて線路上に投影する。
-	inline Optional<Vec3> behind(const Train& train,const TrainNetwork& network,float offset)
+	inline Optional<Vec3> behind(const Train& train,const TrainNetwork& network,float offset, bool atRailTop = false)
 	{
 		int progress=train.routeProgress;
 		bool forward=train.forward;
@@ -26,8 +26,14 @@ namespace TrainConsist
 			if (!edge || !curve) { return none; }
 			if (arc>=0)
 			{
-				const int lane = TransportCrossSection::railLane(*edge,forward); if (lane < 0) { return none; }
-				return TransportCrossSection::lanePosition(*edge,*curve,forward ? Min(arc,edge->length) : Max(0.0f,edge->length-arc),lane);
+				const auto reserved = TransportCrossSection::reservedRailLane(*edge, forward, train.id);
+				// 留置車両には運行中の予約がない。走行列車は他車の線を代用しない。
+				if (!reserved && train.id >= 0) { return none; }
+				const int lane = reserved ? *reserved : TransportCrossSection::railLane(*edge, forward);
+				if (lane < 0) { return none; }
+				const float distance = forward ? Min(arc, edge->length) : Max(0.0f, edge->length - arc);
+				return TransportCrossSection::lanePosition(*edge, *curve, distance, lane)
+					+ Vec3{0, atRailTop ? TransportCrossSection::railTop(*edge) : 0.0f, 0};
 			}
 			const int start=forward ? edge->nodeA : edge->nodeB;
 			if (--progress<0) { return none; }
@@ -49,14 +55,13 @@ namespace TrainConsist
 	{
 		const auto spec=profile(train.type);
 		const float center=(car+.5f)*spec.carSpacing;
-		const auto front=behind(train,network,center-6.75f),rear=behind(train,network,center+6.75f);
+		const auto front=behind(train,network,center-6.75f,true),rear=behind(train,network,center+6.75f,true);
 		if (!front || !rear || front->distanceFromSq(*rear)<1e-6) { return none; }
 		const Vec3 direction=(*front-*rear).normalized();
 		const Vec3 right=tangentToRight(direction),up=direction.cross(right);
 		const double heading=Atan2(direction.x,direction.z),pitch=-Atan2(direction.y,Vec2{direction.x,direction.z}.length());
 		const bool last=car+1==spec.cars;
-		const auto* edge = network.getEdge(train.currentEdge);
-		const Vec3 position=(*front+*rear)*.5+Vec3{0,edge ? TransportCrossSection::railTop(*edge) : .17,0};
+		const Vec3 position = (*front + *rear) * .5;
 		return CarPose{position,direction,right,up,Mat4x4::RotateY(last ? Math::Pi : 0)*Mat4x4::RotateX(pitch)*Mat4x4::RotateY(heading)*Mat4x4::Translate(position),String{car==0 || last ? spec.cab : spec.trailer}};
 	}
 	/// @brief 傾斜した車体座標系へレイを投影し、編成中の最も近い車両を選ぶ。

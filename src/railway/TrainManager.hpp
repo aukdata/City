@@ -16,7 +16,15 @@ public:
 	const Array<Train>& trains() const { return m_trains; }
 	/// @brief 手動で列車を追加する。
 	void addTrain(Train train);
-	struct StopEvent { int trainId, stationId; Vec3 position; bool ended = false; };
+	/// @brief 通常の乗降は予約軌道の駅端座標を返す。終了時は駅IDが -1 で位置は最終列車位置。
+	struct StopEvent
+	{
+		int trainId, stationId;
+		Vec3 position;
+		bool ended = false;
+		int edgeId = -1; ///< 始発は出発側、途中・終着は進入側の区間。運行終了時は未指定。
+		int lane = -1;   ///< 予約解放前に記録した当該区間の軌道車線インデックス。
+	};
 	/// @brief 乗客管理が接続された場合だけ停車イベントを記録する。
 	void enablePassengerEvents() { m_passengerEventsEnabled = true; }
 	Array<StopEvent> drainStopEvents();
@@ -52,7 +60,9 @@ private:
 	Array<int> plannedServiceRoute(const TrainSchedule& schedule, uint64 network);
 	struct ServiceRoute { uint64 key = 0; Array<int> route; };
 	HashTable<int, ServiceRoute> m_serviceRoutes; ///< ダイヤ id → 直近の経路
-	int departureBlocks(const Array<int>& route, TrainType type, int origin) const;
+	int reserveDeparture(const Array<int>& route, const TrainSchedule& schedule, int origin);
+	/// @brief 乗降対象は予約済み軌道の駅端位置。短い始発区間では先頭が次区間にいても始発側を参照する。
+	void recordStop(const Train& train, int stationId, bool departure);
 	void releaseBehind(Train& train);
 	Train makeScheduledTrain(const TrainSchedule& schedule, Array<int> route, GameTime now) const;
 };

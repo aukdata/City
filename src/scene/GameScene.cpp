@@ -73,6 +73,8 @@ void GameScene::initScene()
 	m_panelManager.registerPanel(U"zone_palette",Vec2{ZonePalette::kWidth,ZonePalette::kHeight+24},true,true);
 	m_panelManager.registerPanel(U"rail_timetable",Vec2{TrainTimetableEditor::kWidth,Min(TrainTimetableEditor::kHeight,Scene::Height()-40)},true,true);
 	m_panelManager.registerPanel(U"building_info", Vec2{320, static_cast<double>(Scene::Height() - 20)}, true, true);
+	m_panelManager.registerPanel(U"rail_profile",
+		Vec2{RoadPlanToolbar::kRailWidth, RoadPlanToolbar::kRailHeight + PanelManager::kTitleBarH}, true);
 	m_panelManager.registerPanel(U"draw_template", Vec2{374, static_cast<double>(Scene::Height() - 20)}, true, true);
 
 	m_panelManager.registerPanel(U"signal_edit", Vec2{700, 550}, true, true);

@@ -259,6 +259,7 @@ private:
 	int             m_editingRouteId = -1;
 
 	// 線路描画
+	RailProfile m_railProfile; ///< 道路計画と駅間の直接敷設で共有する次の断面。
 	Optional<int>   m_trainDrawStartNode;
 
 	// 地形編集

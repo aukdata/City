@@ -15,10 +15,9 @@ public:
 	void build(const World& world,const RoadNetwork& roads,const TrainNetwork& railway)
 	{
 		m_batches.clear(); openings.clear(); int roadCount=0,railCount=0;
-		const auto append =
-			[&](const CubicBezier& curve, double width, bool railwayTrack, bool stationA = false, bool stationB = false)
+		const auto appendRailway = [&](const CubicBezier& curve, const RoadEdge& edge)
 		{
-			auto geometry = TunnelGeometry::build(curve, world, width, railwayTrack, stationA, stationB);
+			auto geometry = TunnelGeometry::buildRailway(curve, world, railway, edge);
 			if (geometry.openings.isEmpty())
 			{
 				return false;
@@ -52,9 +51,7 @@ public:
 			{
 				if (const auto curve = railway.getBezier(edge.id))
 				{
-					railCount += append(*curve, edge.totalWidth(), true,
-						railway.getNode(edge.nodeA)->stationKind == StationKind::Underground,
-						railway.getNode(edge.nodeB)->stationKind == StationKind::Underground);
+					railCount += appendRailway(*curve, edge);
 				}
 			}
 		}

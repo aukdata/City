@@ -1153,6 +1153,11 @@ void GameScene::render2DUI()
 		font(detail).draw(position+Vec2{8,25},ColorF{0.7});
 	}
 
+	if (m_mode != EditMode::TrainDraw && m_panelManager.isVisible(U"rail_profile"))
+	{
+		m_panelManager.hide(U"rail_profile");
+	}
+
 	// パネル（ミニマップより上）— zOrder 昇順で背景+コンテンツを描画
 	for (const auto& panelId : m_panelManager.sortedPanelIds())
 	{
@@ -1160,6 +1165,21 @@ void GameScene::render2DUI()
 
 		if (panelId == U"name_list")         { drawNameListPanel(); }
 		else if (panelId == U"edge_info")    { drawEdgePanel(); }
+		else if (panelId == U"rail_profile")
+		{
+			if (auto area = m_panelManager.beginContent(panelId))
+			{
+				const auto& railFont = FontAsset(Asset::Panel14);
+				const int speed = m_railProfile.bed == RailBed::Pavement ? 40 : 80;
+				railFont(U"新設区間   幅員 {:.1f} m    {} km/h"_fmt(
+					2 * TransportCrossSection::halfWidth(m_railProfile), speed)).draw(8, 5, ColorF{.81,.94,.98});
+				const auto choice = RoadPlanToolbar::drawRailOptions(railFont, RoadPlanToolbar::kRailWidth, m_railProfile);
+				if (RoadPlanToolbar::selectRail(choice, m_railProfile) && m_draftRoadPlan.preset >= 4)
+				{
+					m_draftRoadPlan.preset = RoadPlanToolbar::railPreset(m_railProfile);
+				}
+			}
+		}
 		else if (panelId == U"draw_template")
 		{
 			if (m_mode == EditMode::RoadPlan) drawRoadPlanPanel();

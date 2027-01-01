@@ -7,38 +7,97 @@ namespace TransportCrossSection
 	inline constexpr float kTrackSpacing = 3.6f;
 	inline constexpr float kRailTop = .17f;
 
-	/// @brief バラスト・スラブ、または車道を併設した軌道断面を設定する。
-	inline void railway(RoadEdge& edge, bool doubleTrack = true, bool slab = false, bool street = false)
+	inline constexpr float kRailLaneWidth = 3.2f;
+	inline constexpr float kShoulder = 2.4f; ///< 最外軌道の中心から路盤端まで [m]
+
+	/// @brief 普通車線を併設する場合も外側へ等間隔で並べる。
+	[[nodiscard]] inline float halfWidth(const RailProfile& profile)
 	{
-		edge.parts.clear(); edge.lanes.clear();
-		const float halfWidth = street ? 7.4f : (doubleTrack ? 4.2f : 2.4f);
-		RoadPart bed; bed.type = RoadPartType::Roadbed;
-		bed.defId = street ? U"roadbed_asphalt" : slab ? U"roadbed_slab" : U"roadbed_ballast";
-		bed.offsetA_L = bed.offsetB_L = -halfWidth; bed.offsetA_R = bed.offsetB_R = halfWidth;
+		return kShoulder + (static_cast<int>(profile.tracks) - 1) * kTrackSpacing * .5f
+			+ (profile.bed == RailBed::Pavement ? kRailLaneWidth : 0.0f);
+	}
+
+	/// @brief 新設する共通断面。単線は共用、複々線は方向別で左側を走る。
+	inline void railway(RoadEdge& edge, const RailProfile& profile)
+	{
+		edge.parts.clear();
+		edge.lanes.clear();
+		edge.occupiedBy = -1;
+		const bool street = profile.bed == RailBed::Pavement;
+		const float half = halfWidth(profile);
+		RoadPart bed;
+		bed.type = RoadPartType::Roadbed;
+		bed.defId = street ? U"roadbed_asphalt" : profile.bed == RailBed::Slab ? U"roadbed_slab" : U"roadbed_ballast";
+		bed.offsetA_L = bed.offsetB_L = -half;
+		bed.offsetA_R = bed.offsetB_R = half;
 		edge.parts << bed;
-		const auto append = [&](float center, LaneDir direction, LaneType type, bool both)
+
+		const auto append = [&](float center, LaneDir direction, LaneType type)
 		{
-			Lane lane; lane.type = type; lane.dir = direction; lane.bidirectional = both;
-			lane.nominalWidth = 3.2f;
-			lane.offsetA_L = lane.offsetB_L = center - 1.6f;
-			lane.offsetA_R = lane.offsetB_R = center + 1.6f;
+			Lane lane;
+			lane.type = type;
+			lane.dir = direction;
+			lane.nominalWidth = kRailLaneWidth;
+			lane.offsetA_L = lane.offsetB_L = center - kRailLaneWidth * .5f;
+			lane.offsetA_R = lane.offsetB_R = center + kRailLaneWidth * .5f;
+			if (type == LaneType::Rail)
+			{
+				lane.bidirectional = profile.tracks == RailTracks::Single;
+				lane.sleeper = profile.sleeper;
+				lane.railCondition = profile.condition;
+			}
 			edge.lanes << lane;
 		};
-		if (street) { append(-5.4f, LaneDir::Forward, LaneType::Normal, false); }
-		append(doubleTrack ? -kTrackSpacing * .5f : 0, LaneDir::Forward, LaneType::Rail, !doubleTrack);
-		if (doubleTrack) { append(kTrackSpacing * .5f, LaneDir::Backward, LaneType::Rail, false); }
-		if (street) { append(5.4f, LaneDir::Backward, LaneType::Normal, false); }
-		edge.laneVehicles.resize(edge.lanes.size());
+		const int count = static_cast<int>(profile.tracks);
+		const float streetCenter = (count + 1) * kTrackSpacing * .5f;
+		if (street) { append(-streetCenter, LaneDir::Forward, LaneType::Normal); }
+		for (int i = 0; i < count; ++i)
+		{
+			const float center = (i - (count - 1) * .5f) * kTrackSpacing;
+			append(center, center <= 0 ? LaneDir::Forward : LaneDir::Backward, LaneType::Rail);
+		}
+		if (street) { append(streetCenter, LaneDir::Backward, LaneType::Normal); }
+		edge.laneVehicles = Array<Array<int>>(edge.lanes.size());
+	}
+
+	/// @brief 既存の自動生成・留置線・標準プリセットの指定を維持する。
+	inline void railway(RoadEdge& edge, bool doubleTrack = true, bool slab = false, bool street = false)
+	{
+		railway(edge, RailProfile{doubleTrack ? RailTracks::Double : RailTracks::Single,
+			street ? RailBed::Pavement : slab ? RailBed::Slab : RailBed::Ballast});
 	}
 
 	/// @brief 併用道路ではレール頭部を舗装面に埋め込む。
 	inline float railTop(const RoadEdge& edge) { return edge.hasRoadLanes() ? .012f : kRailTop; }
 
-	/// @brief 進行方向に使える軌道。普通車線を代替として返すことはない。
+	/// @brief 走行可能な軌道。予約の有無は経路探索には影響させない。
+	[[nodiscard]] inline bool openRail(const RoadEdge& edge, int index, bool forward)
+	{
+		return edge.laneOpenFor(index, forward ? LaneDir::Forward : LaneDir::Backward, 0, TransportMode::Rail);
+	}
+
+	/// @brief 経路・施設の代表軌道は進行方向から見て最も左の線。運行中はこの値を位置に使わない。
 	inline int railLane(const RoadEdge& edge, bool forward)
 	{
-		const auto lanes = edge.openLanes(forward ? LaneDir::Forward : LaneDir::Backward, 0, TransportMode::Rail);
-		return lanes.isEmpty() ? -1 : lanes.front();
+		const auto open = edge.openLanes(forward ? LaneDir::Forward : LaneDir::Backward, 0, TransportMode::Rail);
+		return open.isEmpty() ? -1 : forward ? open.front() : open.back();
+	}
+
+	/// @brief 列車が確保している開通軌道。閉鎖時は隣の軌道へ移さない。
+	[[nodiscard]] inline Optional<int> reservedRailLane(const RoadEdge& edge, bool forward, int trainId)
+	{
+		if (trainId < 0) { return none; }
+		for (int i = 0; i < static_cast<int>(edge.lanes.size()); ++i)
+		{
+			if (edge.lanes[i].reservedBy == trainId && openRail(edge, i, forward)) { return i; }
+		}
+		return none;
+	}
+
+	/// @brief 進行方向を基準とした入口・出口の横位置。逆向きに作図した隣接区間も同じ線をたどる。
+	[[nodiscard]] inline float travelOffset(const Lane& lane, bool forward, bool exit)
+	{
+		return lane.centerAt(forward == exit ? 1.0f : 0.0f) * (forward ? 1.0f : -1.0f);
 	}
 
 	/// @brief 路盤中心の弧長から実際の軌道中心へ投影する。描画と列車姿勢で共用する。

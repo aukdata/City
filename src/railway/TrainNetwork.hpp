@@ -16,6 +16,8 @@ public:
 	int addEdge(int nodeA, int nodeB,
 	            Vec3 ctrlA, Vec3 ctrlB,
 	            float speedLimit = 130.0f, bool doubleTrack = false);
+	/// @brief 線数・道床・枕木を選択してから共通網の接続を再構築する。
+	int addEdge(int nodeA, int nodeB, Vec3 ctrlA, Vec3 ctrlB, float speedLimit, const RailProfile& profile);
 
 	/// @brief 駅を追加し、TrackNode の id を返す
 	int addStation(Vec3 pos, const String& name);
@@ -68,8 +70,14 @@ public:
 	uint64 routingSignature() const;
 
 	/// @brief 閉塞区間を占有する（失敗なら false）
-	bool tryOccupy(int edgeId, int trainId, bool forward = true);
-	bool canOccupy(int edgeId, int trainId, bool forward) const;
+	bool tryOccupy(int edgeId, int trainId, bool forward = true, Optional<float> offset = none,
+		const Array<StopEntry>& stops = {});
+	bool canOccupy(int edgeId, int trainId, bool forward, Optional<float> offset = none,
+		const Array<StopEntry>& stops = {}) const;
+	/// @brief 自列車の予約を優先し、未予約なら前区間の出口に連続する空き軌道を探す。
+	/// @param stops 便の停車駅。旅客駅の着発線はホームに接する最外線に限る。通過・回送は省略可。
+	[[nodiscard]] Optional<int> availableLane(int edgeId, int trainId, bool forward, Optional<float> offset = none,
+		const Array<StopEntry>& stops = {}) const;
 
 	/// @brief 閉塞区間を解放する
 	void releaseOccupy(int edgeId, int trainId);

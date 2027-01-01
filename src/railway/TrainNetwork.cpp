@@ -1,7 +1,28 @@
 ﻿#include "TrainNetwork.hpp"
 #include <bit>
 #include "RailTimetable.hpp"
+#include "RailwaySite.hpp"
 #include <queue>
+
+namespace
+{
+	/// @brief ホームは全軌道の外端にある。閉鎖線・逆方向線も含め、車道と配列順は無視する。
+	bool besidePlatform(const TrackEdge& edge, int index, float fraction)
+	{
+		constexpr float kTolerance = .01f;
+		const float center = edge.lanes[index].centerAt(fraction);
+		bool left = false, right = false;
+		for (const auto& lane : edge.lanes)
+		{
+			if (lane.type != LaneType::Rail) { continue; }
+			const float delta = lane.centerAt(fraction) - center;
+			left |= delta < -kTolerance;
+			right |= delta > kTolerance;
+			if (left && right) { return false; }
+		}
+		return true;
+	}
+}
 
 void TrainNetwork::registerNode(int id)
 {
@@ -49,11 +70,17 @@ int TrainNetwork::addNode(Vec3 pos, TrackNodeType type, const String& name)
 
 int TrainNetwork::addEdge(int nodeA, int nodeB, Vec3 ctrlA, Vec3 ctrlB, float speedLimit, bool doubleTrack)
 {
+	return addEdge(nodeA, nodeB, ctrlA, ctrlB, speedLimit,
+		RailProfile{doubleTrack ? RailTracks::Double : RailTracks::Single});
+}
+
+int TrainNetwork::addEdge(int nodeA, int nodeB, Vec3 ctrlA, Vec3 ctrlB, float speedLimit, const RailProfile& profile)
+{
 	if (!getNode(nodeA) || !getNode(nodeB)) { return -1; }
 	const auto id = infrastructure().addEdge(nodeA,nodeB,ctrlA,ctrlB);
 	if (!id) { return -1; }
 	auto* edge = infrastructure().getEdge(*id);
-	TransportCrossSection::railway(*edge,doubleTrack);
+	TransportCrossSection::railway(*edge, profile);
 	edge->speedLimit = speedLimit; edge->edgeState = EdgeState::Existing;
 	edge->designGrade = true;
 	// 接続は道路網が所有し、鉄道側は運行に必要な軌道だけを参照する。
@@ -97,24 +124,97 @@ Optional<CubicBezier> TrainNetwork::getBezier(int edgeId) const
 	return getEdge(edgeId) ? infrastructure().getBezier(edgeId) : none;
 }
 
-bool TrainNetwork::canOccupy(int edgeId, int trainId, bool forward) const
+Optional<int> TrainNetwork::availableLane(int edgeId, int trainId, bool forward, Optional<float> offset,
+	const Array<StopEntry>& stops) const
 {
-	const auto* edge = getEdge(edgeId); if (!edge) { return false; }
-	const int lane = TransportCrossSection::railLane(*edge, forward);
-	if (lane < 0) { return false; }
-	const int occupant = edge->lanes[lane].reservedBy;
-	return (occupant < 0 || occupant == trainId)
-		&& (!edge->lanes[lane].bidirectional || edge->occupiedBy < 0 || edge->occupiedBy == trainId);
+	const auto* edge = getEdge(edgeId);
+	if (!edge || trainId < 0) { return none; }
+
+	// ホームの途中で分割された短い閉塞も、駅側と同じく外側に限定する。
+	const auto alongPlatform = [&](int nodeId)
+	{
+		if (stops.isEmpty() || edge->lanes.size() <= 2 || edge->depotTrack) { return false; }
+		int previous = edgeId;
+		double distance = 0;
+		while (distance < RailwaySite::kPlatformLength - .01)
+		{
+			const auto* node = getNode(nodeId);
+			if (!node) { break; }
+			if (node->type == TrackNodeType::Station)
+			{
+				return node->isPassengerStation()
+					&& stops.any([&](const StopEntry& stop) { return stop.stationNodeId == nodeId; });
+			}
+			if (node->edgeIds.size() != 2) { break; }
+			const auto* next = getEdge(node->edgeIds[0] == previous ? node->edgeIds[1] : node->edgeIds[0]);
+			if (!next || next->depotTrack || next->length < .01f || next->id == edgeId) { break; }
+			distance += next->length;
+			previous = next->id;
+			nodeId = next->nodeA == nodeId ? next->nodeB : next->nodeA;
+		}
+		return false;
+	};
+	const bool atA = alongPlatform(edge->nodeA), atB = alongPlatform(edge->nodeB);
+	const auto usable = [&](int index)
+	{
+		return (!atA || besidePlatform(*edge, index, 0.0f)) && (!atB || besidePlatform(*edge, index, 1.0f));
+	};
+
+	for (int i = 0; i < static_cast<int>(edge->lanes.size()); ++i)
+	{
+		if (edge->lanes[i].reservedBy == trainId)
+		{
+			if (!usable(i) || !TransportCrossSection::openRail(*edge, i, forward)) { return none; }
+			return i;
+		}
+	}
+
+	// 幅が変わる接続では入口の最も近い線を使う。連続する同一軌道が塞がっていれば待つ。
+	Optional<int> best;
+	float nearest = Math::InfF;
+	for (int i = 0; i < static_cast<int>(edge->lanes.size()); ++i)
+	{
+		const auto& lane = edge->lanes[i];
+		// 複線の中心位置が複々線の内側と一致しても、停車できる線を先に絞り込む。
+		if (lane.type != LaneType::Rail || !usable(i)) { continue; }
+		const bool open = TransportCrossSection::openRail(*edge, i, forward);
+		const float lateral = TransportCrossSection::travelOffset(lane, forward, false);
+		const bool free = open && lane.reservedBy < 0
+			&& (!lane.bidirectional || edge->occupiedBy < 0 || edge->occupiedBy == trainId);
+		constexpr float kJoinTolerance = .01f;
+		if (offset && Abs(lateral - *offset) < kJoinTolerance)
+		{
+			if (!free) { return none; }
+			return i;
+		}
+		const float distance = offset ? Abs(lateral - *offset) : lateral;
+		if (free && distance < nearest)
+		{
+			nearest = distance;
+			best = i;
+		}
+	}
+	return best;
 }
 
-bool TrainNetwork::tryOccupy(int edgeId, int trainId, bool forward)
+bool TrainNetwork::canOccupy(int edgeId, int trainId, bool forward, Optional<float> offset,
+	const Array<StopEntry>& stops) const
 {
-	if (!canOccupy(edgeId, trainId, forward)) { return false; }
-	auto* edge = getEdge(edgeId); const int lane = TransportCrossSection::railLane(*edge,forward);
-	edge->lanes[lane].reservedBy = trainId;
-	if (edge->lanes[lane].bidirectional) { edge->occupiedBy = trainId; }
+	return availableLane(edgeId, trainId, forward, offset, stops).has_value();
+}
+
+bool TrainNetwork::tryOccupy(int edgeId, int trainId, bool forward, Optional<float> offset,
+	const Array<StopEntry>& stops)
+{
+	const auto index = availableLane(edgeId, trainId, forward, offset, stops);
+	if (!index) { return false; }
+	auto* edge = getEdge(edgeId);
+	auto& lane = edge->lanes[*index];
+	lane.reservedBy = trainId;
+	if (lane.bidirectional) { edge->occupiedBy = trainId; }
 	return true;
 }
+
 void TrainNetwork::releaseOccupy(int edgeId, int trainId)
 {
 	if (auto* edge = getEdge(edgeId))
@@ -178,7 +278,13 @@ uint64 TrainNetwork::routingSignature() const
 	{
 		add(static_cast<uint32>(edge.id)); add(static_cast<uint32>(edge.nodeA)); add(static_cast<uint32>(edge.nodeB));
 		add(std::bit_cast<uint32>(edge.length)); add(std::bit_cast<uint32>(edge.speedLimit)); add(edge.electrified ? 1 : 2);
-		add(static_cast<uint64>((TransportCrossSection::railLane(edge,true)+1)*64+TransportCrossSection::railLane(edge,false)+1));
+		for (int i = 0; i < static_cast<int>(edge.lanes.size()); ++i)
+		{
+			if (edge.lanes[i].type != LaneType::Rail) { continue; }
+			add(static_cast<uint32>(i));
+			add(TransportCrossSection::openRail(edge, i, true));
+			add(TransportCrossSection::openRail(edge, i, false));
+		}
 	}
 	return hash;
 }

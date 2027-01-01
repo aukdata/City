@@ -1017,6 +1017,7 @@ RoadPlanToolbar::State GameScene::roadPlanToolbarState() const
 {
 	RoadPlanToolbar::State toolbarState;
 	toolbarState.preset = m_draftRoadPlan.preset;
+	toolbarState.rail = m_railProfile;
 	toolbarState.points = m_draftRoadPlan.editor.points().size();
 	toolbarState.valid = m_draftRoadPlan.editor.valid();
 	toolbarState.dragging = m_draftRoadPlan.draggedPoint.has_value();
@@ -1055,10 +1056,12 @@ void GameScene::drawRoadPlanPanel()
 
 	const auto action = RoadPlanToolbar::draw(pFont,pBold,panelW-10,roadPlanToolbarState());
 	using Action = RoadPlanToolbar::Action;
-	if (action >= Action::Local && action <= Action::Tram)
+	const bool railChanged = RoadPlanToolbar::selectRail(action, m_railProfile);
+	if (railChanged || (action >= Action::Local && action <= Action::OneWay))
 	{
-		m_draftRoadPlan.preset = static_cast<int>(action)-static_cast<int>(Action::Local);
-		m_drawTemplate = RoadPlanDraft::makeRoadTemplate(m_draftRoadPlan.preset);
+		m_draftRoadPlan.preset = railChanged ? RoadPlanToolbar::railPreset(m_railProfile)
+			: static_cast<int>(action) - static_cast<int>(Action::Local);
+		m_drawTemplate = RoadPlanDraft::makeRoadTemplate(m_draftRoadPlan.preset, m_railProfile);
 		rebuildDraftRoadPlan();
 	}
 	else if (action == Action::Generate) { generateDraftRoadPlan(); }

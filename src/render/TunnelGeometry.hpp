@@ -5,6 +5,7 @@
 
 /// @brief 道路・鉄道共通の馬蹄形覆工。内面と外面、厚みのある坑門を独立して作る。
 class RoadNetwork;
+class TrainNetwork;
 namespace TunnelGeometry
 {
 	struct Opening
@@ -22,6 +23,9 @@ namespace TunnelGeometry
 	inline constexpr int kArchSegments = 32;
 	/// @brief 同一の測点断面で覆工と切削を連続させる。GPU資源の生成は描画側で行う。
 	[[nodiscard]] Geometry build(const CubicBezier& curve,const World& world,double width,bool railwayTrack,bool stationA=false,bool stationB=false);
+	/// @brief 地下駅のホームと通常幅への移行区間を、線路の分割点を越えて連続させる。
+	[[nodiscard]] Geometry buildRailway(const CubicBezier& curve, const World& world,
+		const TrainNetwork& railway, const RoadEdge& edge);
 	/// @brief 同じ馬蹄断面を閉じたブーリアン用切削ソリッドへ押し出す。
 	inline MeshData cutter(Vec3 a,Vec3 b,double halfWidth,double crown)
 	{
