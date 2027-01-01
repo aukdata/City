@@ -183,7 +183,7 @@ namespace
 				if (lane<0) { valid=false; break; }
 				const auto tangent=curve->tangentAt(at);
 				const Vec3 point=curve->positionAt(at)+tangentToRight(tangent)*edge->lanes[lane].centerAt(at/road.length);
-				(entering ? candidate.in : candidate.out)={-1,road.id,lane,at,point.xz(),BuildingType::None};
+				(entering ? candidate.in : candidate.out)=BuildingAccessPoint{-1,road.id,lane,at,point.xz(),BuildingType::None};
 				(entering ? candidate.approach : candidate.departure)=tangent.xz().normalized()*sign;
 				score+=point.xz().distanceFrom(gate)*.12;
 			}

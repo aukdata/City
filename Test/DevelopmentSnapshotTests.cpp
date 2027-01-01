@@ -286,7 +286,8 @@ void registerDevelopmentSnapshotTests(TestRunner& runner)
 			return value;
 		};
 		const size_t zoneStart=37, buildingStart=zoneStart+3*u32(25);
-		const size_t patchStart=buildingStart+31*u32(29);
+		constexpr size_t kBuildingRecord=34; // 版 3 の 1 棟分（DevelopmentSnapshot.cpp の kBuildingRecordBytes）
+		const size_t patchStart=buildingStart+kBuildingRecord*u32(29);
 		const size_t secondChunk=patchStart+25+16*u32(patchStart+21);
 		auto damaged=valid; damaged[0]^=1; reject(damaged);
 		damaged=valid; damaged[4]=127; reject(damaged);
@@ -300,7 +301,7 @@ void registerDevelopmentSnapshotTests(TestRunner& runner)
 		damaged=valid;
 		for (size_t i=3;i<11;++i) { damaged[buildingStart+i]=0; }
 		damaged[buildingStart+9]=static_cast<char>(0xf8); damaged[buildingStart+10]=0x7f; reject(damaged);
-		damaged=valid; damaged[buildingStart+31]=damaged[buildingStart]; damaged[buildingStart+32]=damaged[buildingStart+1]; reject(damaged);
+		damaged=valid; damaged[buildingStart+kBuildingRecord]=damaged[buildingStart]; damaged[buildingStart+kBuildingRecord+1]=damaged[buildingStart+1]; reject(damaged);
 		damaged=valid; damaged[zoneStart+3]=damaged[zoneStart]; damaged[zoneStart+4]=damaged[zoneStart+1]; reject(damaged);
 		damaged=valid;
 		for (size_t i=0;i<4;++i) { damaged[secondChunk+i]=valid[20+i]; }
