@@ -226,7 +226,7 @@ namespace UrbanFacilities
 							Building building;
 							building.type = type;
 							building.edgeId = edge.id;
-							building.edgeT = curve->tFromArcLength(static_cast<float>(arc));
+							building.edgeT = static_cast<float>(arc / curve->totalLength);
 							building.angle = static_cast<float>(Atan2(-normal.x, normal.y));
 							uint8 preferredTower = 0;
 							if (type == BuildingType::OfficeTower)

@@ -1896,7 +1896,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 						Point coord; int col,row; worldToZoneCell(static_cast<float>(position.x),static_cast<float>(position.y),coord,col,row);
 						Chunk* chunk=m_world.getChunk(coord); if (!chunk || chunk->buildingGrid[{col,row}].type!=BuildingType::None) { ++storageBusy; continue; }
 						const Vec2 cell=cellCenterXZ(coord,col,row);
-						building.angle=static_cast<float>(std::atan2(-direction.x,direction.y)); building.edgeId=edgeId; building.edgeT=curve->tFromArcLength(arc);
+						building.angle=static_cast<float>(std::atan2(-direction.x,direction.y)); building.edgeId=edgeId; building.edgeT=fraction;
 						building.offsetX=static_cast<float>(position.x-cell.x); building.offsetZ=static_cast<float>(position.y-cell.y); ++tried;
 						if (!isBuildableFootprint(building,position,GenerationSettings::get().development_maximumSuburbanRelief)) { ++terrainFailures; continue; }
 						if (overlapsExistingBuilding(m_world,coord,col,row,static_cast<float>(position.x),static_cast<float>(position.y),half,building.angle)) { ++neighborOverlaps; continue; }
@@ -2166,7 +2166,7 @@ SettlementDevelopment::Validation SettlementDevelopment::placeInitialBuildings(b
 							}
 							if (!chunk) { continue; }
 							const Vec2 cell = cellCenterXZ(coord, col, row);
-							building.angle = static_cast<float>(std::atan2(-direction.x, direction.y)); building.edgeId = edgeId; building.edgeT = curve->tFromArcLength(arc);
+							building.angle = static_cast<float>(std::atan2(-direction.x, direction.y)); building.edgeId = edgeId; building.edgeT = arc / curve->totalLength;
 							building.offsetX = static_cast<float>(position.x - cell.x); building.offsetZ = static_cast<float>(position.y - cell.y);
 							if (overlapsExistingBuilding(m_world, coord, col, row, position.x, position.y, half, building.angle)) { continue; }
 							if (!isBuildableFootprint(building, position)
