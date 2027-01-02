@@ -463,7 +463,7 @@ private:
 
 	Array<LaneLineBatch> buildLaneStripeBatches(const RoadEdge& edge, const CubicBezier& bezier,
 	                                          const World& world,
-	                                          float marginA, float marginB) const;
+	                                          float marginA, float marginB,const Array<RoadMarkingPlacement>& markings) const;
 
 	/// @brief エッジ単位の道路標示を canonical 配置へ正規化する
 	Array<RoadMarkingPlacement> collectEdgeRoadMarkings(const RoadNetwork& network, const RoadEdge& edge) const;
@@ -499,7 +499,8 @@ private:
 	                                       bool onlyOpenEdges = true);
 
 	/// @brief ノードキャップ上の車線区画線を生成する
-	Array<LaneLineBatch> buildNodeCapLaneLines(const RoadNetwork& network, int nodeId, const World& world) const;
+	Array<LaneLineBatch> buildNodeCapLaneLines(const RoadNetwork& network, int nodeId, const World& world,
+		const Array<RoadMarkingPlacement>& placements) const;
 
 	/// @brief Joint (Blend) ノードの車線区画線を生成する
 	Array<LaneLineBatch> buildJointBlendLaneLines(const RoadNetwork& network, int nodeId,

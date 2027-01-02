@@ -1601,20 +1601,15 @@ void GameScene::drawNodePanel()
 		y += 4;
 		bool markingsDirty = false;
 		PanelWidget::label(pBold, U"区画線", pX, y, ColorF{ 1.0, 1.0, 0.4 });
-		bool custom = node->customMarkings;
+		bool custom = static_cast<bool>(node->customMarkings);
+		auto edited=custom ? NodeMarkings::curves(*node->customMarkings) : NodeMarkings::Set{};
 		if (PanelWidget::toggle(pFont, U"手動", U"自動", custom, pX + 60, y, 50, kLH, U"手動にすると線・導流帯を自由に編集できる（自動の線から始める）"))
 		{
-			if (custom)
-			{
-				const auto set = NodeMarkings::automatic(m_network, node->id);
-				node->markingLines = set.lines; node->markingZones = set.zones;
-			}
-			else { node->markingLines.clear(); node->markingZones.clear(); }
-			node->customMarkings = custom;
+			if (custom) { edited=NodeMarkings::automatic(m_network,node->id); }
 			markingsDirty = true;
 		}
 		y += kLH + 2;
-		if (node->customMarkings && !node->attachments.isEmpty())
+		if (custom && !node->attachments.isEmpty())
 		{
 			// 端の指定: 接続道路の番号と、その切り口での車線境界の番号。クリックで次の境界（最後の次は次の道路）、右クリックで前。
 			const auto stepEnd = [&](NodeLineEnd& end, int direction)
@@ -1651,9 +1646,9 @@ void GameScene::drawNodePanel()
 				if (hit.clickL || hit.clickR) { stepEnd(end, hit.clickL ? 1 : -1); markingsDirty = true; }
 			};
 			static constexpr StringView lineNames[] = { U"なし", U"白実線", U"白破線", U"黄実線", U"黄二重", U"白太破線" };
-			for (int i = 0; i < static_cast<int>(node->markingLines.size()); ++i)
+			for (int i = 0; i < static_cast<int>(edited.lines.size()); ++i)
 			{
-				auto& line = node->markingLines[i];
+				auto& line = edited.lines[i];
 				PanelWidget::label(pFont, U"線{}"_fmt(i + 1), pX, y, ColorF{ 0.8 });
 				endButton(line.from, pX + 34);
 				PanelWidget::label(pFont, U"→", pX + 110, y, ColorF{ 0.6 });
@@ -1661,19 +1656,19 @@ void GameScene::drawNodePanel()
 				markingsDirty |= PanelWidget::cycle(pFont, line.type, lineNames, 6, pX + 202, y, 62, kLH, U"線の種類");
 				if (PanelWidget::buttonDanger(pFont, U"x", pX + 268, y, 16, kLH, U"この線を消す"))
 				{
-					node->markingLines.remove_at(i);
-					node->markingZones.remove_if([i](const NodeMarkingZone& zone) { return zone.leftLine == i || zone.rightLine == i; });
-					for (auto& zone : node->markingZones) { zone.leftLine -= zone.leftLine > i; zone.rightLine -= zone.rightLine > i; }
+					edited.lines.remove_at(i);
+					edited.zones.remove_if([i](const NodeMarkingZone& zone) { return zone.leftLine == i || zone.rightLine == i; });
+					for (auto& zone : edited.zones) { zone.leftLine -= zone.leftLine > i; zone.rightLine -= zone.rightLine > i; }
 					markingsDirty = true;
 					break;
 				}
 				y += kLH + 1;
 			}
 			static constexpr StringView zoneNames[] = { U"ゼブラ", U"V字" };
-			for (int i = 0; i < static_cast<int>(node->markingZones.size()); ++i)
+			for (int i = 0; i < static_cast<int>(edited.zones.size()); ++i)
 			{
-				auto& zone = node->markingZones[i];
-				const int lineCount = static_cast<int>(node->markingLines.size());
+				auto& zone = edited.zones[i];
+				const int lineCount = static_cast<int>(edited.lines.size());
 				PanelWidget::label(pFont, U"導流帯{}"_fmt(i + 1), pX, y, ColorF{ 0.8 });
 				for (const auto& [index, x] : { std::pair{ &zone.leftLine, pX + 58 }, std::pair{ &zone.rightLine, pX + 108 } })
 				{
@@ -1685,7 +1680,7 @@ void GameScene::drawNodePanel()
 				markingsDirty |= PanelWidget::cycle(pFont, zone.pattern, zoneNames, 2, pX + 160, y, 56, kLH, U"縞の形（ゼブラ = 斜線、V字 = V が連なる形）");
 				if (PanelWidget::buttonDanger(pFont, U"x", pX + 268, y, 16, kLH, U"この導流帯を消す"))
 				{
-					node->markingZones.remove_at(i); markingsDirty = true; break;
+					edited.zones.remove_at(i); markingsDirty = true; break;
 				}
 				y += kLH + 1;
 			}
@@ -1695,23 +1690,29 @@ void GameScene::drawNodePanel()
 				line.from.edgeId = node->attachments.front().edgeId;
 				line.to.edgeId = node->attachments[Min<size_t>(1, node->attachments.size() - 1)].edgeId;
 				stepEnd(line.from, 1); stepEnd(line.from, -1); stepEnd(line.to, 1); stepEnd(line.to, -1);
-				node->markingLines << line;
+				edited.lines << line;
 				markingsDirty = true;
 			}
-			if (node->markingLines.size() >= 2 && PanelWidget::button(pFont, U"+ 導流帯", false, pX + 56, y, 70, kLH, U"2 本の線の間を縞で塗る"))
+			if (edited.lines.size() >= 2 && PanelWidget::button(pFont, U"+ 導流帯", false, pX + 56, y, 70, kLH, U"2 本の線の間を縞で塗る"))
 			{
-				node->markingZones << NodeMarkingZone{ 0, 1, NodeZonePattern::Chevron };
+				edited.zones << NodeMarkingZone{ 0, 1, NodeZonePattern::Chevron };
 				markingsDirty = true;
 			}
 			if (PanelWidget::button(pFont, U"自動の線に戻す", false, pX + 132, y, 100, kLH, U"車線のつながりから引き直す"))
 			{
 				const auto set = NodeMarkings::automatic(m_network, node->id);
-				node->markingLines = set.lines; node->markingZones = set.zones;
+				edited.lines = set.lines; edited.zones = set.zones;
 				markingsDirty = true;
 			}
 			y += kLH + 4;
 		}
-		if (markingsDirty) { m_roadRenderer.invalidateCachesAroundNode(node->id, m_network); dirty = true; }
+		if (markingsDirty)
+		{
+			if (custom) { NodeMarkings::setCustom(*node,edited); }
+			else { node->customMarkings.reset(); }
+			m_roadRenderer.invalidateCachesAroundNode(node->id,m_network);
+			dirty=true;
+		}
 	}
 
 	// Dissolve ボタン（接続エッジが2本のときのみ表示）

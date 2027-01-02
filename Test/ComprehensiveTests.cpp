@@ -628,9 +628,10 @@ void registerComprehensiveTests(TestRunner& runner)
 			edges << *source.addEdge(node,source.addNode(end),center.lerp(end,1.0/3),center.lerp(end,2.0/3),RoadType::Arterial,4);
 		}
 		auto* authored=source.getNode(node);
-		authored->customMarkings=true;
-		authored->markingLines={NodeMarkingLine{{edges[0],-3.5f},{edges[2],1.75f},LineType::SolidWhite},NodeMarkingLine{{edges[0],0.0f},{edges[1],-1.75f},LineType::DashedWhiteThick}};
-		authored->markingZones={NodeMarkingZone{0,1,NodeZonePattern::Zebra}};
+		NodeMarkings::Set edited;
+		edited.lines={NodeMarkingLine{{edges[0],-3.5f},{edges[2],1.75f},LineType::SolidWhite},NodeMarkingLine{{edges[0],0.0f},{edges[1],-1.75f},LineType::DashedWhiteThick}};
+		edited.zones={NodeMarkingZone{0,1,NodeZonePattern::Zebra}};
+		NodeMarkings::setCustom(*authored,edited);
 		const FilePath path=U"TestResults/node_markings.bin";
 		context.expect(RoadBinary::writeGlobal(path,source),U"Write a node with authored markings");
 		for (const bool preserve:{false,true})
@@ -638,11 +639,12 @@ void registerComprehensiveTests(TestRunner& runner)
 			RoadNetwork restored;
 			context.expect(RoadBinary::readGlobal(path,restored,preserve),U"Load authored node markings");
 			const auto* node2=restored.getNode(node);
-			context.expect(node2 && node2->customMarkings && node2->markingLines.size()==2 && node2->markingZones.size()==1,U"Authored node markings survive save and load");
-			if (!node2 || node2->markingLines.size()!=2 || node2->markingZones.size()!=1) { continue; }
-			context.expect(node2->markingLines[1].from.edgeId==edges[0] && node2->markingLines[1].to.edgeId==edges[1] && node2->markingLines[1].to.lateral==-1.75f
-				&& node2->markingLines[1].type==LineType::DashedWhiteThick,U"Line ends and line type are exact");
-			context.expect(node2->markingZones[0].leftLine==0 && node2->markingZones[0].rightLine==1 && node2->markingZones[0].pattern==NodeZonePattern::Zebra,U"Zone boundaries and pattern are exact");
+			const auto loaded=node2 && node2->customMarkings ? NodeMarkings::curves(*node2->customMarkings) : NodeMarkings::Set{};
+			context.expect(node2 && node2->customMarkings && loaded.lines.size()==2 && loaded.zones.size()==1,U"Authored node markings survive save and load");
+			if (!node2 || loaded.lines.size()!=2 || loaded.zones.size()!=1) { continue; }
+			context.expect(loaded.lines[1].from.edgeId==edges[0] && loaded.lines[1].to.edgeId==edges[1] && loaded.lines[1].to.lateral==-1.75f
+				&& loaded.lines[1].type==LineType::DashedWhiteThick,U"Line ends and line type are exact");
+			context.expect(loaded.zones[0].leftLine==0 && loaded.zones[0].rightLine==1 && loaded.zones[0].pattern==NodeZonePattern::Zebra,U"Zone boundaries and pattern are exact");
 			const auto set=NodeMarkings::effective(restored,node);
 			context.expect(set.lines.size()==2 && set.zones.size()==1,U"Authored markings replace the automatic ones");
 		}

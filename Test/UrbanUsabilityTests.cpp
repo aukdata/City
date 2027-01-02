@@ -193,6 +193,12 @@ void registerUrbanUsabilityTests(TestRunner& runner)
 		const auto merge=LaneTaper::ahead(roads,approach,0);
 		context.expect(merge && merge->side==1 && !LaneTaper::ahead(roads,approach,1) && approach.cutoffB>=15.f,
 			U"Only the disappearing lane merges toward the through lane before the transition");
+		const auto arrows=RoadMarkingGenerator::collectEdge(roads,approach);
+		context.expect(arrows.count_if([](const auto& p)
+		{
+			return p.kind==RoadMarkingKind::DirectionArrow && p.hasForm(MarkingForm::MergeArrow)
+				&& p.laneIndex==0 && p.angleOffset>0 && p.length>0 && p.width>0;
+		})==3,U"The closing lane carries three distinct arrows toward the surviving lane");
 		auto& taper=*roads.getEdge(narrow);
 		taper.lanes=approach.lanes;
 		taper.lanes[1].offsetB_R=taper.lanes[1].offsetB_L;

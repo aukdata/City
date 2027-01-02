@@ -506,11 +506,10 @@ namespace GuidanceCases
 		context.expect(scene.plan().waits.isEmpty(), U"停止線抑制時は右折待機線も追加しない");
 		scene.roads.clearManualMarkings();
 		auto& node = *scene.roads.getNode(scene.center);
-		node.customMarkings = true;
-		node.markingLines << NodeMarkingLine{ {scene.edges[0],0}, {scene.edges[2],0}, LineType::SolidWhite };
+		NodeMarkings::setCustom(node,{{NodeMarkingLine{ {scene.edges[0],0}, {scene.edges[2],0}, LineType::SolidWhite }},{}});
 		context.expectEqual(NodeMarkings::effective(scene.roads, scene.center).lines.size(), 1, U"手動設定は保存された線だけ");
 		context.expect(!scene.plan().center && scene.plan().dashes.isEmpty() && scene.plan().waits.isEmpty(), U"手動設定に自動案内を足さない");
-		node.customMarkings = false;
+		node.customMarkings.reset();
 		Scene priority{ 90, { 4,2,4,2 } };
 		auto& junction = *priority.roads.getNode(priority.center);
 		junction.signalPlacement = none;

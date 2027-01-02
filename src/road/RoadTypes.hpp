@@ -4,6 +4,8 @@
 #include "RailProfile.hpp"
 #include "RoadPartTypes.hpp"
 #include "BezierUtil.hpp"
+#include <memory>
+#include <variant>
 
 // ===== 高架関連定数 =====
 
@@ -190,7 +192,50 @@ enum class RoadMarkingOverrideMode : uint8
 	Suppress = 2,
 };
 
-/// @brief 道路標示の canonical 配置情報
+/// @brief ノード内の区画線の端。接続する道路の切り口（cutoff）での横位置。
+struct NodeLineEnd
+{
+	int   edgeId  = -1;
+	float lateral = 0.0f; ///< 道路中心からの横位置 [m]（その道路の A→B 向きで右が正。車線の offset と同じ座標）
+};
+
+/// @brief ノード内に引く区画線（2 本の道路の切り口を結ぶ曲線）。
+struct NodeMarkingLine
+{
+	NodeLineEnd from, to;
+	LineType    type = LineType::SolidWhite;
+};
+
+/// @brief 導流帯の塗り方。
+enum class NodeZonePattern : uint8
+{
+	Zebra,   ///< 斜線（ゼブラ）
+	Chevron, ///< V 字が連なる形（シェブロン）。V の先は 2 本の線が交わる側（分岐の鼻）を向く
+};
+
+/// @brief ノード内の導流帯。2 本の区画線（左右の縁）の間を縞で塗る。
+struct NodeMarkingZone
+{
+	int             leftLine  = -1; ///< 同じ配置配列の区画線の通し番号
+	int             rightLine = -1;
+	NodeZonePattern pattern   = NodeZonePattern::Chevron;
+};
+
+/// @brief 通常の寸法指定と、道路・施設の形状から組み立てる標示を区別する。
+enum class MarkingForm : uint8
+{
+	Standard,
+	MergeArrow,       ///< 車線減少前の傾いた直線矢印
+	StopWithNotice,   ///< 停止線と手前の「止まれ」
+	DiagonalCrossing, ///< 横断口を結ぶ斜め横断
+	Joint,            ///< 断面の変化に合わせてつなぐ区画線
+	Through,          ///< 優先道路の両端をつなぐ区画線
+	StreetGuidance,   ///< 旋回軌跡と横断口で決まる交差点内の誘導標示
+	RampEnd,          ///< ランプ端の舗装に合わせる外側線
+	FacilityStroke,   ///< 施設原点からの縦横距離、長さ、幅、角度で指定する線分
+};
+
+/// @brief 道路・交差点・高速道路施設で共用する標示の配置。
 struct RoadMarkingPlacement
 {
 	int id = -1;
@@ -212,6 +257,13 @@ struct RoadMarkingPlacement
 	float lateralEnd = 0.0f;               ///< 区画線の B 端の横位置 [m]（lateralCenter は A 端）
 	bool opposingTraffic = false;          ///< 対向車線を分ける境界か
 	int laneIndex = -1;                    ///< 矢印が示す流入車線
+	/// @brief 曲線・導流帯は端点と境界参照を保持し、描画時に舗装に合わせる。
+	std::variant<MarkingForm,NodeMarkingLine,NodeMarkingZone> shape = MarkingForm::Standard;
+	bool hasForm(MarkingForm form) const
+	{
+		const auto* value=std::get_if<MarkingForm>(&shape);
+		return value && *value==form;
+	}
 };
 /// @brief 道路標識の配置情報（RoadEdge.signs に格納）
 struct RoadSignPlacement
@@ -662,35 +714,6 @@ struct SignalPlacement
 
 // ===== ノード内の区画線（交差点・分合流部） =====
 
-/// @brief ノード内の区画線の端。接続する道路の切り口（cutoff）での横位置。
-struct NodeLineEnd
-{
-	int   edgeId  = -1;
-	float lateral = 0.0f; ///< 道路中心からの横位置 [m]（その道路の A→B 向きで右が正。車線の offset と同じ座標）
-};
-
-/// @brief ノード内に引く区画線（2 本の道路の切り口を結ぶ曲線）。
-struct NodeMarkingLine
-{
-	NodeLineEnd from, to;
-	LineType    type = LineType::SolidWhite;
-};
-
-/// @brief 導流帯の塗り方。
-enum class NodeZonePattern : uint8
-{
-	Zebra,   ///< 斜線（ゼブラ）
-	Chevron, ///< V 字が連なる形（シェブロン）。V の先は 2 本の線が交わる側（分岐の鼻）を向く
-};
-
-/// @brief ノード内の導流帯。2 本の区画線（左右の縁）の間を縞で塗る。
-struct NodeMarkingZone
-{
-	int             leftLine  = -1; ///< RoadNode::markingLines の添字
-	int             rightLine = -1;
-	NodeZonePattern pattern   = NodeZonePattern::Chevron;
-};
-
 // ===== RoadNode =====
 
 /// @brief 道路ノード（端点・継ぎ目・交差点・分岐合流）
@@ -708,10 +731,8 @@ struct RoadNode
 	/// @brief 信号機の配置情報（none = 信号なし）
 	Optional<SignalPlacement> signalPlacement;
 
-	/// @brief ノード内の区画線を手で設定したか。false なら車線接続から自動で引く（markingLines・markingZones は使わない）。
-	bool                    customMarkings = false;
-	Array<NodeMarkingLine>  markingLines;
-	Array<NodeMarkingZone>  markingZones;
+	/// @brief 自動では未確保。手動設定だけを共有し、編集時は配列ごと差し替える。空配列は明示的な無標示。
+	std::shared_ptr<const Array<RoadMarkingPlacement>> customMarkings;
 
 	/// @brief 接続エッジ ID 一覧を返す（旧 edgeIds 互換）
 	[[nodiscard]] Array<int> edgeIds() const

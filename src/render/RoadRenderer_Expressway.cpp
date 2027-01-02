@@ -17,6 +17,44 @@ namespace
 	enum FacilityMaterial : size_t { Canopy, Steel, Concrete, Booth, Etc, General, Housing, LampUpper, LampLower, Asphalt, Paint, Frame, Wall, Roof, Glass, CushionRed, CushionWhite,
 		Fascia, Soffit, Downlight, IslandTop, Yellow, Black, SignalGreen, Turf, Leaves, Shade, RestPavement, MaterialCount };
 
+	/// @brief 施設の直線標示。施設原点からの縦横距離と、縦軸からの角度で保持する。
+	void addStroke(Array<RoadMarkingPlacement>& out,int edgeId,Vec2 a,Vec2 b,double width,
+		RoadMarkingKind kind=RoadMarkingKind::LaneLine)
+	{
+		const Vec2 span=b-a;
+		if (span.lengthSq()<.001) { return; }
+		RoadMarkingPlacement p;
+		p.edgeId=edgeId;
+		p.shape=MarkingForm::FacilityStroke;
+		p.kind=kind;
+		p.arcOffset=static_cast<float>((a.x+b.x)*.5);
+		p.lateralCenter=static_cast<float>((a.y+b.y)*.5);
+		p.length=static_cast<float>(span.length());
+		p.width=static_cast<float>(width);
+		p.angleOffset=static_cast<float>(Atan2(span.y,span.x));
+		out << p;
+	}
+
+	/// @brief 施設座標を道路・駐車場の座標に戻す。高さと外周は投影先の舗装が決める。
+	template<class ToWorld>
+	MeshData facilityPaint(const Array<RoadMarkingPlacement>& strokes,const ToWorld& toWorld)
+	{
+		MeshData mesh;
+		for (const auto& p : strokes)
+		{
+			const Vec2 center{p.arcOffset,p.lateralCenter};
+			const Vec2 axis{Cos(p.angleOffset),Sin(p.angleOffset)};
+			const Vec2 half=axis*(p.length*.5),side=Vec2{-axis.y,axis.x}*(p.width*.5);
+			const auto base=static_cast<uint32>(mesh.vertices.size());
+			for (const auto v : {center-half-side,center-half+side,center+half-side,center+half+side})
+			{
+				mesh.vertices << Vertex3D{Float3{toWorld(v)},Float3{0,1,0},Float2{0,0}};
+			}
+			mesh.indices << TriangleIndex32{base,base+1,base+2} << TriangleIndex32{base+2,base+1,base+3};
+		}
+		return mesh;
+	}
+
 	/// @brief 取付部の各車線の左右端と中心線をたどり、拡幅・合流の標示を実際の舗装に投影する。
 	void appendTollGuidance(std::array<MeshData,MaterialCount>& meshes,const RoadNetwork& roads,
 		const RoadEdge& booths,const World& world)
@@ -70,18 +108,13 @@ namespace
 					}
 					MeshGeometry::appendMeshData(meshes[Concrete],slab);
 				}
-				MeshData white,blue;
-				const auto strip=[](MeshData& mesh,Vec3 a,Vec3 b,double width)
+				Array<RoadMarkingPlacement> white,blue;
+				const Vec3 origin=pos(0,0);
+				const auto toWorld=[&](Vec2 v) { return origin+Vec3{v.x,0,v.y}; };
+				const auto strip=[&](Array<RoadMarkingPlacement>& strokes,Vec3 a,Vec3 b,double width,
+					RoadMarkingKind kind=RoadMarkingKind::LaneLine)
 				{
-					const Vec3 span=b-a;
-					if (span.xz().lengthSq()<.001) { return; }
-					const Vec3 side=Vec3{span.z,0,-span.x}.normalized()*(width*.5);
-					const uint32 first=static_cast<uint32>(mesh.vertices.size());
-					for (const auto p : {a-side,a+side,b-side,b+side})
-					{
-						mesh.vertices << Vertex3D{Float3{p},Float3{0,1,0},Float2{0,0}};
-					}
-					mesh.indices << TriangleIndex32{first,first+2,first+1} << TriangleIndex32{first+1,first+2,first+3};
+					addStroke(strokes,edge->id,(a-origin).xz(),(b-origin).xz(),width,kind);
 				};
 				for (size_t i=0;i<edge->lanes.size();++i)
 				{
@@ -108,16 +141,16 @@ namespace
 						for (double d=start+1.;d<split-2.;d+=2.4)
 						{
 							const double extent=Min(1.,(split-d)/(split-start)*1.35);
-							strip(white,divider(d,-extent),divider(d+.65,extent),.24);
+							strip(white,divider(d,-extent),divider(d+.65,extent),.24,RoadMarkingKind::ZebraZone);
 						}
 					}
 					if (finish-start<9.) { continue; }
 					const double arrow=start+(finish-start)*(inbound ? .62 : .48);
 					const double direction=inbound ? -1. : 1.;
-					strip(white,axis(arrow-2.*direction),axis(arrow+2.*direction),.23);
+					strip(white,axis(arrow-2.*direction),axis(arrow+2.*direction),.23,RoadMarkingKind::DirectionArrow);
 					for (const double side : {-1.,1.})
 					{
-						strip(white,axis(arrow+.25*direction,side*.68),axis(arrow+2.*direction),.24);
+						strip(white,axis(arrow+.25*direction,side*.68),axis(arrow+2.*direction),.24,RoadMarkingKind::DirectionArrow);
 					}
 					if (!inbound) { continue; }
 					const bool dedicated=Abs(lane.centerAt(parameter(start)))<4.;
@@ -131,8 +164,8 @@ namespace
 				}
 				auto surface=RoadGeometry::roadbedSurface(*edge,*curve,world);
 				MeshGeometry::appendMeshData(surface,JunctionGeometry::build(roads,end,false,&world).asphalt);
-				MeshGeometry::appendMeshData(meshes[Paint],RoadGeometry::projectMarking(white,surface));
-				MeshGeometry::appendMeshData(meshes[Etc],RoadGeometry::projectMarking(blue,surface));
+				MeshGeometry::appendMeshData(meshes[Paint],RoadGeometry::projectMarking(facilityPaint(white,toWorld),surface));
+				MeshGeometry::appendMeshData(meshes[Etc],RoadGeometry::projectMarking(facilityPaint(blue,toWorld),surface));
 			}
 		}
 	}
@@ -150,6 +183,12 @@ namespace
 		const auto box = [&](size_t material, double along, double lateral, double bottom, double length, double height, double width)
 		{
 			appendOrientedBox(meshes[material], at(along, lateral, bottom + height * .5), Float3{ static_cast<float>(length), static_cast<float>(height), static_cast<float>(width) }, yaw);
+		};
+		Array<RoadMarkingPlacement> etcBands,borders,dashes,stops,stalls;
+		const auto addBand=[&](Array<RoadMarkingPlacement>& out,double x,double z,double length,double width,
+			RoadMarkingKind kind=RoadMarkingKind::LaneLine)
+		{
+			addStroke(out,booths.id,{x-length*.5,z},{x+length*.5,z},width,kind);
 		};
 		constexpr double curb = Toll::kIslandCurb + .05, clearance = Toll::kCanopyClearance, halfCanopy = Toll::kCanopyLength * .5;
 		constexpr double fasciaHeight = 1.5, roofTop = clearance + fasciaHeight;
@@ -231,11 +270,11 @@ namespace
 			const double end=lane.exit ? Toll::kExitDownstream : Toll::kEntranceDownstream;
 			if (lane.kind==ExpresswayCrossSection::TollLaneKind::EtcOnly)
 			{
-				box(Etc,-travel*(run+2.6)*.5,middle,.036,run-1.4,.012,2.7);
+				addBand(etcBands,-travel*(run+2.6)*.5,middle,run-1.4,2.7);
 			}
 			for (const double side : {-1.,1.})
 			{
-				box(Paint,travel*(end-run)*.5,middle+side*(lane.width*.5-.17),.048,run+end,.014,.14);
+				addBand(borders,travel*(end-run)*.5,middle+side*(lane.width*.5-.17),run+end,.14);
 			}
 			// 島の終端から次のすり付けまでにも車線の中心が分かるよう、短い破線を残す。
 			const double limit=lane.exit ? Toll::kEntranceUpstream : Toll::kExitUpstream;
@@ -245,7 +284,7 @@ namespace
 				for (double d=end+1.5;d<limit-.5;d+=4.)
 				{
 					const double len=Min(2.15,limit-d);
-					box(Paint,travel*(d+len*.5),lateral,.047,len,.012,.14);
+					addBand(dashes,travel*(d+len*.5),lateral,len,.14);
 				}
 			}
 			// 通過可否を屋根の車線表示と同じ中心線上に示す。
@@ -296,7 +335,7 @@ namespace
 				}
 			}
 			// 一般・ETC/一般レーンはブースの横に停止線。
-			if (lane.kind != ExpresswayCrossSection::TollLaneKind::EtcOnly) { box(Paint, -travel * 1.6, middle, .02, .45, .02, lane.width); }
+			if (lane.kind != ExpresswayCrossSection::TollLaneKind::EtcOnly) { addBand(stops,-travel*1.6,middle,.45,lane.width,RoadMarkingKind::StopLine); }
 			// 車線の入口の信号（緑の↓）を島の鼻の柱に。
 			if (farIsland)
 			{
@@ -371,12 +410,22 @@ namespace
 		box(Asphalt, officeAlong - officeLength * .5 - 7.0, officeMiddle, .05, 12.0, .03, officeDepth + 6.0);
 		for (int stall = 0; stall < 5; ++stall)
 		{
-			box(Paint, officeAlong - officeLength * .5 - 12.0 + stall * 2.5, officeMiddle, .08, .12, .02, 5.0);
+			addBand(stalls,officeAlong-officeLength*.5-12.+stall*2.5,officeMiddle,.12,5.);
 		}
+		// 料金所は通行帯と事務所前の舗装高が異なるため、各面ごとに描く。
+		const auto drawBands=[&](const Array<RoadMarkingPlacement>& placements,size_t material,double bottom,double height)
+		{
+			for (const auto& p : placements) { box(material,p.arcOffset,p.lateralCenter,bottom,p.length,height,p.width); }
+		};
+		drawBands(etcBands,Etc,.036,.012);
+		drawBands(borders,Paint,.048,.014);
+		drawBands(dashes,Paint,.047,.012);
+		drawBands(stops,Paint,.02,.02);
+		drawBands(stalls,Paint,.08,.02);
 	}
 
 	/// @brief 休憩施設の一方通行の車路、前向き駐車列、歩道と売店。車体は駐車中も交通側が描く。
-	void appendServiceArea(std::array<MeshData, MaterialCount>& meshes, const ServiceArea& a)
+	void appendServiceArea(std::array<MeshData, MaterialCount>& meshes, const ServiceArea& a,int edgeId)
 	{
 		const float yaw = static_cast<float>(Atan2(a.along.z,a.along.x));
 		const auto box = [&](size_t mat,double x,double z,double bottom,double w,double d,double h)
@@ -431,17 +480,12 @@ namespace
 				MeshGeometry::appendMeshData(pavement,slab);
 			}
 		}
-		const auto segment=[&](MeshData& mesh,Vec2 p,Vec2 q,double w)
+		Array<RoadMarkingPlacement> markings;
+		const auto toWorld=[&](Vec2 v) { return a.at(v.x,v.y); };
+		const auto stripe=[&](Vec2 p,Vec2 q,double w=.17,RoadMarkingKind kind=RoadMarkingKind::LaneLine)
 		{
-			const Vec2 d=q-p,side=Vec2{-d.y,d.x}.normalized()*(w*.5);
-			const auto base=static_cast<uint32>(mesh.vertices.size());
-			for (Vec2 v : {p-side,p+side,q-side,q+side})
-			{
-				mesh.vertices << Vertex3D{Float3{a.at(v.x,v.y)},Float3{0,1,0},Float2{0,0}};
-			}
-			mesh.indices << TriangleIndex32{base,base+1,base+2} << TriangleIndex32{base+2,base+1,base+3};
+			addStroke(markings,edgeId,p,q,w,kind);
 		};
-		const auto stripe=[&](Vec2 p,Vec2 q,double w=.17) { segment(paint,p,q,w); };
 		const auto tree=[&](double x,double z)
 		{
 			const double size=1.55+.32*Sin(x);
@@ -479,7 +523,8 @@ namespace
 				const double u=a.taper*(.48+t*.62);
 				return Vec2{sign*(a.gate()-u),a.truckRow*a.blend(u/a.taper)+side*5.5*Min(1.,t*2.2)};
 			};
-			MeshData island,hatching;
+			MeshData island;
+			Array<RoadMarkingPlacement> hatching;
 			for (int i=0;i<=18;++i)
 			{
 				const double t=i/18.,next=(i+1)/18.;
@@ -501,9 +546,9 @@ namespace
 				const double skew=.045*Min(1.,t*2.2);
 				const Vec2 p=nose(t-skew,-1.),q=nose(t+skew,1.);
 				const Vec2 overhang=(q-p).normalized()*.6;
-				segment(hatching,p-overhang,q+overhang,.82);
+				addStroke(hatching,edgeId,p-overhang,q+overhang,.82,RoadMarkingKind::ZebraZone);
 			}
-			MeshGeometry::appendMeshData(paint,RoadGeometry::projectMarking(hatching,island));
+			MeshGeometry::appendMeshData(paint,RoadGeometry::projectMarking(facilityPaint(hatching,toWorld),island));
 			stripe(nose(1.,-1.),nose(1.,1.),.24);
 			if (a.garden)
 			{
@@ -550,16 +595,17 @@ namespace
 				stripe({x-w*.5,a.row+2.65},{x+w*.5,a.row+2.65},.12);
 			}
 		}
-		for (double z=23.6;z<37.;z+=.86) { stripe({-1.9,z},{1.9,z},.42); }
+		for (double z=23.6;z<37.;z+=.86) { stripe({-1.9,z},{1.9,z},.42,RoadMarkingKind::Crosswalk); }
 		for (double lane : {a.truckAisle,a.aisle})
 		{
 			for (double x=-half-8.;x<half+10.;x+=20.)
 			{
 				if (Abs(x)<5.) { continue; }
-				stripe({x-1.9,lane},{x+1.9,lane},.22);
-				for (double sign : {-1.,1.}) { stripe({x+.35,lane+sign*.62},{x+1.9,lane},.23); }
+				stripe({x-1.9,lane},{x+1.9,lane},.22,RoadMarkingKind::DirectionArrow);
+				for (double sign : {-1.,1.}) { stripe({x+.35,lane+sign*.62},{x+1.9,lane},.23,RoadMarkingKind::DirectionArrow); }
 			}
 		}
+		MeshGeometry::appendMeshData(paint,facilityPaint(markings,toWorld));
 		MeshGeometry::appendMeshData(meshes[Paint],RoadGeometry::projectMarking(paint,pavement));
 		const double width=a.shopWidth;
 		box(Concrete,0,a.door+5.,-5,width+1,10,5.11);
@@ -651,7 +697,7 @@ Array<RoadRenderer::FacilityMesh> RoadRenderer::buildFacilityMeshes(const RoadNe
 		}
 		else if (object.type == RoadObjectType::ServiceArea)
 		{
-			if (const auto a=ServiceArea::layout(edge,*curve,object,world)) { appendServiceArea(meshes,*a); }
+			if (const auto a=ServiceArea::layout(edge,*curve,object,world)) { appendServiceArea(meshes,*a,edge.id); }
 		}
 		else { appendBlinker(meshes, base, tangent); }
 	}

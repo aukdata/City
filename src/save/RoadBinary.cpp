@@ -1,4 +1,5 @@
 ﻿#include "RoadBinary.hpp"
+#include "../road/NodeMarkings.hpp"
 #include "../debug/DebugLog.hpp"
 #include <array>
 #include <map>
@@ -774,15 +775,16 @@ bool RoadBinary::writeGlobal(const FilePath& path, const RoadNetwork& network, S
 		for (const RoadNode* node : custom)
 		{
 			w.write(static_cast<int32>(node->id));
-			w.write(static_cast<uint32>(node->markingLines.size()));
-			for (const auto& line : node->markingLines)
+			const auto edited=NodeMarkings::curves(*node->customMarkings);
+			w.write(static_cast<uint32>(edited.lines.size()));
+			for (const auto& line : edited.lines)
 			{
 				w.write(static_cast<int32>(line.from.edgeId)); w.write(line.from.lateral);
 				w.write(static_cast<int32>(line.to.edgeId)); w.write(line.to.lateral);
 				w.write(static_cast<uint8>(line.type));
 			}
-			w.write(static_cast<uint32>(node->markingZones.size()));
-			for (const auto& zone : node->markingZones)
+			w.write(static_cast<uint32>(edited.zones.size()));
+			for (const auto& zone : edited.zones)
 			{
 				w.write(static_cast<int32>(zone.leftLine)); w.write(static_cast<int32>(zone.rightLine)); w.write(static_cast<uint8>(zone.pattern));
 			}
@@ -1054,7 +1056,7 @@ bool RoadBinary::readGlobal(const FilePath& path, RoadNetwork& destination, bool
 			}
 			if (RoadNode* node = network.getNode(nodeId))
 			{
-				node->customMarkings = true; node->markingLines = std::move(lines); node->markingZones = std::move(zones);
+				NodeMarkings::setCustom(*node,{std::move(lines),std::move(zones)});
 			}
 		}
 	}
