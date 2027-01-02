@@ -102,8 +102,8 @@ namespace
 		const float totalLen = bez.totalLength;
 		if (totalLen <= 0.0f || sEnd <= sStart) return;
 
-		constexpr float kSpacing = 2.0f;
-		constexpr float kHalfLW  = 0.075f;
+		constexpr float kSpacing = 3.2f;
+		constexpr float kHalfLW  = 0.24f;
 
 		auto offsetsAt = [&](float s, float& oL, float& oR)
 		{
@@ -112,12 +112,12 @@ namespace
 			oR = offA_R * (1.0f - t) + offB_R * t;
 		};
 
-		for (float s = sStart; s < sEnd; s += kSpacing)
+		for (float s = sStart+kHalfLW; s < sEnd-kHalfLW; s += kSpacing)
 		{
 			float oL0, oR0;
 			offsetsAt(s, oL0, oR0);
 			const float width = Abs(oR0 - oL0);
-			if (width < 0.2f) continue;
+			if (width < 1.0f || s+width*.5f+kHalfLW>sEnd) { continue; }
 
 			const auto sl0 = makeSlice(bez, world, s, terrainLift, useElevation);
 			const Vec3 pL  = sl0.center + sl0.right * oL0;
@@ -544,7 +544,19 @@ namespace
 			}
 			return best;
 		};
-		const auto seat = [&](MeshData& mesh) { for (auto& vertex : mesh.vertices) { vertex.pos.y = static_cast<float>(seatHeight(Vec3{ vertex.pos })); } };
+		// 高さだけを合わせると、舗装から外れた線の端が草地に残る。
+		// 路肩を含む実際の舗装三角形で、線幅を付けた後の塗装を切り抜く。
+		const auto approachSurface=[&](const RoadEdge& road,const CubicBezier& curve)
+		{
+			RoadEdge pavement=road;
+			if (pavement.nodeA==nodeId) { pavement.cutoffA=0; }
+			if (pavement.nodeB==nodeId) { pavement.cutoffB=0; }
+			for (auto& part : pavement.parts)
+			{
+				if (part.asphalt()) { part.type=RoadPartType::Roadbed; }
+			}
+			return RoadGeometry::roadbedSurface(pavement,curve,world);
+		};
 		// 標示のある道路が一本だけなら、切り口から場内舗装の始まる節点まで外側線を通す。
 		const auto* junction=network.getNode(nodeId);
 		if (junction && !junction->customMarkings && set.lines.isEmpty())
@@ -573,9 +585,26 @@ namespace
 			};
 			outline(lane.lineLeft,lane.offsetA_L,lane.offsetB_L);
 			outline(lane.lineRight,lane.offsetA_R,lane.offsetB_R);
-			seat(paint);
+			paint=RoadGeometry::projectMarking(paint,approachSurface(*ramp,*curve));
 			if (!paint.indices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ColorF{1},paint}; }
 			return;
+		}
+		MeshData surface=cap.asphalt;
+		if (!cap.elevated)
+		{
+			for (auto& vertex : surface.vertices)
+			{
+				vertex.pos.y=static_cast<float>(world.sampleHeight(vertex.pos.x,vertex.pos.z)+kRoadSurfaceLift);
+			}
+		}
+		if (junction && NodeMarkings::automaticApplies(network,*junction))
+		{
+			for (const auto& arm : junction->attachments)
+			{
+				const auto* road=network.getEdge(arm.edgeId);
+				const auto curve=network.getBezier(arm.edgeId);
+				if (road && curve && road->isRoadbedBuilt()) { appendMeshData(surface,approachSurface(*road,*curve)); }
+			}
 		}
 		Array<Optional<CubicBezier>> curves;
 		// 導流帯のない分合流（料金所側の鼻）は、2 本のランプが長く重なって切り口が節点から遠い（90m 以上）。
@@ -590,11 +619,11 @@ namespace
 			const Array<Vec3> path = followRoads ? nodeLinePath(network, nodeId, world, line) : Array<Vec3>{};
 			if (path.size() >= 2) { appendPolylineStrip(md, path, style.lineWidth * .5f, style.dashLen, style.gapLen); }
 			else { appendDashedStrip(md.vertices, md.indices, *curves.back(), world, 0, 0, style.lineWidth * .5f, style.dashLen, style.gapLen, 0, curves.back()->totalLength, 0.0f, true); }
-			seat(md);
+			md=RoadGeometry::projectMarking(md,surface);
 			if (!md.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ style.color.removeSRGBCurve(), md }; }
 		}
-		MeshData stripes;
-		constexpr float kStripeSpacing = 3.0f, kStripeHalfWidth = .15f;
+		MeshData zones;
+		constexpr float kStripeSpacing = 4.5f, kStripeHalfWidth = .30f;
 		// 高速道路の分合流の鼻の路上施設: 導流帯の中のポストコーン（緑の柱・白の反射帯）と、鼻の先の衝撃緩和装置。
 		const RoadNode* markingNode = network.getNode(nodeId);
 		const bool expresswayNose = markingNode && NodeMarkings::automaticApplies(network, *markingNode);
@@ -603,9 +632,9 @@ namespace
 		{
 			MeshGeometry::appendMeshData(mesh, MeshData::Cylinder(Float3{ base + Vec3{ 0, height * .5, 0 } }, static_cast<float>(radius), static_cast<float>(height), 10));
 		};
-		const auto addPostCone = [&](const Vec3& surface)
+		const auto addPostCone = [&](const Vec3& point)
 		{
-			const Vec3 ground{ surface.x, seatHeight(surface) - kRoadLineLift, surface.z };
+			const Vec3 ground{ point.x, seatHeight(point) - kRoadLineLift, point.z };
 			addCylinder(coneBodies, ground, .11, .05);   // 台座
 			addCylinder(coneBodies, ground, .04, .80);   // 柱
 			addCylinder(coneBands, ground + Vec3{ 0, .50, 0 }, .046, .07);
@@ -642,6 +671,16 @@ namespace
 			// V の先は 2 本が近づく側（分流の鼻・合流の先）へ向ける。
 			const double towardNose = at(*left, 0).distanceFrom(at(*right, 0)) <= at(*left, 1).distanceFrom(at(*right, 1)) ? -1.0 : 1.0;
 			const double length = Max(1.0, static_cast<double>(left->totalLength));
+			// 太い縞の端が外周の曲線を突き抜けないよう、導流帯の内側に限定する。
+			MeshData stripes,zoneSurface;
+			const int steps=Clamp(static_cast<int>(Ceil(Max(left->totalLength,right->totalLength))),4,256);
+			for (int i=0;i<=steps;++i)
+			{
+				const double u=static_cast<double>(i)/steps;
+				const auto base=static_cast<uint32>(zoneSurface.vertices.size());
+				zoneSurface.vertices << makeVert(at(*left,u),0,0) << makeVert(at(*right,u),0,0);
+				if (i>0) { appendQuad(zoneSurface.indices,base-2,base-1,base,base+1); }
+			}
 			for (double s = kStripeSpacing * .5; s < length; s += kStripeSpacing)
 			{
 				const double u = s / length;
@@ -668,6 +707,7 @@ namespace
 					appendBar(stripes.vertices, stripes.indices, pl, at(*right, v + width * .55 / Max(1.0, static_cast<double>(right->totalLength))), kStripeHalfWidth);
 				}
 			}
+			appendMeshData(zones,RoadGeometry::projectMarking(stripes,zoneSurface));
 			if (!expresswayNose) { continue; }
 			// 開いた側（鼻）の端: 2 本の縁の中点。ポストコーンは分流（出口）の導流帯だけ、中心線上の幅 1.2m 以上の区間に 6m 間隔。
 			// （出口の直前で本線から割り込むのを防ぐ。合流部には立てない。）
@@ -698,7 +738,7 @@ namespace
 				}
 			}
 		}
-		seat(stripes);
+		const auto stripes=RoadGeometry::projectMarking(zones,surface);
 		if (!stripes.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ ColorF{ 1, 1, 1 }.removeSRGBCurve(), stripes }; }
 		if (!coneBodies.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ ColorF{ 0.20, 0.62, 0.36 }.removeSRGBCurve(), coneBodies }; }
 		if (!coneBands.vertices.isEmpty()) { out << RoadRenderer::LaneLineBatch{ ColorF{ 0.95, 0.95, 0.93 }.removeSRGBCurve(), coneBands }; }
@@ -738,6 +778,7 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildLaneStripeBatches(
 			                  sStart, sEnd,
 			                  lane.type == LaneType::TrafficIsland,
 			                  static_cast<float>(kRoadLineLift), edge.usesDesignHeight());
+			md=RoadGeometry::projectMarking(md,RoadGeometry::roadbedSurface(edge,bezier,world));
 			if (!md.vertices.isEmpty())
 			{
 				batches << LaneLineBatch{ ColorF{ 1, 1, 1 }.removeSRGBCurve(), md };
@@ -920,18 +961,17 @@ static MeshData mergeArrows(const RoadNetwork& network,const RoadEdge& edge,cons
 		{
 			const float center=origin-sign*((k+.5f)*pitch-merge->distance);
 			if (center-3.f<begin || center+3.f>end) { continue; }
-			const auto point=[&](double x,float y)
-			{
-				const float arc=center+y*sign;
-				const double offset=lane.centerAt(arc/curve.totalLength)+x*merge->side*sign;
-				return curve.positionAt(arc)+tangentToRight(curve.tangentAt(arc))*offset;
-			};
-			const auto bar=[&](Vec3 a,Vec3 b) { appendBar(mesh.vertices,mesh.indices,a,b,.16f); };
-			const Vec3 bend=point(-.65f,-.45f),tip=point(.88f,2.42f);
-			bar(point(-.65f,-2.5f),bend);
-			bar(bend,tip);
-			bar(point(-.32f,1.44f),tip);
-			bar(point(.76f,.88f),tip);
+			// 軸と矢じりを一体で合流先に傾ける。曲線道路でも一本の矢印の中では向きを変えない。
+			const Vec3 right=tangentToRight(curve.tangentAt(center));
+			const Vec3 middle=curve.positionAt(center)+right*lane.centerAt(center/curve.totalLength);
+			const Vec3 along{-right.z,0,right.x};
+			const Vec3 axis=(along+right*(merge->side*.4)).normalized()*sign;
+			const Vec3 wing=tangentToRight(axis)*.62;
+			const Vec3 base=middle+axis*1.05;
+			appendBar(mesh.vertices,mesh.indices,middle-axis*2.55,base,.16f);
+			const auto first=static_cast<uint32>(mesh.vertices.size());
+			for (const Vec3 p : {base-wing,middle+axis*2.55,base+wing}) { mesh.vertices << makeVert(p,0,0); }
+			mesh.indices << TriangleIndex32{first,first+1,first+2};
 		}
 	}
 	return mesh;
@@ -1166,7 +1206,7 @@ namespace
 	void paintIsland(MeshData& mesh, const JunctionGuidance::Island& zone)
 	{
 		using namespace JunctionGuidance::Detail;
-		constexpr double kStripe = .36, kSpacing = 1.65;
+		constexpr double kStripe = .52, kSpacing = 2.5;
 		Array<Vec2> inner = zone.rim;
 		double length = 0;
 		const Vec2 origin = zone.base;

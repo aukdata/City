@@ -408,6 +408,7 @@ namespace
 			return (rampHalf+width-2.5)*ServiceArea::blend(1.-(a.gate()-Abs(x))/(a.taper*.4));
 		};
 		const auto outer=[&](double x) { return a.boundary(x)+shoulder(x,settings.expressway_rampOuterShoulder); };
+		MeshData pavement,paint;
 		for (double x=-a.gate();x<a.gate();x+=2.)
 		{
 			const double end=Min(x+2.,a.gate());
@@ -425,34 +426,22 @@ namespace
 					v.normal=Float3{a.along*n.x+a.left*n.z+Vec3{0,n.y,0}};
 				}
 				MeshGeometry::appendMeshData(meshes[RestPavement],slab);
+				// 側面・底面は除き、塗装用に実際の舗装の上面だけを残す。
+				slab.indices.remove_if([&](const auto& f) { return slab.vertices[f.i0].normal.y<.5f; });
+				MeshGeometry::appendMeshData(pavement,slab);
 			}
 		}
-		const auto segment=[&](Vec2 p,Vec2 q,double w)
+		const auto segment=[&](MeshData& mesh,Vec2 p,Vec2 q,double w)
 		{
 			const Vec2 d=q-p,side=Vec2{-d.y,d.x}.normalized()*(w*.5);
-			auto& mesh=meshes[Paint];
 			const auto base=static_cast<uint32>(mesh.vertices.size());
 			for (Vec2 v : {p-side,p+side,q-side,q+side})
 			{
-				mesh.vertices << Vertex3D{Float3{a.at(v.x,v.y,.026)},Float3{0,1,0},Float2{0,0}};
+				mesh.vertices << Vertex3D{Float3{a.at(v.x,v.y)},Float3{0,1,0},Float2{0,0}};
 			}
 			mesh.indices << TriangleIndex32{base,base+1,base+2} << TriangleIndex32{base+2,base+1,base+3};
 		};
-		const auto stripe=[&](Vec2 p,Vec2 q,double w=.17)
-		{
-			// 横断勾配の変わり目をまたぐ斜線が舗装面に潜らないようにする。
-			if (p.y>q.y) { std::swap(p,q); }
-			for (double z : {2.,12.})
-			{
-				if (p.y<z && z<q.y)
-				{
-					const Vec2 split=p.lerp(q,(z-p.y)/(q.y-p.y));
-					segment(p,split,w);
-					p=split;
-				}
-			}
-			segment(p,q,w);
-		};
+		const auto stripe=[&](Vec2 p,Vec2 q,double w=.17) { segment(paint,p,q,w); };
 		const auto tree=[&](double x,double z)
 		{
 			const double size=1.55+.32*Sin(x);
@@ -490,13 +479,31 @@ namespace
 				const double u=a.taper*(.48+t*.62);
 				return Vec2{sign*(a.gate()-u),a.truckRow*a.blend(u/a.taper)+side*5.5*Min(1.,t*2.2)};
 			};
-			for (int i=0;i<18;++i)
+			MeshData island,hatching;
+			for (int i=0;i<=18;++i)
 			{
 				const double t=i/18.,next=(i+1)/18.;
+				const auto base=static_cast<uint32>(island.vertices.size());
+				for (double side : {-1.,1.})
+				{
+					const Vec2 p=nose(t,side);
+					island.vertices << Vertex3D{Float3{a.at(p.x,p.y)},Float3{0,1,0},Float2{0,0}};
+				}
+				if (i>0) { island.indices << TriangleIndex32{base-2,base-1,base} << TriangleIndex32{base,base-1,base+1}; }
+				if (i==18) { break; }
 				for (double side : {-1.,1.}) { stripe(nose(t,side),nose(next,side),.24); }
-				if (a.garden && i>=9) { continue; }
-				stripe(nose(t,-.94),nose(next,.94),.52);
 			}
+			// 外周の曲線の細かさとは独立に太い斜線を割り付け、幅の狭い先端では斜線を短くする。
+			const int stripes=a.garden ? 5 : 10;
+			for (int i=0;i<stripes;++i)
+			{
+				const double t=(i+.5)/10.;
+				const double skew=.045*Min(1.,t*2.2);
+				const Vec2 p=nose(t-skew,-1.),q=nose(t+skew,1.);
+				const Vec2 overhang=(q-p).normalized()*.6;
+				segment(hatching,p-overhang,q+overhang,.82);
+			}
+			MeshGeometry::appendMeshData(paint,RoadGeometry::projectMarking(hatching,island));
 			stripe(nose(1.,-1.),nose(1.,1.),.24);
 			if (a.garden)
 			{
@@ -540,19 +547,20 @@ namespace
 			if (!heavy)
 			{
 				for (double side : {-.74,.74}) { box(Concrete,x+side,a.row+1.52,0,.58,.16,.12); }
-				box(Paint,x,a.row+2.65,.012,w,.12,.016);
+				stripe({x-w*.5,a.row+2.65},{x+w*.5,a.row+2.65},.12);
 			}
 		}
-		for (double z=23.6;z<37.;z+=.86) { box(Paint,0,z,.02,3.8,.42,.014); }
+		for (double z=23.6;z<37.;z+=.86) { stripe({-1.9,z},{1.9,z},.42); }
 		for (double lane : {a.truckAisle,a.aisle})
 		{
 			for (double x=-half-8.;x<half+10.;x+=20.)
 			{
 				if (Abs(x)<5.) { continue; }
-				box(Paint,x,lane,.014,3.8,.22,.015);
+				stripe({x-1.9,lane},{x+1.9,lane},.22);
 				for (double sign : {-1.,1.}) { stripe({x+.35,lane+sign*.62},{x+1.9,lane},.23); }
 			}
 		}
+		MeshGeometry::appendMeshData(meshes[Paint],RoadGeometry::projectMarking(paint,pavement));
 		const double width=a.shopWidth;
 		box(Concrete,0,a.door+5.,-5,width+1,10,5.11);
 		box(Wall,0,a.door+5.,.11,width,10,4.);
