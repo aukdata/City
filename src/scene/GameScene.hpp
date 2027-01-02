@@ -691,6 +691,13 @@ private:
 	void pushPerfStats();
 
 	// ---- パネル描画 (GameScene_Panels.cpp) ----
+	/// @brief 画面キャプチャと診断情報の保存をゲームの描画終了時に処理する。
+	void updateIssueReport(bool requested);
+	String issueReportDiagnostic(const String& timestamp);
+	FilePath m_pendingIssueReport;
+	String m_issueReportStatus;
+	double m_issueReportStatusUntil=0;
+
 	void drawEdgePanel();
 	/// @brief 道路・交差点の両パネルから開く車道幅の下書き。
 	struct WidthPreview;

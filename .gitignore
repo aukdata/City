@@ -48,6 +48,7 @@ Thumbs.db
 __pycache__/
 *.pyc
 /App/Screenshot/
+/App/reports/
 /Test/App/Screenshot/
 /artifacts/local_runs/
 

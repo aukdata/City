@@ -462,10 +462,12 @@ void GameScene::updateCaptureCityRenders()
 {
 	// --capture-city --rest-areas は通常生成した上下線を走らせ、同じ敷地を時系列で追う。
 	static const bool inspectorReview=System::GetCommandLineArgs().contains(U"--inspector-preview") && System::GetCommandLineArgs().contains(U"--new") && getData().captureCityRenders;
+	static const bool shortcutReview=System::GetCommandLineArgs().contains(U"--shortcut-review") && getData().captureCityRenders;
+	if (shortcutReview && m_captureIndex==0) { m_captureIndex=40; }
 	static const bool laneReview=System::GetCommandLineArgs().contains(U"--lane-transitions") && !getData().captureRoadRenders;
 	static const bool restReview=laneReview || (System::GetCommandLineArgs().contains(U"--rest-areas") && !getData().captureRoadRenders);
 	if (restReview && m_captureIndex==0) { m_captureIndex=laneReview ? 40 : 38; }
-	const int kCaptureCount = inspectorReview ? 6 : getData().captureRoadRenders ? 6 : (laneReview ? 48 : restReview ? 60 : 40);
+	const int kCaptureCount = shortcutReview ? 43 : inspectorReview ? 6 : getData().captureRoadRenders ? 6 : (laneReview ? 48 : restReview ? 60 : 40);
 	const int warmupFrames = m_captureIndex == 22 ? 240 : 80;
 
 	m_clock.speed = TimeSpeed::Paused;
@@ -474,6 +476,7 @@ void GameScene::updateCaptureCityRenders()
 
 	if (m_captureCameraDirty)
 	{
+		if (shortcutReview) { Window::SetFullscreen(m_captureIndex==41); }
 		if (getData().captureRoadRenders && m_captureIndex == 0)
 		{
 			int checked = 0, repaired = 0, missing = 0;
@@ -998,6 +1001,7 @@ void GameScene::updateCaptureCityRenders()
 		for (auto& request : m_vehicleManager.collectRequests()) { m_simThread.pushRequest(std::move(request)); }
 	}
 	renderWorld();
+	if (shortcutReview) { updateIssueReport(m_captureIndex==40 && m_captureFrame==12); }
 	if (m_captureIndex == 22 && m_captureFrame == 20)
 	{
 		for (const Vehicle& vehicle : m_renderVehicles) { m_captureVehicleStartPositions[vehicle.id] = vehicle.position; }
@@ -1018,7 +1022,7 @@ void GameScene::updateCaptureCityRenders()
 	{
 		const FilePath directory=U"Screenshot/"+getData().captureFolder;
 		FileSystem::CreateDirectories(directory);
-		const String name=inspectorReview ? U"width_{}.png"_fmt(m_captureIndex)
+		const String name=shortcutReview ? U"shortcut_{}.png"_fmt(m_captureIndex) : inspectorReview ? U"width_{}.png"_fmt(m_captureIndex)
 			: laneReview && m_captureIndex>=46 ? String{m_captureIndex==46 ? U"wall.png" : U"lane_drop.png"}
 			: laneReview && m_captureIndex>=44 ? String{m_captureIndex==44 ? U"full_merge.png" : U"gate.png"}
 			: laneReview && m_captureIndex>=42 ? String{m_captureIndex==42 ? U"merge.png" : U"exit.png"}

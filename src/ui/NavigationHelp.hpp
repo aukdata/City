@@ -9,17 +9,19 @@ namespace NavigationHelp
 		U"ホイール:ズーム  R:道路  Z:用途  X:線路  H:ダイヤ\n"
 		U"Space:停止/再開  1-3:速度  Esc:閉じる\n"
 		U"G:地形  B:バス  N:地名  Tab:用途表示\n"
-		U"地形:Ctrl＋ホイールで範囲  バス:Bで確定";
+		U"地形:Ctrl＋ホイールで範囲  バス:Bで確定\n"
+		U"F8:報告情報を保存  F11:全画面切替";
 	inline const String kWalkingText = U"WASD:歩く  Shift:走る  Ctrl:高速  F:俯瞰\n"
 		U"右/中ドラッグ:見回す  C:運転  M:地図\n"
 		U"R:道路  Z:用途  G:地形  X:線路  H:ダイヤ  B:バス\n"
 		U"Space:停止/再開  1-3:速度  Esc:閉じる\n"
 		U"G:地形  B:バス  N:地名  Tab:用途表示\n"
-		U"地形:Ctrl＋ホイールで範囲  バス:Bで確定";
+		U"地形:Ctrl＋ホイールで範囲  バス:Bで確定\n"
+		U"F8:報告情報を保存  F11:全画面切替";
 	/// @brief 左上のHUDの下に置き、右側の374px編集パネルと下部の住所表示を避ける。
 	inline RectF bounds(Size size)
 	{
-		constexpr double kLeft = 10, kTop = 178, kWidth = 410, kHeight = 116;
+		constexpr double kLeft = 10, kTop = 178, kWidth = 410, kHeight = 134;
 		constexpr double kEditorSpace = 394;
 		return {kLeft, kTop, Min(kWidth, Max(0.0, size.x - kLeft - kEditorSpace)), kHeight};
 	}

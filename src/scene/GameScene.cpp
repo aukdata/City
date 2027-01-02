@@ -462,6 +462,7 @@ void GameScene::update()
 	if (getData().playtest && !getData().playtestCommands.isEmpty() && m_playtestFrame%15==0) { processPlaytestCommand(); }
 	m_updateMs = updateTime.msF();
 	renderWorld();
+	updateIssueReport(Window::GetState().focused && GameInput::down(KeyF8));
 	if (getData().playtest) { recordPlaytestFrame(); }
 }
 void GameScene::jumpToMapPosition(Vec2 target)
@@ -473,4 +474,128 @@ void GameScene::jumpToMapPosition(Vec2 target)
 	m_camera.setFocus({target.x,
 		m_world.sampleHeight(static_cast<float>(target.x), static_cast<float>(target.y)) - (m_underground ? 20 : 0),
 		target.y});
+}
+
+/// @brief 保存時点の地形・道路・交通を特定できる値だけを記録する。
+String GameScene::issueReportDiagnostic(const String& timestamp)
+{
+	const auto& roads=std::as_const(m_network);
+	String report=U"日時 {}\nビルド {} {}\nシーン Game / Playing\nシード {}\nゲーム内時刻 {}年 {}月 {}日 {:.2f}時（経過 {:.2f}秒）\n"_fmt(
+		timestamp, Unicode::Widen(__DATE__),Unicode::Widen(__TIME__),getData().seed,m_clock.year,
+		static_cast<int>(m_clock.month),static_cast<int>(m_clock.day),m_clock.hour,m_clock.now);
+	report+=U"カメラ位置 {} 注視点 {}\nカーソル {} 地点 {}\n選択 種別={} ID={}\n"_fmt(
+		m_camera.eyePosition(),m_camera.focusPoint(),Cursor::Pos(),
+		m_cursorGroundPos ? Format(*m_cursorGroundPos) : U"取得不可",
+		static_cast<int>(m_selection.kind),m_selection.id);
+	const auto edge=[&](StringView label,Optional<int> id)
+	{
+		const auto* road=id ? roads.getEdge(*id) : nullptr;
+		report+=road ? U"{} ID={} A={} B={} 状態={} 車線数={}\n"_fmt(label,road->id,road->nodeA,road->nodeB,
+			static_cast<int>(road->edgeState),road->lanes.size()) : U"{} 該当なし\n"_fmt(label);
+	};
+	const auto node=[&](StringView label,Optional<int> id)
+	{
+		const auto* junction=id ? roads.getNode(*id) : nullptr;
+		if (!junction) { report+=U"{} 該当なし\n"_fmt(label); return; }
+		report+=U"{} ID={} 位置={} 種別={} 接続数={}\n"_fmt(label,junction->id,junction->position,static_cast<int>(junction->type),junction->attachments.size());
+	};
+	const auto building=[&](StringView label,const Optional<BuildingRef>& ref)
+	{
+		report+=ref ? U"{} チャンク=({}, {}) セル=({}, {})\n"_fmt(label,ref->chunkX,ref->chunkZ,ref->col,ref->row)
+			: U"{} 該当なし\n"_fmt(label);
+	};
+	edge(U"選択した道路",selectedEdgeId());
+	node(U"選択したノード",selectedNodeId());
+	building(U"選択した建物",m_selectedBuilding);
+	const auto elevated=raycastElevated(Cursor::PosF());
+	edge(U"カーソル近傍の道路",elevated.edgeId ? elevated.edgeId : m_cursorGroundPos ? roads.findEdgeNear(*m_cursorGroundPos,15.f) : none);
+	node(U"カーソル近傍のノード",elevated.nodeId ? elevated.nodeId : m_cursorGroundPos ? visibleNodeNear(*m_cursorGroundPos,20.f) : none);
+	building(U"カーソル下の建物",findBuildingAt(m_camera.screenToRay(Cursor::PosF())));
+	const Vec3 center=m_cursorGroundPos.value_or(m_camera.focusPoint());
+	const Vehicle* selected=nullptr;
+	const Vehicle* closest=nullptr;
+	double closestPixels=22.*22.;
+	int nearby=0;
+	for (const auto& v : m_renderVehicles)
+	{
+		if (m_selectedVehicleId && v.id==*m_selectedVehicleId) { selected=&v; }
+		if (v.position.distanceFromSq(center)>120.*120.) { continue; }
+		++nearby;
+		const auto point=m_camera.camera3D().worldToScreenPoint(v.position);
+		const double pixels=point.xy().distanceFromSq(Cursor::PosF());
+		if (point.z>=0 && point.z<=1 && pixels<closestPixels) { closest=&v; closestPixels=pixels; }
+	}
+	const auto vehicle=[&](StringView label,const Vehicle* v)
+	{
+		report+=v ? U"{} ID={} 位置={} 道路={} 車線={} 速度={:.2f}m/s 状態={}\n"_fmt(
+			label,v->id,v->position,v->currentEdge,v->currentLane,v->speed,static_cast<int>(v->state))
+			: U"{} 描画中の該当車両なし\n"_fmt(label);
+	};
+	report+=U"近傍交通（半径120m、描画車両） {}台\n"_fmt(nearby);
+	vehicle(U"選択した車両",selected);
+	vehicle(U"カーソル近傍の車両",closest);
+	if (const auto id=findSignalAt(center,120.f))
+	{
+		const auto& lights=m_vehicleManager.trafficLights();
+		const auto it=lights.find(*id);
+		report+=it==lights.end() ? U"近傍信号 ID={} 状態取得不可\n"_fmt(*id)
+			: U"近傍信号 ID={} 現示={} 段階={}\n"_fmt(*id,it->second.currentPhaseIndex(),static_cast<int>(it->second.stage()));
+	}
+	else { report+=U"近傍信号 該当なし\n"; }
+	report+=U"\n直近の描画・道路診断\n";
+	size_t lines=0;
+	for (const auto& entry : DebugLog::entries())
+	{
+		for (const auto tag : {U"[RenderCost]",U"[JunctionGeometry]",U"[RoadDetail]",U"[CapturePerf]",U"[PresentTiming]"})
+		{
+			if (!entry.text.starts_with(tag)) { continue; }
+			report+=U"[{:.3f}s] {}\n"_fmt(entry.time,entry.text);
+			++lines;
+			break;
+		}
+	}
+	if (!lines) { report+=U"対象のログなし\n"; }
+	return report;
+}
+
+void GameScene::updateIssueReport(bool requested)
+{
+	if (!m_pendingIssueReport.isEmpty())
+	{
+		const auto folder=std::exchange(m_pendingIssueReport,FilePath{});
+		const bool saved=ScreenCapture::HasNewFrame() && ScreenCapture::GetFrame().save(folder+U"/screen.png");
+		TextWriter status{folder+U"/status.txt"};
+		if (status) { status << (saved ? U"画面保存完了" : U"画面取得または PNG の書き込みに失敗"); }
+		m_issueReportStatus=saved ? U"報告情報を保存  "+folder : U"画面の保存に失敗  "+folder;
+		m_issueReportStatusUntil=Scene::Time()+6;
+		DBG_LOG(U"[IssueReport] image={} folder={}"_fmt(saved,folder));
+	}
+	if (requested)
+	{
+		const String timestamp=DateTime::Now().format(U"yyyyMMdd-HHmmss-SSS");
+		const FilePath base=U"reports/"+timestamp;
+		FilePath folder=base;
+		for (int n=2;FileSystem::Exists(folder);++n) { folder=base+U"-{}"_fmt(n); }
+		if (FileSystem::CreateDirectories(folder))
+		{
+			TextWriter writer{folder+U"/diagnostics.txt"};
+			if (writer)
+			{
+				writer.write(issueReportDiagnostic(timestamp));
+				m_pendingIssueReport=folder;
+				ScreenCapture::RequestCurrentFrame();
+				return;
+			}
+		}
+		m_issueReportStatus=U"報告情報を書き込めません  "+folder;
+		m_issueReportStatusUntil=Scene::Time()+6;
+		DBG_LOG(U"[IssueReport] cannot write diagnostics folder={}"_fmt(folder));
+	}
+	if (Scene::Time()<m_issueReportStatusUntil)
+	{
+		const Vec2 origin{12,Scene::Height()-48.};
+		const auto text=FontAsset(Asset::PanelBold14)(m_issueReportStatus);
+		RectF{origin,text.region().w+24,32}.rounded(4).draw(ColorF{.06,.10,.14,.94});
+		text.draw(origin+Vec2{12,6},ColorF{1});
+	}
 }

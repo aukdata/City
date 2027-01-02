@@ -112,6 +112,11 @@ void GameApp::run()
 		const Stopwatch systemTimer{ StartImmediately::Yes };
 		if (!System::Update()) { break; }
 		GameInput::beginFrame();
+		const auto& window=Window::GetState();
+		if (window.focused && !window.minimized && GameInput::down(KeyF11))
+		{
+			Window::SetFullscreen(!window.fullscreen);
+		}
 		manager.get()->systemUpdateMs = systemTimer.msF();
 		if (captureCityRenders || manager.get()->playtest || manager.get()->benchmarkNavigation || manager.get()->benchmarkStreaming)
 		{
