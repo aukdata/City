@@ -48,10 +48,10 @@ namespace LaneTaper
 		return cost(true)<=cost(false);
 	}
 
-	/// @brief この車線の先で合流する向き（運転者から見て右が正）と絞り始めまでの距離。
-	struct Merge { int side; float distance; };
+	/// @brief 通常車線が減る向き（運転者から見て右が正）と絞り始めまでの距離。
+	struct LaneDrop { int side; float distance; };
 
-	inline Optional<Merge> ahead(const RoadNetwork& roads,const RoadEdge& edge,int index)
+	inline Optional<LaneDrop> ahead(const RoadNetwork& roads,const RoadEdge& edge,int index)
 	{
 		const auto& lane=edge.lanes[index];
 		const bool forward=lane.dir==LaneDir::Forward;
@@ -59,8 +59,12 @@ namespace LaneTaper
 		const auto ids=ordered(edge,forward ? edge.nodeB : edge.nodeA,true);
 		if (ids.size()<2 || (ids.front()!=index && ids.back()!=index)) { return none; }
 		const int side=ids.front()==index ? 1 : -1;
-		const auto divider=(side>0)==forward ? lane.lineRight : lane.lineLeft;
-		if (divider!=LineType::DashedWhite && divider!=LineType::DashedWhiteThick) { return none; }
+		// 本線脇の変速車線は同じく幅ゼロで終わるが、境界は太破線で、減少予告の対象外。
+		const auto ordinary=[&](const Lane& l)
+		{
+			return ((side>0)==(l.dir==LaneDir::Forward) ? l.lineRight : l.lineLeft)==LineType::DashedWhite;
+		};
+		if (!ordinary(lane)) { return none; }
 		const auto* current=&edge;
 		float distance=forward ? edge.cutoffB : edge.cutoffA;
 		Optional<float> narrowing;
@@ -76,16 +80,17 @@ namespace LaneTaper
 			if (in.size()>out.size())
 			{
 				if (in.size()!=out.size()+1 || extraLeft(*node,*current,in,*next,out)!=(side>0)) { break; }
-				return Merge{side,narrowing.value_or(distance-(current->nodeA==node->id ? current->cutoffA : current->cutoffB))};
+				return LaneDrop{side,narrowing.value_or(distance-(current->nodeA==node->id ? current->cutoffA : current->cutoffB))};
 			}
 			if (in.size()!=out.size()) { break; }
 			index=side>0 ? out.front() : out.back();
 			const auto& candidate=next->lanes[index];
+			if (!ordinary(candidate)) { break; }
 			const bool atA=next->nodeA==node->id;
 			const float change=width(candidate,!atA)-width(candidate,atA);
 			if (change>.05f) { break; }
 			if (change<-.05f && !narrowing) { narrowing=distance; }
-			if (narrowing && width(candidate,!atA)<.1f) { return Merge{side,*narrowing}; }
+			if (narrowing && width(candidate,!atA)<.1f) { return LaneDrop{side,*narrowing}; }
 			distance+=next->length;
 			if (!narrowing && distance>80.f) { break; }
 			current=next;

@@ -790,6 +790,29 @@ bool RoadBinary::writeGlobal(const FilePath& path, const RoadNetwork& network, S
 			}
 		}
 	}
+	// v26: 生成時に確定した車線境界と減少矢印。対象の辺だけを保存し、空配列も区別する。
+	uint32 marked=0;
+	for (const auto& edge : network.edges()) { if (edge.id>=0 && edge.laneMarkings) { ++marked; } }
+	w.write(marked);
+	for (const auto& edge : network.edges())
+	{
+		if (edge.id<0 || !edge.laneMarkings) { continue; }
+		w.write(static_cast<int32>(edge.id));
+		w.write(static_cast<uint32>(edge.laneMarkings->size()));
+		for (const auto& p : *edge.laneMarkings)
+		{
+			w.write(static_cast<uint8>(p.kind));
+			w.write(static_cast<uint8>(p.boundaryType));
+			w.write(static_cast<uint8>(p.opposingTraffic));
+			w.write(p.nodeEndId); w.write(p.laneIndex);
+			w.write(p.arcOffset); w.write(p.lateralCenter); w.write(p.lateralEnd);
+			w.write(p.width); w.write(p.length); w.write(p.angleOffset);
+			if (const auto* dash=std::get_if<MarkingDash>(&p.shape))
+			{
+				w.write(dash->stroke); w.write(dash->gap); w.write(dash->phase);
+			}
+		}
+	}
 	const bool success = writeConnectionIdentities(w, network);
 	if (success && error) { error->clear(); }
 	return success;
@@ -1058,6 +1081,51 @@ bool RoadBinary::readGlobal(const FilePath& path, RoadNetwork& destination, bool
 			{
 				NodeMarkings::setCustom(*node,{std::move(lines),std::move(zones)});
 			}
+		}
+	}
+	if (version>=26)
+	{
+		uint32 marked;
+		if (!r.read(marked) || marked>edges.size()) { return false; }
+		for (uint32 i=0;i<marked;++i)
+		{
+			int32 id;
+			uint32 count;
+			if (!r.read(id) || !r.read(count)) { return false; }
+			auto* edge=network.getEdge(id);
+			if (!edge || edge->laneMarkings || count>5*edge->lanes.size()) { return false; }
+			Array<RoadMarkingPlacement> placements;
+			for (uint32 j=0;j<count;++j)
+			{
+				uint8 kind,type,opposing;
+				RoadMarkingPlacement p;
+				p.edgeId=id;
+				if (!r.read(kind) || !r.read(type) || !r.read(opposing) || !r.read(p.nodeEndId) || !r.read(p.laneIndex)
+					|| !r.read(p.arcOffset) || !r.read(p.lateralCenter) || !r.read(p.lateralEnd)
+					|| !r.read(p.width) || !r.read(p.length) || !r.read(p.angleOffset)) { return false; }
+				if (!IsFinite(p.arcOffset) || !IsFinite(p.lateralCenter) || !IsFinite(p.lateralEnd) || !IsFinite(p.angleOffset)
+					|| !IsFinite(p.width) || !IsFinite(p.length) || p.width<=0 || p.length<=0) { return false; }
+				p.kind=static_cast<RoadMarkingKind>(kind);
+				p.boundaryType=static_cast<LineType>(type);
+				p.opposingTraffic=opposing!=0;
+				if (p.kind==RoadMarkingKind::DirectionArrow)
+				{
+					if (p.laneIndex<0 || p.laneIndex>=static_cast<int>(edge->lanes.size())
+						|| (p.nodeEndId!=edge->nodeA && p.nodeEndId!=edge->nodeB)) { return false; }
+					p.shape=MarkingForm::LaneDropArrow;
+				}
+				else if (p.kind!=RoadMarkingKind::LaneLine || type>static_cast<uint8>(LineType::DashedWhiteThick)) { return false; }
+				else if (p.boundaryType==LineType::DashedWhite || p.boundaryType==LineType::DashedWhiteThick)
+				{
+					MarkingDash dash;
+					if (!r.read(dash.stroke) || !r.read(dash.gap) || !r.read(dash.phase) || !IsFinite(dash.phase)
+						|| !IsFinite(dash.stroke+dash.gap) || dash.stroke<.1f || dash.gap<.1f
+						|| dash.phase<0 || dash.phase>dash.stroke+dash.gap) { return false; }
+					p.shape=dash;
+				}
+				placements << p;
+			}
+			edge->laneMarkings=std::make_shared<const Array<RoadMarkingPlacement>>(std::move(placements));
 		}
 	}
 	if (version >= 20)

@@ -542,6 +542,13 @@ private:
 		Stopwatch step{ StartImmediately::Yes };
 		const bool isFastPath = (context.kind == NetworkChangeKind::MovedIntersectionNode);
 		const Array<int>& dirtyNodeIds = context.dirtyNodeIds;
+		for (const int id : m_network.rebuildLaneMarkings(dirtyNodeIds))
+		{
+			if (const auto* edge=std::as_const(m_network).getEdge(id))
+			{
+				m_roadRenderer.invalidateEdgeCache(id,edge->nodeA,edge->nodeB);
+			}
+		}
 
 		m_routeSignRenderer.invalidate();
 		m_locationIndexDirty=true;

@@ -12,6 +12,7 @@
 #include "src/ui/LandParcelPanel.hpp"
 #include "src/road/RoadMarkingGenerator.hpp"
 #include "src/road/LaneTaper.hpp"
+#include "src/save/RoadBinary.hpp"
 #include "src/render/WorldRenderer.hpp"
 #include "src/render/TreeGeometry.hpp"
 #include "src/render/CityLighting.hpp"
@@ -184,7 +185,7 @@ void registerUrbanUsabilityTests(TestRunner& runner)
 	runner.add(U"RoadMarkings.LaneReduction",[](TestContext& context)
 	{
 		RoadNetwork roads;
-		const int a=roads.addNode({0,0,0}),b=roads.addNode({120,0,0}),c=roads.addNode({240,0,0});
+		const int a=roads.addNode({0,0,0}),b=roads.addNode({113,0,0}),c=roads.addNode({240,0,0});
 		const int wide=*roads.addEdge(a,b,{40,0,0},{80,0,0},RoadType::Arterial,4);
 		const int narrow=*roads.addEdge(b,c,{160,0,0},{200,0,0},RoadType::Arterial,2);
 		for (int id : {wide,narrow}) { roads.getEdge(id)->edgeState=EdgeState::Open; }
@@ -193,12 +194,21 @@ void registerUrbanUsabilityTests(TestRunner& runner)
 		const auto merge=LaneTaper::ahead(roads,approach,0);
 		context.expect(merge && merge->side==1 && !LaneTaper::ahead(roads,approach,1) && approach.cutoffB>=15.f,
 			U"Only the disappearing lane merges toward the through lane before the transition");
+		roads.rebuildLaneMarkings();
 		const auto arrows=RoadMarkingGenerator::collectEdge(roads,approach);
 		context.expect(arrows.count_if([](const auto& p)
 		{
-			return p.kind==RoadMarkingKind::DirectionArrow && p.hasForm(MarkingForm::MergeArrow)
+			return p.kind==RoadMarkingKind::DirectionArrow && p.hasForm(MarkingForm::LaneDropArrow)
 				&& p.laneIndex==0 && p.angleOffset>0 && p.length>0 && p.width>0;
 		})==3,U"The closing lane carries three distinct arrows toward the surviving lane");
+		const FilePath path=U"TestResults/lane_drop.bin";
+		RoadNetwork restored;
+		const bool ok=RoadBinary::writeGlobal(path,roads) && RoadBinary::readGlobal(path,restored,true);
+		const auto* saved=ok ? restored.getEdge(wide) : nullptr;
+		context.expect(saved && saved->laneMarkings && saved->laneMarkings->count_if([](const auto& p)
+		{
+			return p.hasForm(MarkingForm::LaneDropArrow);
+		})==3,U"Saved arrows survive without rerunning road generation");
 		auto& taper=*roads.getEdge(narrow);
 		taper.lanes=approach.lanes;
 		taper.lanes[1].offsetB_R=taper.lanes[1].offsetB_L;
@@ -206,6 +216,33 @@ void registerUrbanUsabilityTests(TestRunner& runner)
 		const auto passing=LaneTaper::ahead(roads,approach,1);
 		context.expect(passing && passing->side==-1 && !LaneTaper::ahead(roads,approach,0) && !LaneTaper::ahead(roads,taper,3),
 			U"An overtaking lane tapers toward the left, with no merge arrow on the reverse expansion");
+		auto& main=*roads.getEdge(wide);
+		main.roadType=taper.roadType=RoadType::Expressway;
+		for (auto* e : {&main,&taper})
+		{
+			e->lanes[0].lineRight=e->lanes[1].lineLeft=LineType::DashedWhiteThick;
+		}
+		roads.rebuildLaneMarkings({b});
+		const auto& marked=*main.laneMarkings;
+		context.expect(!marked.any([](const auto& p) { return p.hasForm(MarkingForm::LaneDropArrow); })
+			&& marked.any([](const auto& p)
+			{
+				const auto* d=std::get_if<MarkingDash>(&p.shape);
+				return d && d->stroke==3 && d->gap==3 && p.width==.45f;
+			}),U"An auxiliary merge has thick short dashes and no lane-drop arrows");
+		const auto phase=[](const RoadEdge& edge)
+		{
+			for (const auto& p : *edge.laneMarkings)
+			{
+				if (p.boundaryType==LineType::DashedWhite)
+				{
+					if (const auto* d=std::get_if<MarkingDash>(&p.shape)) { return d->phase; }
+				}
+			}
+			return -1.f;
+		};
+		context.expect(phase(main)>=0 && phase(taper)>=0 && Abs(Math::Fmod(phase(main)+main.length,20.f)-phase(taper))<.01f,
+			U"The adjoining mainline carries its dash phase across the node");
 	});
 	runner.add(U"RoadMarkings.SeamRequiresBothApproaches",[](TestContext& context)
 	{

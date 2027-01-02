@@ -463,7 +463,7 @@ void GameScene::updateCaptureCityRenders()
 	static const bool laneReview=System::GetCommandLineArgs().contains(U"--lane-transitions") && !getData().captureRoadRenders;
 	static const bool restReview=laneReview || (System::GetCommandLineArgs().contains(U"--rest-areas") && !getData().captureRoadRenders);
 	if (restReview && m_captureIndex==0) { m_captureIndex=laneReview ? 40 : 38; }
-	const int kCaptureCount = getData().captureRoadRenders ? 6 : (laneReview ? 46 : restReview ? 60 : 40);
+	const int kCaptureCount = getData().captureRoadRenders ? 6 : (laneReview ? 48 : restReview ? 60 : 40);
 	const int warmupFrames = m_captureIndex == 22 ? 240 : 80;
 
 	m_clock.speed = TimeSpeed::Paused;
@@ -793,7 +793,54 @@ void GameScene::updateCaptureCityRenders()
 		case 40: case 41: case 42: case 43: case 44: case 45: case 46: case 47: case 48: case 49:
 		case 50: case 51: case 52: case 53: case 54: case 55: case 56: case 57: case 58: case 59:
 		{
-			// 同一シードで休憩施設の出入口・本線の車線減少・増加を順に確認する。
+			// 遮音壁が連続する継ぎ目と、通常破線の車線減少を合流区間と区別して撮る。
+			if (laneReview && m_captureIndex>=46)
+			{
+				const bool wall=m_captureIndex==46;
+				double best=0;
+				const auto barrier=[](const RoadEdge& e)
+				{
+					return !e.tunnel && e.parts.any([](const auto& part) { return part.defId==U"expressway_noise_barrier"; });
+				};
+				for (const auto& edge : m_network.edges())
+				{
+					if (edge.id<0 || edge.tunnel || edge.lanes.size()<2 || (wall ? !barrier(edge) :
+						edge.roadType!=RoadType::Arterial && edge.roadType!=RoadType::Expressway)) { continue; }
+					const auto curve=m_network.getBezier(edge.id);
+					if (!curve) { continue; }
+					bool atB=true;
+					double score=0;
+					if (wall)
+					{
+						const auto* node=m_network.getNode(edge.nodeB);
+						if (!node || node->attachments.size()!=2 || node->transition!=NodeTransition::Blend) { continue; }
+						const auto* next=m_network.getEdge(node->attachments[0].edgeId==edge.id ? node->attachments[1].edgeId : node->attachments[0].edgeId);
+						if (!next || !barrier(*next) || next->lanes.size()!=edge.lanes.size() || next->nodeA!=node->id) { continue; }
+						score=Min(edge.length,next->length);
+					}
+					else
+					{
+						if (!edge.laneMarkings) { continue; }
+						for (const auto& p : *edge.laneMarkings)
+						{
+							if (!p.hasForm(MarkingForm::LaneDropArrow)) { continue; }
+							atB=p.nodeEndId==edge.nodeB;
+							score=edge.length;
+							break;
+						}
+					}
+					if (score<=best) { continue; }
+					best=score;
+					const float arc=atB ? curve->totalLength : 0.f;
+					const auto right=tangentToRight(curve->tangentAt(arc));
+					const auto forward=wall ? right : -right;
+					m_camera.setCaptureState(curve->positionAt(arc),wall ? 65.f : 117.f,static_cast<float>(Atan2(forward.x,forward.z)),static_cast<float>(wall ? 54_deg : 75_deg));
+					DBG_LOG(U"[LaneCamera] view={} edge={} score={:.1f}"_fmt(m_captureIndex,edge.id,best));
+				}
+				if (!best) { DBG_LOG(U"[LaneCamera] view={} no candidate"_fmt(m_captureIndex)); }
+				break;
+			}
+			// 本線の加速・減速車線を順に確認する。
 			if (laneReview && InRange(m_captureIndex,42,44))
 			{
 				const bool reduction=m_captureIndex!=43;
@@ -936,8 +983,9 @@ void GameScene::updateCaptureCityRenders()
 	{
 		const FilePath directory=U"Screenshot/"+getData().captureFolder;
 		FileSystem::CreateDirectories(directory);
-		const String name=laneReview && m_captureIndex>=44 ? String{m_captureIndex==44 ? U"full_reduction.png" : U"gate.png"}
-			: laneReview && m_captureIndex>=42 ? String{m_captureIndex==42 ? U"reduction.png" : U"addition.png"}
+		const String name=laneReview && m_captureIndex>=46 ? String{m_captureIndex==46 ? U"wall.png" : U"lane_drop.png"}
+			: laneReview && m_captureIndex>=44 ? String{m_captureIndex==44 ? U"full_merge.png" : U"gate.png"}
+			: laneReview && m_captureIndex>=42 ? String{m_captureIndex==42 ? U"merge.png" : U"exit.png"}
 			: m_captureIndex<40 ? captureFileName(m_captureIndex)
 			: U"rest_{}_{}.png"_fmt(m_captureIndex%2 ? U"garden" : U"compact",m_captureIndex/2-20);
 		const String fileName=getData().captureFolder+U"/"+name;

@@ -7,7 +7,7 @@ class RoadBinary
 {
 public:
 	static constexpr uint32 kMagic   = 0x004E4452u;  ///< "RDN\0"（リトルエンディアン）
-	static constexpr uint16 kVersion = 25; ///< 23: 橋脚の柱の位置、24: 右左折車線の対応順と合流、25: 歩行者制御
+	static constexpr uint16 kVersion = 26; ///< 24: 車線の対応順、25: 歩行者制御、26: 縦断標示と破線の位相
 
 	/// @brief roads.bin を書き出す
 	/// @param path     出力ファイルパス

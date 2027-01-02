@@ -1,8 +1,109 @@
 ﻿#include "RoadNetwork.hpp"
 #include "../debug/DebugLog.hpp"
 #include "RoadSign.hpp"
+#include "RoadMarkingGenerator.hpp"
 #include "GuideSign.hpp"
 #include "../sim/ParallelJobs.hpp"
+
+/// @brief 道路列の一端から累積弧長を割り振る。分岐・車線数変更・坑口でだけ列を切る。
+Array<int> RoadNetwork::rebuildLaneMarkings(const Array<int>& dirtyNodes)
+{
+	const RoadNetwork& roads=*this;
+	const auto eligible=[](const RoadEdge& e)
+	{
+		if (e.id<0 || (e.roadType!=RoadType::Arterial && e.roadType!=RoadType::Expressway) || !e.isRoadbedBuilt()) { return false; }
+		return e.lanes.any([](const Lane& l)
+		{
+			return l.lineLeft==LineType::DashedWhite || l.lineRight==LineType::DashedWhite
+				|| l.lineLeft==LineType::DashedWhiteThick || l.lineRight==LineType::DashedWhiteThick;
+		});
+	};
+	const auto adjacent=[&](const RoadEdge& edge,int end)->const RoadEdge*
+	{
+		const auto* node=roads.getNode(end);
+		if (!node || node->attachments.size()!=2 || node->customMarkings || node->transition!=NodeTransition::Blend) { return nullptr; }
+		const auto* next=roads.getEdge(node->attachments[node->attachments[0].edgeId==edge.id ? 1 : 0].edgeId);
+		if (!next || edge.roadType!=next->roadType || edge.tunnel!=next->tunnel ||
+			edge.lanes.size()!=next->lanes.size() || !eligible(*next)) { return nullptr; }
+		const bool flip=(edge.nodeA==end)==(next->nodeA==end);
+		for (size_t i=0;i<edge.lanes.size();++i)
+		{
+			const auto& a=edge.lanes[i];
+			const auto& b=next->lanes[flip ? next->lanes.size()-1-i : i];
+			if ((a.dir==b.dir)==flip || Abs(LaneTaper::width(a,edge.nodeA==end)-LaneTaper::width(b,next->nodeA==end))>.1f) { return nullptr; }
+		}
+		return next;
+	};
+	Array<int> seeds,updated;
+	if (dirtyNodes.isEmpty())
+	{
+		for (const auto& e : roads.edges()) { if (e.id>=0 && (e.laneMarkings || eligible(e))) { seeds << e.id; } }
+	}
+	else
+	{
+		// 継ぎ目の片側を変更すると、接続が外れた反対側や予告矢印の位置も変わる。
+		for (const int id : dirtyNodes)
+		{
+			const auto* node=roads.getNode(id);
+			if (!node) { continue; }
+			for (const auto& arm : node->attachments)
+			{
+				const auto* e=roads.getEdge(arm.edgeId);
+				if (!e) { continue; }
+				seeds << e->id;
+				if (const auto* other=roads.getNode(e->nodeA==id ? e->nodeB : e->nodeA))
+				{
+					for (const auto& link : other->attachments) { seeds << link.edgeId; }
+				}
+			}
+		}
+	}
+	HashSet<int> visited;
+	for (const int seed : seeds)
+	{
+		const auto* first=roads.getEdge(seed);
+		if (!first || visited.contains(seed)) { continue; }
+		if (!eligible(*first))
+		{
+			if (first->laneMarkings) { getEdge(seed)->laneMarkings.reset(); updated << seed; }
+			continue;
+		}
+		int start=first->nodeA;
+		// 閉路では最小の辺 ID を起点に固定し、編集箇所によるずれを避ける。
+		int lowest=seed;
+		while (const auto* prev=adjacent(*first,start))
+		{
+			if (prev->id==seed) { first=roads.getEdge(lowest); start=first->nodeA; break; }
+			lowest=Min(lowest,prev->id);
+			start=prev->nodeA==start ? prev->nodeB : prev->nodeA;
+			first=prev;
+		}
+		const int far=first->nodeA==start ? first->nodeB : first->nodeA;
+		// 両端のノード ID で方向を正規化し、辺の登録方向に依存させない。
+		const auto* last=first;
+		int end=far;
+		while (const auto* next=adjacent(*last,end))
+		{
+			if (next==first) { break; }
+			end=next->nodeA==end ? next->nodeB : next->nodeA;
+			last=next;
+		}
+		if (end<start) { first=last; start=end; }
+		double distance=0;
+		for (const auto* e=first;e && visited.insert(e->id).second;)
+		{
+			const int id=e->id;
+			const int to=e->nodeA==start ? e->nodeB : e->nodeA;
+			auto marks=RoadMarkingGenerator::longitudinal(roads,*e,distance,e->nodeA!=start);
+			distance+=e->length;
+			getEdge(id)->laneMarkings=std::make_shared<const Array<RoadMarkingPlacement>>(std::move(marks));
+			updated << id;
+			start=to;
+			e=adjacent(*roads.getEdge(id),to);
+		}
+	}
+	return updated;
+}
 
 void RoadNetwork::recomputeAutoSignsForEdge(int edgeId)
 {

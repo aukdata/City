@@ -42,8 +42,9 @@ public:
 			const auto b = approachAt(network, edge, edge.nodeB);
 			if (options.generateArterialLaneLines)
 			{
-				appendSafeCenterLines(placements, network, edge, a, b);
-				appendLaneMarkings(placements,network,edge);
+				if (edge.laneMarkings) { placements.append(*edge.laneMarkings); }
+				else { appendSafeCenterLines(placements,network,edge,a,b); }
+				appendLaneZones(placements,edge);
 			}
 			if (options.generateEdgeCrosswalks)
 			{
@@ -54,6 +55,29 @@ public:
 
 		appendManualMarkings(placements, network.manualMarkings(), RoadMarkingScope::Edge, edge.id);
 		return placements;
+	}
+
+	/// @brief 生成・編集専用。走行方向と辺の登録方向が逆のときも同じ白い区間を引き継ぐ。
+	static Array<RoadMarkingPlacement> longitudinal(const RoadNetwork& network,const RoadEdge& edge,
+		double cumulative,bool reversed)
+	{
+		Array<RoadMarkingPlacement> result;
+		appendSafeCenterLines(result,network,edge,approachAt(network,edge,edge.nodeA),approachAt(network,edge,edge.nodeB));
+		for (auto& line : result)
+		{
+			if (line.boundaryType!=LineType::DashedWhite && line.boundaryType!=LineType::DashedWhiteThick) { continue; }
+			const bool auxiliary=line.boundaryType==LineType::DashedWhiteThick;
+			const bool urban=edge.roadType==RoadType::Arterial;
+			MarkingDash dash;
+			dash.stroke=auxiliary ? 3.f : urban ? (line.opposingTraffic ? 5.f : 6.f) : 8.f;
+			dash.gap=auxiliary ? 3.f : urban ? (line.opposingTraffic ? 5.f : 9.f) : 12.f;
+			const double period=dash.stroke+dash.gap;
+			const double start=reversed ? dash.stroke-(cumulative+edge.length) : cumulative;
+			dash.phase=static_cast<float>(start-Floor(start/period)*period);
+			line.shape=dash;
+		}
+		appendDropArrows(result,network,edge);
+		return result;
 	}
 
 	/// @brief A seam may only continue markings that actually reach both edge mouths.
@@ -356,40 +380,47 @@ private:
 		return arc;
 	}
 
-	/// @brief 車線単位の斜線帯と合流矢印。各矢印は独立した配置として上書き対象にする。
-	static void appendLaneMarkings(Array<RoadMarkingPlacement>& result,const RoadNetwork& network,const RoadEdge& edge)
+	/// @brief 車線自体が立入禁止部分・導流帯になっている区間。
+	static void appendLaneZones(Array<RoadMarkingPlacement>& result,const RoadEdge& edge)
 	{
-		if (edge.roadType!=RoadType::Expressway && edge.roadType!=RoadType::Arterial) { return; }
+		for (int i=0;i<static_cast<int>(edge.lanes.size());++i)
+		{
+			const auto& lane=edge.lanes[i];
+			if (lane.type!=LaneType::KeepOut && lane.type!=LaneType::TrafficIsland) { continue; }
+			RoadMarkingPlacement p;
+			p.edgeId=edge.id;
+			p.laneIndex=i;
+			p.kind=lane.type==LaneType::KeepOut ? RoadMarkingKind::KeepOut : RoadMarkingKind::ZebraZone;
+			p.arcOffset=edge.cutoffA;
+			p.length=edge.length-edge.cutoffB-edge.cutoffA;
+			if (p.length>0) { result << p; }
+		}
+	}
+
+	/// @brief 通常車線の減少だけを予告する。加速・減速車線の太破線には置かない。
+	static void appendDropArrows(Array<RoadMarkingPlacement>& result,const RoadNetwork& network,const RoadEdge& edge)
+	{
+		if (edge.lanes.size()<2 || isOverridden(network,RoadMarkingKind::LaneLine,RoadMarkingScope::Edge,edge.id)) { return; }
 		const float first=edge.cutoffA,last=edge.length-edge.cutoffB;
 		const float pitch=Clamp(edge.speedLimit*.25f,13.f,25.f);
-		const bool merges=edge.lanes.size()>=2 && !isOverridden(network,RoadMarkingKind::LaneLine,RoadMarkingScope::Edge,edge.id);
 		for (int i=0;i<static_cast<int>(edge.lanes.size());++i)
 		{
 			const auto& lane=edge.lanes[i];
 			RoadMarkingPlacement p;
 			p.edgeId=edge.id;
 			p.laneIndex=i;
-			if (lane.type==LaneType::KeepOut || lane.type==LaneType::TrafficIsland)
-			{
-				p.kind=lane.type==LaneType::KeepOut ? RoadMarkingKind::KeepOut : RoadMarkingKind::ZebraZone;
-				p.arcOffset=first;
-				p.length=last-first;
-				if (p.length>0) { result << p; }
-				continue;
-			}
-			if (!merges) { continue; }
-			const auto merge=LaneTaper::ahead(network,edge,i);
-			if (!merge) { continue; }
+			const auto drop=LaneTaper::ahead(network,edge,i);
+			if (!drop) { continue; }
 			const bool forward=lane.dir==LaneDir::Forward;
 			p.kind=RoadMarkingKind::DirectionArrow;
-			p.shape=MarkingForm::MergeArrow;
+			p.shape=MarkingForm::LaneDropArrow;
 			p.width=1.24f;
 			p.length=5.1f;
-			p.angleOffset=static_cast<float>(Math::Atan(.4)*merge->side);
+			p.angleOffset=static_cast<float>(Math::Atan(.4)*drop->side);
 			p.nodeEndId=forward ? edge.nodeB : edge.nodeA;
 			for (int k=0;k<3;++k)
 			{
-				const float distance=(k+.5f)*pitch-merge->distance;
+				const float distance=(k+.5f)*pitch-drop->distance;
 				p.arcOffset=forward ? last-distance : first+distance;
 				if (p.arcOffset-3.f<first || p.arcOffset+3.f>last) { continue; }
 				p.lateralCenter=lane.centerAt(p.arcOffset/edge.length);
@@ -470,8 +501,25 @@ private:
 			line.lateralEnd = boundary.b;
 			line.boundaryType = boundary.type;
 			line.opposingTraffic = center;
-			line.width = .15f;
-			placements << line;
+			line.width = boundary.type==LineType::DashedWhiteThick ? .45f : .15f;
+			// 幅 1m 未満の先端は外側線だけを残す。境界の終端は保存前に確定する。
+			if (!center && (boundary.type==LineType::DashedWhite || boundary.type==LineType::DashedWhiteThick))
+			{
+				float from=begin,to=end;
+				for (const auto& lane : edge.lanes)
+				{
+					const float wa=LaneTaper::width(lane,true),wb=LaneTaper::width(lane,false);
+					if (Min(wa,wb)>=1.f) { continue; }
+					const auto same=[&](float x,float y) { return Abs(boundary.a-x)<.01f && Abs(boundary.b-y)<.01f; };
+					if (!same(lane.offsetA_L,lane.offsetB_L) && !same(lane.offsetA_R,lane.offsetB_R)) { continue; }
+					if (Max(wa,wb)<=1.f) { to=from; break; }
+					const float tip=curve->totalLength*(1.f-wa)/(wb-wa);
+					if (wa<wb) { from=Max(from,tip); } else { to=Min(to,tip); }
+				}
+				line.arcOffset=from;
+				line.length=to-from;
+			}
+			if (line.length>.1f) { placements << line; }
 		}
 	}
 

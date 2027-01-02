@@ -225,7 +225,7 @@ struct NodeMarkingZone
 enum class MarkingForm : uint8
 {
 	Standard,
-	MergeArrow,       ///< 車線減少前の傾いた直線矢印
+	LaneDropArrow,    ///< 通常車線の減少を予告する傾いた直線矢印（加速車線には置かない）
 	StopWithNotice,   ///< 停止線と手前の「止まれ」
 	DiagonalCrossing, ///< 横断口を結ぶ斜め横断
 	Joint,            ///< 断面の変化に合わせてつなぐ区画線
@@ -233,6 +233,12 @@ enum class MarkingForm : uint8
 	StreetGuidance,   ///< 旋回軌跡と横断口で決まる交差点内の誘導標示
 	RampEnd,          ///< ランプ端の舗装に合わせる外側線
 	FacilityStroke,   ///< 施設原点からの縦横距離、長さ、幅、角度で指定する線分
+};
+
+/// @brief エッジ始点を基準とする破線。phase は道路列の累積弧長を周期で割った余り [m]。
+struct MarkingDash
+{
+	float stroke=0, gap=0, phase=0;
 };
 
 /// @brief 道路・交差点・高速道路施設で共用する標示の配置。
@@ -258,7 +264,7 @@ struct RoadMarkingPlacement
 	bool opposingTraffic = false;          ///< 対向車線を分ける境界か
 	int laneIndex = -1;                    ///< 矢印が示す流入車線
 	/// @brief 曲線・導流帯は端点と境界参照を保持し、描画時に舗装に合わせる。
-	std::variant<MarkingForm,NodeMarkingLine,NodeMarkingZone> shape = MarkingForm::Standard;
+	std::variant<MarkingForm,MarkingDash,NodeMarkingLine,NodeMarkingZone> shape = MarkingForm::Standard;
 	bool hasForm(MarkingForm form) const
 	{
 		const auto* value=std::get_if<MarkingForm>(&shape);
@@ -522,6 +528,8 @@ struct RoadEdge
 	Array<TempOp>        tempOps;
 	Array<PlannedChange> planned;
 	Array<Array<int>>    laneVehicles;      ///< 車線ごとの vehicleId リスト
+	/// @brief 生成・道路編集で確定した縦断標示。破線の続く道路・車線増減のある道路だけ保持する。
+	std::shared_ptr<const Array<RoadMarkingPlacement>> laneMarkings;
 	Array<RoadSignPlacement> signs;         ///< 標識配置（plan/07_road_lane_spec.md §11）
 	/// @note 案内標識（GuideSignPlacement）は RoadNetwork::m_guideSigns で集中管理し、
 	///   parentEdgeId で紐付ける（plan/21_guide_sign_spec.md）
