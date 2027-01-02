@@ -1101,14 +1101,34 @@ void registerRoadIntegrityTests(TestRunner& runner)
 	{
 		RoadNetwork network;
 		const int center=network.addNode({0,0,0});Array<int> branches;
-		for (const Vec3 end : {Vec3{-180,0,0},Vec3{180,0,0},Vec3{165,0,50}})
+		for (const Vec3 end : {Vec3{-260,0,0},Vec3{260,0,0},Vec3{248,0,75}})
 		{
 			const int node=network.addNode(end);
 			branches << *network.addEdge(center,node,end/3,end*2/3,RoadType::Arterial,2);
 		}
+		// The two strips are shifted into the wedge without changing their nominal widths.
+		for (const auto [index,shift] : {std::pair{1,-3.f},std::pair{2,3.f}})
+		{
+			auto* edge=network.getEdge(branches[index]);
+			for (auto& part : edge->parts)
+			{
+				part.offsetA_L+=shift; part.offsetA_R+=shift;
+				part.offsetB_L+=shift; part.offsetB_R+=shift;
+			}
+		}
+		network.rebuildNodeConnectivity(center,center);
 		const auto* a=network.getEdge(branches[1]);const auto* b=network.getEdge(branches[2]);
 		const Vec3 mouthA=network.getBezier(a->id)->positionAt(a->cutoffA),mouthB=network.getBezier(b->id)->positionAt(b->cutoffA);
-		context.expect(mouthA.distanceFrom(mouthB)>a->totalWidth(),U"Full-width road strips start after the acute fork separates");
+		const auto axis=(mouthB-mouthA).xz().normalized();
+		const auto outer=[&](const RoadEdge& edge,Vec3 center,Vec2 direction)
+		{
+			const auto curve=network.getBezier(edge.id);
+			const Vec2 right=tangentToRight(curve->tangentAt(edge.cutoffA)).xz();
+			const auto [left,far]=edge.structuralSpanAt(edge.cutoffA/curve->totalLength);
+			return center.xz().dot(direction)+Max(left*right.dot(direction),far*right.dot(direction));
+		};
+		context.expect(-outer(*b,mouthB,-axis)-outer(*a,mouthA,axis)>.5,
+			U"Shifted road and sidewalk envelopes are separate at both cut mouths (clearance={:.2f}, cuts={:.2f}/{:.2f})"_fmt(-outer(*b,mouthB,-axis)-outer(*a,mouthA,axis),a->cutoffA,b->cutoffA));
 	});
 	runner.add(U"RoadIntegrity.SplitRetainsRoadObjects", [](TestContext& context)
 	{

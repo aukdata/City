@@ -375,7 +375,8 @@ void RoadNetwork::updateNodeCutoffs(int nodeId)
 		{
 			const auto* a=getEdge(node->attachments[i].edgeId);
 			const auto* b=getEdge(node->attachments[j].edgeId);
-			if (!a || !b) continue;
+			if (!a || !b || !a->hasRoadLanes() || !b->hasRoadLanes()
+				|| a->hasRailLanes() || b->hasRailLanes() || RoadGeometry::isGreenway(*a) || RoadGeometry::isGreenway(*b)) { continue; }
 			Vec3 da=(a->nodeA==nodeId?a->ctrlA:a->ctrlB)-node->position;
 			Vec3 db=(b->nodeA==nodeId?b->ctrlA:b->ctrlB)-node->position;
 			da.y=0;db.y=0;
@@ -388,13 +389,25 @@ void RoadNetwork::updateNodeCutoffs(int nodeId)
 			if (!first || !second) continue;
 			const float limit=Min(160.0f,Min(a->length,b->length)*.4f);
 			float separation=Min(limit,static_cast<float>(envelope/(2*sineHalf)+2.0));
-			// Curved arms can keep nearly the same tangent well past the node.
-			// Verify their actual mouth positions instead of trusting that tangent alone.
+			// Use the actual outer endpoints of each mouth. Centre distance alone
+			// misses asymmetric sidewalks and carriageways shifted toward the wedge.
+			const auto mouth=[&](const RoadEdge& edge,const CubicBezier& curve,float distance)
+			{
+				const float arc=edge.nodeA==nodeId ? distance : curve.totalLength-distance;
+				const Vec3 center=curve.positionAt(arc);
+				const Vec3 right=tangentToRight(curve.tangentAt(arc));
+				const auto [leftOffset,rightOffset]=edge.structuralSpanAt(arc/curve.totalLength);
+				return std::array<Vec2,3>{center.xz(),(center+right*leftOffset).xz(),(center+right*rightOffset).xz()};
+			};
 			for (;separation<limit;separation+=2.0f)
 			{
-				const Vec3 pa=first->positionAt(a->nodeA==nodeId?separation:first->totalLength-separation);
-				const Vec3 pb=second->positionAt(b->nodeA==nodeId?separation:second->totalLength-separation);
-				if (Vec2{pa.x-pb.x,pa.z-pb.z}.length()>=envelope+1.0) break;
+				const auto pa=mouth(*a,*first,separation),pb=mouth(*b,*second,separation);
+				const Vec2 delta=pb[0]-pa[0];
+				if (delta.lengthSq()<1e-6) { continue; }
+				const Vec2 axis=delta.normalized();
+				const double aOuter=Max((pa[1]-pa[0]).dot(axis),(pa[2]-pa[0]).dot(axis));
+				const double bOuter=Max((pb[0]-pb[1]).dot(axis),(pb[0]-pb[2]).dot(axis));
+				if (delta.length()>=aOuter+bOuter+1.0) { break; }
 			}
 			const float pairCutoff=Min(separation,limit);
 			armCutoffs[i]=Max(armCutoffs[i],pairCutoff);
