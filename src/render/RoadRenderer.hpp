@@ -242,6 +242,10 @@ private:
 	/// @brief 周囲の高架と取付部を考慮した防護柵・法面計画。
 	MountainRoadGeometry::GuardRail roadsidePlan(const RoadNetwork& network, const World& world, const RoadEdge& edge) const;
 
+	/// @brief 両側の壁が連続する端だけ、隣の辺と同一の接合点を共有する。
+	using BarrierEnds=std::array<Optional<Vec3>,2>;
+	static BarrierEnds barrierEnds(const RoadNetwork& network,const RoadEdge& edge,const CubicBezier& curve,const World& world);
+
 	struct DetailInput
 	{
 		RoadEdge edge; CubicBezier curve; HeightSnapshot heights;
@@ -251,6 +255,7 @@ private:
 		float marginA,marginB;
 		MountainRoadGeometry::GuardRail guardRail;
 		Array<PoleLink> wires;
+		BarrierEnds barrier;
 		Array<Vec2> loweredWalks; ///< 排水桝の設置から除く切下げ範囲（弧長の始点と終点）。
 	};
 	struct DetailResult { Array<LaneLineMeshData> furniture; Array<SignDraw> signs; Array<GuideSignMeshData> guides; double milliseconds=0; };
@@ -271,7 +276,7 @@ private:
 	static GuideSignDraw uploadGuideSign(const GuideSignMeshData& data);
 	void uploadCompletedDetails();
 	static Array<LaneLineMeshData> buildFurnitureMeshData(const RoadEdge& edge,const CubicBezier& curve,const HeightSnapshot& heights,const MountainRoadGeometry::GuardRail& guardRail,float marginA,float marginB,const Array<PoleLink>& wires,
-		const Array<Vec2>& loweredWalks);
+		const BarrierEnds& barrier,const Array<Vec2>& loweredWalks);
 	static Array<SignDraw> buildSnapshotSigns(const DetailInput& input);
 	static Array<GuideSignMeshData> buildSnapshotGuides(const DetailInput& input);
 

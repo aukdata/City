@@ -124,11 +124,47 @@ Array<RoadRenderer::PoleLink> RoadRenderer::junctionWires(const RoadNetwork& net
 	return links;
 }
 
+/// @brief 継ぎ目の両側の壁芯を照合する。分合流、坑口、反対側の壁、段差はつながない。
+RoadRenderer::BarrierEnds RoadRenderer::barrierEnds(const RoadNetwork& network,const RoadEdge& edge,
+	const CubicBezier& curve,const World& world)
+{
+	BarrierEnds result{};
+	if (edge.roadType!=RoadType::Expressway || edge.tunnel) { return result; }
+	const auto point=[&](const RoadEdge& road,const CubicBezier& bez,bool atA)->Optional<Vec3>
+	{
+		for (const auto& part : road.parts)
+		{
+			if (part.build!=BuildState::Built || part.defId!=U"expressway_noise_barrier") { continue; }
+			const float offset=atA ? (part.offsetA_L+part.offsetA_R)*.5f : (part.offsetB_L+part.offsetB_R)*.5f;
+			const float s=atA ? 0.f : bez.totalLength;
+			const Vec3 pos=bez.positionAt(s);
+			auto anchor=pos+tangentToRight(bez.tangentAt(s))*offset;
+			anchor.y=RoadGeometry::furnitureBaseY(road,pos,world.sampleHeight(static_cast<float>(anchor.x),static_cast<float>(anchor.z)));
+			return anchor;
+		}
+		return none;
+	};
+	for (int i=0;i<2;++i)
+	{
+		const auto a=point(edge,curve,i==0);
+		if (!a) { continue; }
+		const auto* node=network.getNode(i==0 ? edge.nodeA : edge.nodeB);
+		if (!node || node->attachments.size()!=2 || node->transition!=NodeTransition::Blend) { continue; }
+		const auto* other=network.getEdge(node->attachments[node->attachments[0].edgeId==edge.id ? 1 : 0].edgeId);
+		if (!other || other->roadType!=edge.roadType || other->tunnel) { continue; }
+		const auto bez=network.getBezier(other->id);
+		if (!bez) { continue; }
+		const auto b=point(*other,*bez,other->nodeA==node->id);
+		if (b && Abs(a->y-b->y)<.35 && a->xz().distanceFromSq(b->xz())<1.) { result[i]=(*a+*b)*.5; }
+	}
+	return result;
+}
+
 Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 	const RoadEdge& edge, const CubicBezier& bezier,
 	const HeightSnapshot& world,
 	const MountainRoadGeometry::GuardRail& guardRail,
-	float marginA, float marginB,const Array<PoleLink>& wires, const Array<Vec2>& loweredWalks)
+	float marginA, float marginB,const Array<PoleLink>& wires,const BarrierEnds& barrier,const Array<Vec2>& loweredWalks)
 {
 	StripRange range;
 	if (!calcStripRange(bezier.totalLength, marginA, marginB, range)) return {};
@@ -212,6 +248,55 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 		float jitter = part.repeatJitter;
 		spacing = Max(spacing, 4.0f);
 		jitter = Max(jitter, 0.0f);
+		if (part.defId==U"expressway_noise_barrier")
+		{
+			// 壁は点状の反復設備と異なり、余りを全パネルに配分して両端を厳密に合わせる。
+			const float first=barrier[0] ? 0.f : range.sStart;
+			const float last=barrier[1] ? bezier.totalLength : range.sEnd;
+			const int count=Max(1,static_cast<int>(Round((last-first)/spacing)));
+			const float height=GenerationSettings::get().expressway_noiseBarrierHeight;
+			const auto anchor=[&](int i,float arc)
+			{
+				if (!i && barrier[0]) { return *barrier[0]; }
+				if (i==count && barrier[1]) { return *barrier[1]; }
+				const Vec3 pos=bezier.positionAt(arc);
+				const float t=arc/bezier.totalLength;
+				const float side=Math::Lerp(part.offsetA_L+part.offsetA_R,part.offsetB_L+part.offsetB_R,t)*.5f;
+				auto base=pos+tangentToRight(bezier.tangentAt(arc))*side;
+				base.y=RoadGeometry::furnitureBaseY(edge,pos,world.sampleHeight(static_cast<float>(base.x),static_cast<float>(base.z)));
+				return base;
+			};
+			Vec3 a=anchor(0,first);
+			float previous=first;
+			for (int i=1;i<=count;++i)
+			{
+				const float arc=Math::Lerp(first,last,static_cast<float>(i)/count);
+				const Vec3 b=anchor(i,arc);
+				const Vec2 delta=(b-a).xz();
+				if (delta.lengthSq()>.001 && RoadEnvironment::outdoorSpan(world,bezier,previous,arc,edge.useElevation || edge.tunnel))
+				{
+					const float angle=static_cast<float>(Atan2(delta.y,delta.x));
+					const auto panel=[&](MeshData& mesh,float y,float h,float depth)
+					{
+						const auto start=mesh.vertices.size();
+						appendOrientedBox(mesh,(a+b)*.5+Vec3{0,y,0},Float3{static_cast<float>(delta.length())+.02f,h,depth},angle);
+						for (size_t j=start;j<mesh.vertices.size();++j)
+						{
+							auto& v=mesh.vertices[j].pos;
+							v.y+=static_cast<float>((b.y-a.y)*((Vec2{v.x,v.z}-a.xz()).dot(delta)/delta.lengthSq()-.5));
+						}
+					};
+					panel(barrierMd,height*.32f,height*.64f,.12f);
+					panel(barrierGlassMd,height*.82f,height*.36f,.05f);
+					const auto post=[&](Vec3 v) { appendOrientedBox(markerMd,v+Vec3{0,height*.5,0},Float3{.15f,height+.05f,.18f},angle); };
+					post(a);
+					if (i==count && !barrier[1]) { post(b); }
+				}
+				previous=arc;
+				a=b;
+			}
+			continue;
+		}
 		const float objectHalfDepth = (part.type == RoadPartType::UtilityPole) ? 0.12f : 0.35f;
 		const float sStart = range.sStart + spacing * 0.5f;
 		const float sEnd = range.sEnd - spacing * 0.25f;
@@ -324,15 +409,6 @@ Array<RoadRenderer::LaneLineMeshData> RoadRenderer::buildFurnitureMeshData(
 				// 中央分離帯の防眩板。進行方向に対して斜めに立つ細い緑の羽板。
 				appendOrientedBox(guideGreenMd, Vec3{ anchorX, groundY + 1.18, anchorZ }, Float3{ 0.16f, 0.6f, 0.025f }, yaw + 0.35f);
 				appendOrientedBox(markerMd, Vec3{ anchorX, groundY + 0.82, anchorZ }, Float3{ 0.05f, 0.12f, 0.05f }, yaw);
-			}
-			else if (part.defId == U"expressway_noise_barrier")
-			{
-				// 遮音壁: H 形鋼の支柱と、下部の吸音板・上部の透光板。
-				const float height = GenerationSettings::get().expressway_noiseBarrierHeight;
-				const float panel = spacing;
-				appendOrientedBox(barrierMd, Vec3{ anchorX, groundY + height * .32, anchorZ }, Float3{ panel, height * .64f, 0.12f }, yaw);
-				appendOrientedBox(barrierGlassMd, Vec3{ anchorX, groundY + height * .82, anchorZ }, Float3{ panel, height * .36f, 0.05f }, yaw);
-				appendOrientedBox(markerMd, Vec3{ anchorX - tangent.x * panel * .5, groundY + height * .5, anchorZ - tangent.y * panel * .5 }, Float3{ 0.15f, height + 0.05f, 0.18f }, yaw);
 			}
 			else if (part.defId == U"expressway_light")
 			{
@@ -489,7 +565,7 @@ Array<RoadRenderer::LaneLineBatch> RoadRenderer::buildStreetFurnitureBatches(con
 	for(const auto p:{curve.p0,curve.p1,curve.p2,curve.p3}) { lower.x=Min(lower.x,p.x);lower.y=Min(lower.y,p.z);upper.x=Max(upper.x,p.x);upper.y=Max(upper.y,p.z); }
 	HeightSnapshot heights{world,RectF{lower,upper-lower}.stretched(equipmentPadding(edge))};
 	Array<LaneLineBatch> batches;
-	for(auto& data:buildFurnitureMeshData(resolved,curve,heights,roadsidePlan(network, world, edge),marginA,marginB,junctionWires(network,edge,curve,world),
+	for(auto& data:buildFurnitureMeshData(resolved,curve,heights,roadsidePlan(network, world, edge),marginA,marginB,junctionWires(network,edge,curve,world),barrierEnds(network,edge,curve,world),
 		CrosswalkSurface::drainExclusions(network, edge, curve))) { batches << LaneLineBatch{data.color,data.mesh,data.cable,std::move(data.lamps)}; }
 	return batches;
 }

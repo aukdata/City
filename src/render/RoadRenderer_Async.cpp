@@ -50,7 +50,7 @@ Optional<RoadRenderer::DetailInput> RoadRenderer::makeDetailInput(const RoadEdge
 	DetailInput input{edge, *curve, HeightSnapshot{world, RectF{lower, upper - lower}.stretched(padding)},
 		signSites(network, edge, *curve), std::move(guides),
 		RoadSign::poleMetadata(), GuideSign::poleMetadata(), marginA, marginB,
-		roadsidePlan(network, world, edge),junctionWires(network,edge,*curve,world),
+		roadsidePlan(network, world, edge),junctionWires(network,edge,*curve,world),barrierEnds(network,edge,*curve,world),
 		CrosswalkSurface::drainExclusions(network, edge, *curve)};
 	for (auto& part : input.edge.parts)
 	{
@@ -66,7 +66,7 @@ RoadRenderer::DetailResult RoadRenderer::buildDetails(const DetailInput& input)
 {
 	const Stopwatch timer{StartImmediately::Yes};
 	DetailResult result;
-	for (auto& data : buildFurnitureMeshData(input.edge, input.curve, input.heights, input.guardRail, input.marginA, input.marginB,input.wires,input.loweredWalks))
+	for (auto& data : buildFurnitureMeshData(input.edge, input.curve, input.heights, input.guardRail, input.marginA, input.marginB,input.wires,input.barrier,input.loweredWalks))
 	{
 		for (auto& slice : MeshUploadSlices::split(std::move(data.mesh)))
 		{
