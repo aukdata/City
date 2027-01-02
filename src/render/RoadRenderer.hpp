@@ -174,6 +174,13 @@ public:
 		Array<Float4> lamps;
 		std::shared_ptr<const MeshData> source; ///< 区画ごとにまとめて描く時の材料。電線は別のシェーダなので持たない
 	};
+	/// @brief エッジ単位の道路標示を統合生成する
+	Array<LaneLineBatch> buildEdgeRoadMarkingBatches(const RoadNetwork& network, const RoadEdge& edge, const CubicBezier& bezier,
+	                                                    const World& world, float marginA, float marginB) const;
+
+	/// @brief ノード単位の道路標示を統合生成する
+	Array<LaneLineBatch> buildNodeRoadMarkingBatches(const RoadNetwork& network, int nodeId, const World& world, bool isClose) const;
+
 	/// @brief CPU-only equipment geometry, safe to construct on workers.
 	struct LaneLineMeshData { ColorF color; MeshData mesh; bool cable=false; Array<Float4> lamps; };
 	void setAsyncDetails(bool enabled) { m_asyncDetails=enabled; }
@@ -484,13 +491,6 @@ private:
 	/// @brief canonical 配置配列からノード道路標示を描画バッチへ変換する
 	Array<LaneLineBatch> buildNodeRoadMarkingsFromPlacements(const RoadNetwork& network, int nodeId, const World& world,
 	                                                         const Array<RoadMarkingPlacement>& placements) const;
-
-	/// @brief エッジ単位の道路標示を統合生成する
-	Array<LaneLineBatch> buildEdgeRoadMarkingBatches(const RoadNetwork& network, const RoadEdge& edge, const CubicBezier& bezier,
-	                                                    const World& world, float marginA, float marginB) const;
-
-	/// @brief ノード単位の道路標示を統合生成する
-	Array<LaneLineBatch> buildNodeRoadMarkingBatches(const RoadNetwork& network, int nodeId, const World& world, bool isClose) const;
 
 	/// @brief ノードキャップの輪郭線分を生成する（全エッジ対象、ワイヤーフレーム B パス用）
 	/// @return 線分の始点・終点ペア配列（Y は cap 面より 0.015 上げて Z ファイト回避）

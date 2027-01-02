@@ -2,6 +2,7 @@
 #include "GameScene.hpp"
 #include "../world/ZoneGrid.hpp"
 #include "../road/JunctionGeometry.hpp"
+#include "../ui/RoadInspectorEdit.hpp"
 
 using ZoneGrid::worldToZoneCell;
 using ZoneGrid::cellCenterXZ;
@@ -460,10 +461,11 @@ void GameScene::updateStreamingBenchmark()
 void GameScene::updateCaptureCityRenders()
 {
 	// --capture-city --rest-areas は通常生成した上下線を走らせ、同じ敷地を時系列で追う。
+	static const bool inspectorReview=System::GetCommandLineArgs().contains(U"--inspector-preview") && System::GetCommandLineArgs().contains(U"--new") && getData().captureCityRenders;
 	static const bool laneReview=System::GetCommandLineArgs().contains(U"--lane-transitions") && !getData().captureRoadRenders;
 	static const bool restReview=laneReview || (System::GetCommandLineArgs().contains(U"--rest-areas") && !getData().captureRoadRenders);
 	if (restReview && m_captureIndex==0) { m_captureIndex=laneReview ? 40 : 38; }
-	const int kCaptureCount = getData().captureRoadRenders ? 6 : (laneReview ? 48 : restReview ? 60 : 40);
+	const int kCaptureCount = inspectorReview ? 6 : getData().captureRoadRenders ? 6 : (laneReview ? 48 : restReview ? 60 : 40);
 	const int warmupFrames = m_captureIndex == 22 ? 240 : 80;
 
 	m_clock.speed = TimeSpeed::Paused;
@@ -505,7 +507,40 @@ void GameScene::updateCaptureCityRenders()
 		const Vec3 intersectionF = captureIntersectionPoint(focus, 5);
 		const Vec3 fringeFocus = captureRuralFringePoint(focus);
 		const Vec3 coastalFocus = captureCoastalBufferPoint(focus);
-		if (getData().captureRoadRenders)
+		if (inspectorReview)
+		{
+			if (m_captureIndex==0)
+			{
+				double best=Math::Inf;
+				for (const auto& n : m_network.nodes())
+				{
+					if (n.id<0 || n.attachments.size()!=4 || !n.signalPlacement || n.laneConnections.size()<8) { continue; }
+					const auto* e=std::as_const(m_network).getEdge(n.attachments.front().edgeId);
+					if (!e || e->roadType!=RoadType::Arterial || e->lanes.size()<4) { continue; }
+					auto copy=*e;
+					if (!RoadInspectorEdit::resizeCarriageway(copy,.5f)) { continue; }
+					const auto distance=focus.distanceFromSq(n.position);
+					if (distance>=best) { continue; }
+					best=distance;
+					selectNode(n.id);
+				}
+				if (!selectedNodeId()) { DBG_LOG(U"[WidthPreview] no suitable junction"); System::Exit(); return; }
+				const auto* node=m_network.getNode(*selectedNodeId());
+				m_panelManager.show(U"node_info",U"交差点 #{}"_fmt(node->id),panelRightPos(U"node_info"));
+				m_camera.setCaptureState(node->position,113.f,static_cast<float>(-30_deg),static_cast<float>(67_deg));
+			}
+			if (m_captureIndex==1 || m_captureIndex==3) { m_widthAction=WidthAction::Wider; }
+			if (m_captureIndex==2) { m_widthAction=WidthAction::Cancel; }
+			if (m_captureIndex==4) { m_widthAction=WidthAction::Apply; }
+			if (m_captureIndex==5 && selectedNodeId())
+			{
+				const auto* node=m_network.getNode(*selectedNodeId());
+				selectEdge(node->attachments.front().edgeId);
+				m_panelManager.hide(U"node_info");
+				m_panelManager.show(U"edge_info",U"道路 #{}"_fmt(*selectedEdgeId()),panelRightPos(U"edge_info"));
+			}
+		}
+		else if (getData().captureRoadRenders)
 		{
 			const Vec3 roadFocus = captureIntersectionPoint(focus, m_captureIndex / 2);
 			const bool overhead = (m_captureIndex % 2) != 0;
@@ -983,7 +1018,8 @@ void GameScene::updateCaptureCityRenders()
 	{
 		const FilePath directory=U"Screenshot/"+getData().captureFolder;
 		FileSystem::CreateDirectories(directory);
-		const String name=laneReview && m_captureIndex>=46 ? String{m_captureIndex==46 ? U"wall.png" : U"lane_drop.png"}
+		const String name=inspectorReview ? U"width_{}.png"_fmt(m_captureIndex)
+			: laneReview && m_captureIndex>=46 ? String{m_captureIndex==46 ? U"wall.png" : U"lane_drop.png"}
 			: laneReview && m_captureIndex>=44 ? String{m_captureIndex==44 ? U"full_merge.png" : U"gate.png"}
 			: laneReview && m_captureIndex>=42 ? String{m_captureIndex==42 ? U"merge.png" : U"exit.png"}
 			: m_captureIndex<40 ? captureFileName(m_captureIndex)

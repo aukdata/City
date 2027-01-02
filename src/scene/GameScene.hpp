@@ -334,8 +334,8 @@ private:
 	}
 	Optional<int> selectedRouteId() const { return m_selectedRouteId; }
 	Optional<int> selectedRoadPlanId() const { return m_selectedRoadPlanId; }
-	void selectEdge(int id)   { m_selectedBuilding=none; m_selectedLandParcel=none; m_landParcelOutline=Mesh{}; m_panelManager.hide(U"land_info"); m_selection = { SelectionKind::Edge, id }; }
-	void selectNode(int id)   { m_selectedBuilding=none; m_selectedLandParcel=none; m_landParcelOutline=Mesh{}; m_panelManager.hide(U"land_info"); m_selection = { SelectionKind::Node, id }; }
+	void selectEdge(int id)   { m_widthPreview.reset(); m_selectedBuilding=none; m_selectedLandParcel=none; m_landParcelOutline=Mesh{}; m_panelManager.hide(U"land_info"); m_selection = { SelectionKind::Edge, id }; }
+	void selectNode(int id)   { m_widthPreview.reset(); m_selectedBuilding=none; m_selectedLandParcel=none; m_landParcelOutline=Mesh{}; m_panelManager.hide(U"land_info"); m_selection = { SelectionKind::Node, id }; }
 	void selectGuideSign(int id) { m_selectedBuilding=none; m_selectedLandParcel=none; m_landParcelOutline=Mesh{}; m_panelManager.hide(U"land_info"); m_selection = { SelectionKind::GuideSign, id }; }
 	void selectSignal(int nodeId) { m_selectedBuilding=none; m_selectedLandParcel=none; m_landParcelOutline=Mesh{}; m_panelManager.hide(U"land_info"); m_selection = { SelectionKind::Signal, nodeId }; }
 	void selectBuilding(BuildingRef ref) { m_selectedBuilding=none; m_selectedLandParcel=none; m_landParcelOutline=Mesh{}; m_panelManager.hide(U"land_info"); m_selection = { SelectionKind::Building, 0 }; m_selectedBuilding = ref; }
@@ -343,6 +343,7 @@ private:
 	void selectRoadPlan(int id) { m_selectedRoadPlanId = id; }
 	void clearSelection()
 	{
+		m_widthPreview.reset();
 		m_trackingTrain = false;
 		m_stationSelectionMeshes.clear();
 		m_panelManager.hide(U"rail_info");
@@ -537,6 +538,7 @@ private:
 	/// @brief RoadNetwork 変更後に SimGraph を差分更新して通知する
 	void notifyNetworkChanged(const NetworkChangeContext& context)
 	{
+		m_widthPreview.reset();
 		m_trainNetwork.synchronize();
 		m_pedestrianManager.invalidate();
 		Stopwatch step{ StartImmediately::Yes };
@@ -690,6 +692,12 @@ private:
 
 	// ---- パネル描画 (GameScene_Panels.cpp) ----
 	void drawEdgePanel();
+	/// @brief 道路・交差点の両パネルから開く車道幅の下書き。
+	struct WidthPreview;
+	std::shared_ptr<WidthPreview> m_widthPreview;
+	enum class WidthAction { None, Wider, Apply, Cancel };
+	WidthAction m_widthAction=WidthAction::None;
+	void drawWidthPreview(int edgeId,int nodeId,int& y,int width);
 	void drawDrawTemplatePanel();
 	/// @brief 着工操作とパネル表示に共通の道路計画・資金の状態を取得する。
 	RoadPlanToolbar::State roadPlanToolbarState() const;

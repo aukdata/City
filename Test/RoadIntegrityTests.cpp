@@ -198,6 +198,46 @@ void registerRoadIntegrityTests(TestRunner& runner)
 		context.expectNear(graph.getEdge(unrelatedId)->speedLimit, 50, .001, U"The unrelated simulation speed is preserved");
 	});
 
+	runner.add(U"RoadIntegrity.InspectorWidthPreview", [](TestContext& context)
+	{
+		RoadNetwork roads;
+		const int id=addRoad(roads,{0,0,0},{35,0,0},{69,0,0},{103,0,0});
+		const int joint=roads.getEdge(id)->nodeB;
+		const int next=*roads.addEdge(joint,roads.addNode({220,0,0}),{141,0,0},{181,0,0},RoadType::Arterial,4);
+		roads.getEdge(next)->edgeState=EdgeState::Open;
+		roads.rebuildNodeConnectivity(joint,joint);
+		const auto width=[&](const RoadNetwork& net) { return RoadGeometry::roadbedRangeAt(*net.getEdge(id),.5f).width(); };
+		const float old=width(roads);
+		RoadNetwork draft=roads;
+		auto& edited=*draft.getEdge(id);
+		context.expect(RoadInspectorEdit::resizeCarriageway(edited,.5f),U"Ordinary street width is editable");
+		draft.rebuildNodeConnectivity(edited.nodeA,edited.nodeB);
+		draft.rebuildLaneMarkings({joint});
+		context.expect(width(roads)==old && Abs(width(draft)-old-.5f)<.001f,U"A preview cannot change the live pavement");
+		auto& live=*roads.getEdge(id);
+		live.lanes=edited.lanes;
+		live.parts=edited.parts;
+		roads.rebuildNodeConnectivity(live.nodeA,live.nodeB);
+		roads.rebuildLaneMarkings({joint});
+		const auto& expected=draft.getNode(joint)->laneConnections;
+		const FilePath path=U"TestResults/width_preview.bin";
+		RoadNetwork saved;
+		if (!RoadBinary::writeGlobal(path,roads) || !RoadBinary::readGlobal(path,saved,true) || !saved.getNode(joint) || !saved.getEdge(id))
+		{
+			context.expect(false,U"Applied width can be reloaded"); return;
+		}
+		const auto& actual=saved.getNode(joint)->laneConnections;
+		context.expect(width(saved)==width(draft) && !expected.isEmpty() && actual.size()==expected.size() &&
+			expected.all([&](const auto& a)
+			{
+				return actual.any([&](const auto& b)
+				{
+					return a.id==b.id && a.fromLaneIndex==b.fromLaneIndex && a.toLaneIndex==b.toLaneIndex
+						&& a.path.p0.distanceFrom(b.path.p0)<.01 && a.path.p3.distanceFrom(b.path.p3)<.01;
+				});
+			}),U"The preview and reopened junction have the same lane endpoints");
+	});
+
 	runner.add(U"RoadIntegrity.InspectorLaneEditsRefreshSimulation", [](TestContext& context)
 	{
 		RoadNetwork network;

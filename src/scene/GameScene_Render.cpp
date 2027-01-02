@@ -381,6 +381,11 @@ void GameScene::renderWorld()
 		renderSelectionOutline();
 		render2DUI();
 	}
+	else if (getData().captureCityRenders && System::GetCommandLineArgs().contains(U"--inspector-preview"))
+	{
+		if (selectedNodeId()) { m_panelManager.drawBackground(U"node_info"); drawNodePanel(); }
+		if (selectedEdgeId()) { m_panelManager.drawBackground(U"edge_info"); drawEdgePanel(); }
+	}
 	lap(m_renderTimings.ui);
 	m_renderTimings.total = swTotal.msF();
 	if(m_renderTimings.total>40) { DBG_LOG(U"[RenderCost] total={:.2f} pre3D={:.2f} train={:.2f} vehicle={:.2f} pedestrian={:.2f} debug={:.2f} zone={:.2f} flush={:.2f} resolve={:.2f} screen={:.2f} ui={:.2f} place={:.2f} hudStats={:.2f} hudDraw={:.2f} minimap={:.2f} panels={:.2f}"_fmt(m_renderTimings.total,m_renderTimings.pre3D,m_renderTimings.train,m_renderTimings.vehicle,m_renderTimings.pedestrian,m_renderTimings.debug,m_renderTimings.zone,m_renderTimings.flush,m_renderTimings.resolve,m_renderTimings.screen,m_renderTimings.ui,m_renderTimings.uiPlaceNames,m_renderTimings.hudStats,m_renderTimings.hudDraw,m_renderTimings.uiMinimap,m_renderTimings.uiPanels)); }
