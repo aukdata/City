@@ -1,4 +1,4 @@
-//-----------------------------------------------
+﻿//-----------------------------------------------
 //
 //	This file is part of the Siv3D Engine.
 //
@@ -680,8 +680,15 @@ float4 cultivatedSurface(s3d::PSInput input,bool paddy)
 	float3 albedo;
 	if (paddy)
 	{
-		float along=cos(uv.y/.30*6.2831853);
-		float rice=crop*smoothstep(-.25,.65,along);
+		// 株間は保ちつつ、株の中心・葉の広がりを少しずつ変える。
+		float2 cell=float2(phase,uv.y/spacing);
+		cell.y+=.16*fmod(floor(cell.x+.5)+1024,2);
+		float2 row=floor(cell+.5);
+		float plant=hash21(row+parcel);
+		float2 local=cell-row-float2(plant-.5,hash21(row.yx+parcel+7)-.5)*.19;
+		float spread=lerp(.26,.43,crop1)*lerp(.85,1.15,plant);
+		float blades=cos(atan2(local.y,local.x)*5+plant*6.28);
+		float rice=1-smoothstep(spread*.32,spread,length(local)*(1+.22*blades));
 		float3 water=float3(.045,.068,.052)+sin(uv.y*2.4+sin(uv.x*.7))*.004;
 		float fresnel=pow(1-saturate(dot(normalize(g_eyePosition-input.worldPosition),normalize(input.normal))),4);
 		water=lerp(water,float3(.23,.29,.31),fresnel*.65);
@@ -691,8 +698,8 @@ float4 cultivatedSurface(s3d::PSInput input,bool paddy)
 		riceGreen=lerp(riceGreen,ripe,smoothstep(.75,.95,crop2)*.8);
 		riceGreen*=lerp(.88,1.12,variation);
 		// 田植え直後の区画は水面が多く見える。
-		float cover=lerp(.82,.55,step(.9,crop2));
-		albedo=lerp(water,riceGreen,lerp(cover,saturate(rice*.6+.45),resolved));
+		float cover=lerp(.92,.55,step(.9,crop2));
+		albedo=lerp(water,riceGreen,lerp(cover,saturate(rice*.74+lerp(.52,.20,step(.9,crop2))),resolved));
 	}
 	else
 	{
