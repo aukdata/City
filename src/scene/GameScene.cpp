@@ -171,6 +171,7 @@ void GameScene::applyPendingSettings()
 }
 
 void GameScene::update()
+try
 {
 	const Stopwatch updateTime{StartImmediately::Yes};
 	m_frameRateGraph.sampleNow();
@@ -462,9 +463,22 @@ void GameScene::update()
 	if (getData().playtest && !getData().playtestCommands.isEmpty() && m_playtestFrame%15==0) { processPlaytestCommand(); }
 	m_updateMs = updateTime.msF();
 	renderWorld();
-	updateIssueReport(Window::GetState().focused && GameInput::down(KeyF8));
+	updateIssueReport(Window::GetState().focused && (GameInput::down(KeyF8) || GameInput::controlShiftDown(Key8)));
 	if (getData().playtest) { recordPlaytestFrame(); }
 }
+catch (...)
+{
+	// 異常時は地形や描画処理を再実行せず、最後に保持していた状態だけを残す。
+	try
+	{
+		DBG_LOG(U"[CrashContext] phase={} seed={} gameTime={:.2f} camera={} focus={} selectionKind={} selectionId={}"_fmt(
+			static_cast<int>(m_phase), getData().seed, m_clock.now, m_camera.eyePosition(),
+			m_camera.focusPoint(), static_cast<int>(m_selection.kind), m_selection.id));
+	}
+	catch (...) {}
+	throw;
+}
+
 void GameScene::jumpToMapPosition(Vec2 target)
 {
 	leaveDriving(true);

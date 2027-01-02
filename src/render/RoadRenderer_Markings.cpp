@@ -298,7 +298,9 @@ namespace
 	{
 		const RoadEdge* from = network.getEdge(line.from.edgeId);
 		const RoadEdge* to = network.getEdge(line.to.edgeId);
-		if (!from || !to) { return none; }
+		if (!from || !to
+			|| (from->nodeA != nodeId && from->nodeB != nodeId)
+			|| (to->nodeA != nodeId && to->nodeB != nodeId)) { return none; }
 		const auto a = calcEdgeLineAt(network, nodeId, world, *from, lateralAtCut(network, nodeId, *from, line.from.lateral));
 		const auto b = calcEdgeLineAt(network, nodeId, world, *to, lateralAtCut(network, nodeId, *to, line.to.lateral));
 		const double distance = (b.pos - a.pos).length();
@@ -625,7 +627,7 @@ namespace
 		Array<Optional<CubicBezier>> curves;
 		// 導流帯のない分合流（料金所側の鼻）は、2 本のランプが長く重なって切り口が節点から遠い（90m 以上）。
 		// 切り口どうしを 1 本の 3 次曲線で結ぶと路面からずれて扇状に広がるので、線をつながる道路の形に沿わせる。
-		const bool followRoads = set.zones.isEmpty();
+		const bool followRoads = junction && NodeMarkings::automaticApplies(network, *junction) && set.zones.isEmpty();
 		for (const auto& line : set.lines)
 		{
 			curves << nodeLineCurve(network, nodeId, world, line);

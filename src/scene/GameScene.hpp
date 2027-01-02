@@ -335,7 +335,7 @@ private:
 	Optional<int> selectedRouteId() const { return m_selectedRouteId; }
 	Optional<int> selectedRoadPlanId() const { return m_selectedRoadPlanId; }
 	void selectEdge(int id)   { m_widthPreview.reset(); m_selectedBuilding=none; m_selectedLandParcel=none; m_landParcelOutline=Mesh{}; m_panelManager.hide(U"land_info"); m_selection = { SelectionKind::Edge, id }; }
-	void selectNode(int id)   { m_widthPreview.reset(); m_selectedBuilding=none; m_selectedLandParcel=none; m_landParcelOutline=Mesh{}; m_panelManager.hide(U"land_info"); m_selection = { SelectionKind::Node, id }; }
+	void selectNode(int id)   { m_nodePanelPage = NodePanelPage::Width; m_widthPreview.reset(); m_selectedBuilding=none; m_selectedLandParcel=none; m_landParcelOutline=Mesh{}; m_panelManager.hide(U"land_info"); m_selection = { SelectionKind::Node, id }; }
 	void selectGuideSign(int id) { m_selectedBuilding=none; m_selectedLandParcel=none; m_landParcelOutline=Mesh{}; m_panelManager.hide(U"land_info"); m_selection = { SelectionKind::GuideSign, id }; }
 	void selectSignal(int nodeId) { m_selectedBuilding=none; m_selectedLandParcel=none; m_landParcelOutline=Mesh{}; m_panelManager.hide(U"land_info"); m_selection = { SelectionKind::Signal, nodeId }; }
 	void selectBuilding(BuildingRef ref) { m_selectedBuilding=none; m_selectedLandParcel=none; m_landParcelOutline=Mesh{}; m_panelManager.hide(U"land_info"); m_selection = { SelectionKind::Building, 0 }; m_selectedBuilding = ref; }
@@ -700,11 +700,14 @@ private:
 
 	void drawEdgePanel();
 	/// @brief 道路・交差点の両パネルから開く車道幅の下書き。
+	enum class NodePanelPage { Width, Markings, Settings };
+	NodePanelPage m_nodePanelPage = NodePanelPage::Width;
+	bool m_showPreviewPaths = false;
 	struct WidthPreview;
 	std::shared_ptr<WidthPreview> m_widthPreview;
 	enum class WidthAction { None, Wider, Apply, Cancel };
 	WidthAction m_widthAction=WidthAction::None;
-	void drawWidthPreview(int edgeId,int nodeId,int& y,int width);
+	void drawWidthPreview(int edgeId,int nodeId,int& y,int width,bool editWidth = true);
 	void drawDrawTemplatePanel();
 	/// @brief 着工操作とパネル表示に共通の道路計画・資金の状態を取得する。
 	RoadPlanToolbar::State roadPlanToolbarState() const;

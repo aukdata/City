@@ -107,15 +107,39 @@ void GameApp::run()
 	manager.init(directStart ? SceneState::Game : SceneState::Title, 0s);
 
 	Array<double> systemTimes;
+	Optional<double> firstFullscreenDigit;
 	while (true)
 	{
 		const Stopwatch systemTimer{ StartImmediately::Yes };
 		if (!System::Update()) { break; }
 		GameInput::beginFrame();
-		const auto& window=Window::GetState();
-		if (window.focused && !window.minimized && GameInput::down(KeyF11))
+		const auto& window = Window::GetState();
+		if (!window.focused || window.minimized || GameInput::keyboardBlocked())
 		{
-			Window::SetFullscreen(!window.fullscreen);
+			firstFullscreenDigit.reset();
+		}
+		else
+		{
+			const double now = Scene::Time();
+			bool toggleFullscreen = GameInput::down(KeyF11);
+			if (GameInput::controlShiftDown(Key1))
+			{
+				if (firstFullscreenDigit && now - *firstFullscreenDigit <= .65)
+				{
+					toggleFullscreen = true;
+					firstFullscreenDigit.reset();
+				}
+				else { firstFullscreenDigit = now; }
+			}
+			if (!GameInput::buffer.controlShiftHeld() && !(KeyControl.pressed() && KeyShift.pressed()))
+			{
+				firstFullscreenDigit.reset();
+			}
+			if (toggleFullscreen)
+			{
+				firstFullscreenDigit.reset();
+				Window::SetFullscreen(!window.fullscreen);
+			}
 		}
 		manager.get()->systemUpdateMs = systemTimer.msF();
 		if (captureCityRenders || manager.get()->playtest || manager.get()->benchmarkNavigation || manager.get()->benchmarkStreaming)

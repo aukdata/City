@@ -243,7 +243,7 @@ void GameScene::handleInput()
 
 	if (m_mode == EditMode::ZonePaint)
 	{
-		if (GameInput::down(Key1)) m_paintZone = ZoneType::UrbanControl;
+		if (GameInput::down(Key1) && !GameInput::controlShiftDown(Key1)) m_paintZone = ZoneType::UrbanControl;
 		if (GameInput::down(Key2)) m_paintZone = ZoneType::LowResidential;
 		if (GameInput::down(Key3)) m_paintZone = ZoneType::Residential;
 		if (GameInput::down(Key4)) m_paintZone = ZoneType::Commercial;
@@ -253,7 +253,7 @@ void GameScene::handleInput()
 	}
 	else
 	{
-		if (GameInput::down(Key1)) { m_prevSpeed = TimeSpeed::x1; m_clock.speed = TimeSpeed::x1; }
+		if (GameInput::down(Key1) && !GameInput::controlShiftDown(Key1)) { m_prevSpeed = TimeSpeed::x1; m_clock.speed = TimeSpeed::x1; }
 		if (GameInput::down(Key2)) { m_prevSpeed = TimeSpeed::x2; m_clock.speed = TimeSpeed::x2; }
 		if (GameInput::down(Key3)) { m_prevSpeed = TimeSpeed::x4; m_clock.speed = TimeSpeed::x4; }
 		if (GameInput::down(Key0)) { m_prevSpeed = m_clock.speed != TimeSpeed::Paused ? m_clock.speed : m_prevSpeed;
@@ -947,7 +947,10 @@ void GameScene::handleSelectionClick()
 	if (hitNode)
 	{
 		selectNode(*hitNode);
-		m_panelManager.show(U"node_info", U"道路ノード #{}"_fmt(*hitNode),
+		const auto* node = std::as_const(m_network).getNode(*hitNode);
+		const String title = node && node->type == NodeType::Intersection
+			? U"交差点編集 #{}"_fmt(*hitNode) : U"道路ノード #{}"_fmt(*hitNode);
+		m_panelManager.show(U"node_info", title,
 			panelRightPos(U"node_info"));
 		m_panelManager.hide(U"edge_info");
 		m_panelManager.hide(U"guide_sign_edit");

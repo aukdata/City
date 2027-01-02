@@ -10,14 +10,16 @@ namespace NavigationHelp
 		U"Space:停止/再開  1-3:速度  Esc:閉じる\n"
 		U"G:地形  B:バス  N:地名  Tab:用途表示\n"
 		U"地形:Ctrl＋ホイールで範囲  バス:Bで確定\n"
-		U"F8:報告情報を保存  F11:全画面切替";
+		U"F8 / Ctrl+Shift+8:報告を保存\n"
+		U"F11 / Ctrl+Shift+1,1:全画面切替";
 	inline const String kWalkingText = U"WASD:歩く  Shift:走る  Ctrl:高速  F:俯瞰\n"
 		U"右/中ドラッグ:見回す  C:運転  M:地図\n"
 		U"R:道路  Z:用途  G:地形  X:線路  H:ダイヤ  B:バス\n"
 		U"Space:停止/再開  1-3:速度  Esc:閉じる\n"
 		U"G:地形  B:バス  N:地名  Tab:用途表示\n"
 		U"地形:Ctrl＋ホイールで範囲  バス:Bで確定\n"
-		U"F8:報告情報を保存  F11:全画面切替";
+		U"F8 / Ctrl+Shift+8:報告を保存\n"
+		U"F11 / Ctrl+Shift+1,1:全画面切替";
 	/// @brief 左上のHUDの下に置き、右側の374px編集パネルと下部の住所表示を避ける。
 	inline RectF bounds(Size size)
 	{

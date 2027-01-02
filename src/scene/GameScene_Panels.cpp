@@ -728,6 +728,7 @@ struct GameScene::WidthPreview
 	RoadEdge proposal;
 	Array<std::pair<Triangle,ColorF>> faces;
 	Array<LineString> paths;
+	Array<std::pair<Vec2, int>> approachLabels;
 	String status;
 
 	/// @brief 本番の舗装と白線の三角形を上から見た形に投影する。
@@ -739,6 +740,7 @@ struct GameScene::WidthPreview
 		proposal=*e;
 		faces.clear();
 		paths.clear();
+		approachLabels.clear();
 		double radius=29;
 		for (const auto& a : n->attachments)
 		{
@@ -787,15 +789,30 @@ struct GameScene::WidthPreview
 		{
 			for (const auto& batch : batches) { if (batch.source) { surface(*batch.source,batch.color); } }
 		};
-		for (const auto& arm : n->attachments)
+		for (size_t i = 0; i < n->attachments.size(); ++i)
 		{
-			const auto* road=roads.getEdge(arm.edgeId);
-			const auto curve=roads.getBezier(arm.edgeId);
+			const int edgeId = n->attachments[i].edgeId;
+			const auto* road = roads.getEdge(edgeId);
+			const auto curve = roads.getBezier(edgeId);
 			if (!road || !curve || !road->hasRoadLanes()) { continue; }
-			surface(RoadGeometry::roadbedSurface(*road,*curve,world),road->id==edge ? ColorF{.2,.38,.45} : ColorF{.26,.29,.32});
-			paint(renderer.buildEdgeRoadMarkingBatches(roads,*road,*curve,world,road->cutoffA,road->cutoffB));
+			surface(RoadGeometry::roadbedSurface(*road, *curve, world),
+				road->id == edge ? ColorF{.2,.38,.45} : ColorF{.26,.29,.32});
+			const bool atA = road->nodeA == node;
+			const float span = Min(curve->totalLength, (atA ? road->cutoffA : road->cutoffB) + 9.f);
+			const Vec2 label = project(curve->positionAt(atA ? span : curve->totalLength - span));
+			if (RectF{14, 14, w - 28., 164}.contains(label))
+			{
+				approachLabels.emplace_back(label, static_cast<int>(i + 1));
+			}
 		}
 		surface(JunctionGeometry::build(roads,node,false,&world).asphalt,ColorF{.26,.29,.32});
+		for (const auto& arm : n->attachments)
+		{
+			const auto* road = roads.getEdge(arm.edgeId);
+			const auto curve = roads.getBezier(arm.edgeId);
+			if (!road || !curve || !road->hasRoadLanes()) { continue; }
+			paint(renderer.buildEdgeRoadMarkingBatches(roads, *road, *curve, world, road->cutoffA, road->cutoffB));
+		}
 		paint(renderer.buildNodeRoadMarkingBatches(roads,node,world,true));
 		for (const auto& link : n->laneConnections)
 		{
@@ -812,7 +829,7 @@ struct GameScene::WidthPreview
 };
 
 /// @brief 道路側からは端を、交差点側からは取付道路を選んで同じ断面を編集する。
-void GameScene::drawWidthPreview(int edgeId,int nodeId,int& y,int width)
+void GameScene::drawWidthPreview(int edgeId,int nodeId,int& y,int width,bool editWidth)
 {
 	const auto& roads=std::as_const(m_network);
 	const auto editable=[&](int id)
@@ -828,7 +845,7 @@ void GameScene::drawWidthPreview(int edgeId,int nodeId,int& y,int width)
 	{
 		const auto* node=roads.getNode(nodeId);
 		if (!node) { return; }
-		for (const auto& arm : node->attachments) { if (editable(arm.edgeId)) { choices << arm.edgeId; } }
+		for (const auto& arm : node->attachments) { if (editable(arm.edgeId) || (!editWidth && roads.getEdge(arm.edgeId))) { choices << arm.edgeId; } }
 	}
 	else if (editable(edgeId))
 	{
@@ -843,8 +860,8 @@ void GameScene::drawWidthPreview(int edgeId,int nodeId,int& y,int width)
 	int& target=junction ? state.edge : state.node;
 	if (!choices.contains(target)) { target=choices.front(); state.dirty=true; state.delta=0; }
 	if (junction) { state.node=nodeId; } else { state.edge=edgeId; }
-	const auto action=std::exchange(m_widthAction,WidthAction::None);
-	PanelWidget::label(bold,U"車道幅プレビュー",6,y,ColorF{.58,.88,1});
+	const auto action = editWidth ? std::exchange(m_widthAction, WidthAction::None) : WidthAction::None;
+	PanelWidget::label(bold,editWidth ? U"車道幅プレビュー" : U"路面標示プレビュー",6,y,ColorF{.58,.88,1});
 	const String label=junction ? U"道路 #{}  ›"_fmt(target) : U"{} 端  ›"_fmt(target==choices.front() ? U"A" : U"B");
 	if (PanelWidget::button(font,label,false,width-117,y,122,20,U"表示する接続先を切り替える"))
 	{
@@ -865,16 +882,21 @@ void GameScene::drawWidthPreview(int edgeId,int nodeId,int& y,int width)
 		}
 	};
 	const int row=y+218;
-	if (PanelWidget::button(font,U"−",false,6,row,28,22,U"車道全体を 0.5 m 狭める")) { step(-.5f); }
-	if (PanelWidget::button(font,U"＋",false,116,row,28,22,U"車道全体を 0.5 m 広げる") || action==WidthAction::Wider) { step(.5f); }
-	if (PanelWidget::button(font,U"取消",false,width-116,row,54,22,U"変更前の幅に戻す") || action==WidthAction::Cancel)
+	if (junction && editWidth)
+	{
+		PanelWidget::toggle(font,U"経路あり",U"経路なし",m_showPreviewPaths,width-85,y+194,90,20,U"選択した道路からの車両経路");
+	}
+	const bool showPaths = !junction || m_showPreviewPaths;
+	if (editWidth && PanelWidget::button(font,U"−",false,6,row,28,22,U"車道全体を 0.5 m 狭める")) { step(-.5f); }
+	if (editWidth && (PanelWidget::button(font,U"＋",false,116,row,28,22,U"車道全体を 0.5 m 広げる") || action==WidthAction::Wider)) { step(.5f); }
+	if (editWidth && (PanelWidget::button(font,U"取消",false,width-116,row,54,22,U"変更前の幅に戻す") || action==WidthAction::Cancel))
 	{
 		state.delta=0;
 		state.dirty=true;
 	}
 	if (state.dirty)
 	{
-		if (!state.delta) { state.rebuild(roads,m_world,m_roadRenderer,width); }
+		if (!state.delta || !editWidth) { state.rebuild(roads,m_world,m_roadRenderer,width); }
 		else
 		{
 			// 本番と同じ接続計算を共有ページのコピー上で行い、適用前は交通・保存対象に触れない。
@@ -889,13 +911,23 @@ void GameScene::drawWidthPreview(int edgeId,int nodeId,int& y,int width)
 	const Vec2 origin{6.,static_cast<double>(y)};
 	RectF{origin,static_cast<double>(width),192}.draw(ColorF{.09,.16,.16});
 	for (const auto& [face,color] : state.faces) { face.movedBy(origin).draw(color); }
-	for (const auto& path : state.paths) { path.movedBy(origin).draw(1.35,ColorF{.33,.88,1,.89}); }
-	if (!state.paths.isEmpty())
+	if (showPaths && editWidth && !state.paths.isEmpty())
 	{
+		for (const auto& path : state.paths) { path.movedBy(origin).draw(1.35,ColorF{.33,.88,1,.89}); }
 		RectF{origin+Vec2{4,4},79,20}.draw(ColorF{.05,.1,.14,.92});
 		PanelWidget::label(font,U"━ 進入経路",14,y+4,ColorF{.33,.88,1});
 	}
+	if (junction && !editWidth)
+	{
+		for (const auto& [point, number] : state.approachLabels)
+		{
+			const Vec2 center = origin + point;
+			Circle{center, 10}.draw(ColorF{.07,.16,.22,.94});
+			font(Format(number)).drawAt(center, ColorF{.8,.94,1});
+		}
+	}
 	PanelWidget::label(font,state.status,6,y+195,ColorF{.75,.82,.85});
+	if (!editWidth) { y = row; return; }
 	const float span=RoadGeometry::roadbedRangeAt(state.proposal,.5f).width();
 	PanelWidget::label(bold,U"{:.2f} m"_fmt(span),40,row+2,state.delta ? ColorF{1,.8,.34} : ColorF{.92});
 	const bool apply=PanelWidget::button(font,U"適用",state.delta!=0,width-56,row,61,22,U"表示中の幅と車線接続を確定");
@@ -1702,113 +1734,39 @@ void GameScene::drawNodePanel()
 	const int pX = kPad;
 	int y = 0;
 	bool dirty = false;
-
-	PanelWidget::label(pFont, U"座標  ({:.0f}, {:.1f}, {:.0f})"_fmt(
-		node->position.x, node->position.y, node->position.z), pX, y, ColorF{1.0});
-	y += kLH;
-
-	// Y 座標スピナー（変更時にコントロールポイントも連動）
+	const int nodeId = node->id;
+	for (const auto& [page, label, x] : {
+		std::tuple{NodePanelPage::Width, U"車道幅", pX},
+		std::tuple{NodePanelPage::Markings, U"路面標示", pX + 99},
+		std::tuple{NodePanelPage::Settings, U"接続・信号", pX + 198} })
 	{
-		PanelWidget::label(pFont, U"Y", pX, y);
-		const double prevY = node->position.y;
-		if (PanelWidget::numberInput(pFont, node->position.y, 1.0, -100.0, 200.0, pX + 16, y, 54, kLH))
+		if (PanelWidget::button(pBold, label, m_nodePanelPage == page, x, y, 93, 24))
 		{
-			const double dy = node->position.y - prevY;
-			for (const int eid : node->edgeIds())
-			{
-				if (auto* edge = m_network.getEdge(eid))
-				{
-					if (edge->nodeA == node->id)
-						edge->ctrlA.y += dy;
-					else
-						edge->ctrlB.y += dy;
-					m_network.updateEdgeElevation(eid, m_world);
-				}
-			}
-			dirty = true;
-		}
-		y += kLH + 4;
-	}
-
-	{
-		static constexpr StringView ntNames[] = { U"端点", U"継ぎ目", U"交差点", U"分岐合流" };
-		PanelWidget::label(pFont, U"種別", pX, y);
-		dirty |= PanelWidget::cycle(pFont, node->type, ntNames, 4, pX + 36, y, 70, kLH);
-		y += kLH + 2;
-	}
-
-	{
-		static constexpr StringView trNames[] = { U"なめらか", U"急変" };
-		PanelWidget::label(pFont, U"遷移", pX, y);
-		dirty |= PanelWidget::cycle(pFont, node->transition, trNames, 2, pX + 42, y, 54, kLH);
-		y += kLH + 4;
-	}
-
-	drawWidthPreview(-1,node->id,y,290);
-
-	// Attachments セクション（折りたたみ可能）
-	static bool attachCollapsed = false;
-	{
-		static constexpr StringView rtNames[] = { U"生活道路", U"幹線道路", U"自動車専用道", U"高速道路" };
-		constexpr int kSectionW = 300;
-
-		if (PanelWidget::section(pBold, U"接続 ({})"_fmt(node->attachments.size()), attachCollapsed, pX, y, kSectionW, kLH))
-		{
-			for (size_t i = 0; i < node->attachments.size(); ++i)
-			{
-				auto& att = node->attachments[i];
-				const RoadEdge* e = m_network.getEdge(att.edgeId);
-
-				PanelWidget::label(pFont, U"道路 #{}"_fmt(att.edgeId), pX, y, ColorF{1.0});
-				if (e)
-					PanelWidget::label(pFont, U"{} {:.0f}km/h"_fmt(rtNames[static_cast<int>(e->roadType)], e->speedLimit), pX + 124, y);
-				y += kLH;
-
-				PanelWidget::label(pFont, U"横オフセット", pX + 10, y);
-				dirty |= PanelWidget::numberInput(pFont, att.lateralOffset, 1.0f, -20.0f, 20.0f, pX + 108, y, 60, kLH);
-				dirty |= PanelWidget::toggle(pFont, U"通過", U"通過", att.isThrough, pX + 205, y, 60, kLH);
-				y += kLH;
-
-				{
-					static constexpr StringView tcNames[] = { U"なし", U"徐行優先", U"一時停止", U"信号" };
-					PanelWidget::label(pFont, U"交通制御", pX + 10, y);
-					if (PanelWidget::cycle(pFont, att.control, tcNames, 4, pX + 108, y, 85, kLH))
-					{
-						dirty = true;
-						notifyNetworkChanged({ *selectedNodeId() });
-					}
-				}
-				y += kLH;
-
-				// コントロールポイント Y 編集
-				if (auto* edge = m_network.getEdge(att.edgeId))
-				{
-					double& cpY = (edge->nodeA == node->id) ? edge->ctrlA.y : edge->ctrlB.y;
-					PanelWidget::label(pFont, U"制御点の高さ", pX + 10, y);
-					if (PanelWidget::numberInput(pFont, cpY, 1.0, -100.0, 200.0, pX + 108, y, 60, kLH))
-					{
-						// ベジェ形状が変わるので弧長を再計算
-						if (const auto bez = m_network.getBezier(att.edgeId))
-							edge->length = bez->totalLength;
-						m_network.updateNodeCutoffs(node->id);
-						m_network.updateLaneConnectionPaths(node->id);
-						notifyNetworkChanged({ node->id });
-						dirty = true;
-					}
-				}
-				y += kLH + 2;
-			}
+			m_nodePanelPage = page;
+			m_widthPreview.reset();
 		}
 	}
-
-	// ノード内の区画線・導流帯（分合流部・交差点）。手動にすると自動の線を写して自由に足し引きできる。
+	y += 31;
+	const int previewWidth = static_cast<int>(m_panelManager.getSize(U"node_info").x) - 22;
+	if (m_nodePanelPage == NodePanelPage::Width)
 	{
+		drawWidthPreview(-1, nodeId, y, previewWidth);
+		PanelWidget::flushTooltip();
+		m_panelManager.reportContentHeight(U"node_info", y);
+		return;
+	}
+
+	if (m_nodePanelPage == NodePanelPage::Markings)
+	{
+		drawWidthPreview(-1, nodeId, y, previewWidth, false);
+		// 車道幅の提案を破棄した状態で、街に出ている標示を表示する。
 		y += 4;
 		bool markingsDirty = false;
 		PanelWidget::label(pBold, U"区画線", pX, y, ColorF{ 1.0, 1.0, 0.4 });
 		bool custom = static_cast<bool>(node->customMarkings);
 		auto edited=custom ? NodeMarkings::curves(*node->customMarkings) : NodeMarkings::Set{};
-		if (PanelWidget::toggle(pFont, U"手動", U"自動", custom, pX + 60, y, 50, kLH, U"手動にすると線・導流帯を自由に編集できる（自動の線から始める）"))
+		if (PanelWidget::toggle(pFont, U"手動", U"自動", custom, pX + 60, y, 50, kLH,
+			U"手動では交差点内の区画線を編集。自動に戻すと手動の区画線は解除されます"))
 		{
 			if (custom) { edited=NodeMarkings::automatic(m_network,node->id); }
 			markingsDirty = true;
@@ -1841,7 +1799,8 @@ void GameScene::drawNodePanel()
 			{
 				int attachment = 0;
 				for (int i = 0; i < static_cast<int>(node->attachments.size()); ++i) { if (node->attachments[i].edgeId == end.edgeId) { attachment = i; } }
-				return U"[{}] {:+.1f}m"_fmt(attachment, end.lateral);
+				if (!node->getAttachment(end.edgeId)) { return String{U"接続なし"}; }
+				return U"[{}] {:+.1f}m"_fmt(attachment + 1, end.lateral);
 			};
 			const auto endButton = [&](NodeLineEnd& end, int x)
 			{
@@ -1903,22 +1862,121 @@ void GameScene::drawNodePanel()
 				edited.zones << NodeMarkingZone{ 0, 1, NodeZonePattern::Chevron };
 				markingsDirty = true;
 			}
-			if (PanelWidget::button(pFont, U"自動の線に戻す", false, pX + 132, y, 100, kLH, U"車線のつながりから引き直す"))
+			if (PanelWidget::button(pFont, U"自動に戻す", false, pX + 132, y, 100, kLH, U"手動の区画線を解除して自動標示を再表示"))
 			{
-				const auto set = NodeMarkings::automatic(m_network, node->id);
-				edited.lines = set.lines; edited.zones = set.zones;
+				custom = false;
 				markingsDirty = true;
 			}
 			y += kLH + 4;
 		}
 		if (markingsDirty)
 		{
-			if (custom) { NodeMarkings::setCustom(*node,edited); }
+			if (custom) { NodeMarkings::setCustom(*node, edited); }
 			else { node->customMarkings.reset(); }
-			m_roadRenderer.invalidateCachesAroundNode(node->id,m_network);
-			dirty=true;
+			m_widthPreview.reset();
+			m_network.rebuildLaneMarkings({nodeId});
+			m_roadRenderer.invalidateCachesAroundNode(nodeId, m_network);
+		}
+		PanelWidget::flushTooltip();
+		m_panelManager.reportContentHeight(U"node_info", y);
+		return;
+	}
+	PanelWidget::label(pFont, U"座標  ({:.0f}, {:.1f}, {:.0f})"_fmt(
+		node->position.x, node->position.y, node->position.z), pX, y, ColorF{1.0});
+	y += kLH;
+
+	// Y 座標スピナー（変更時にコントロールポイントも連動）
+	{
+		PanelWidget::label(pFont, U"Y", pX, y);
+		const double prevY = node->position.y;
+		if (PanelWidget::numberInput(pFont, node->position.y, 1.0, -100.0, 200.0, pX + 16, y, 54, kLH))
+		{
+			const double dy = node->position.y - prevY;
+			for (const int eid : node->edgeIds())
+			{
+				if (auto* edge = m_network.getEdge(eid))
+				{
+					if (edge->nodeA == node->id)
+						edge->ctrlA.y += dy;
+					else
+						edge->ctrlB.y += dy;
+					m_network.updateEdgeElevation(eid, m_world);
+				}
+			}
+			dirty = true;
+		}
+		y += kLH + 4;
+	}
+
+	{
+		static constexpr StringView ntNames[] = { U"端点", U"継ぎ目", U"交差点", U"分岐合流" };
+		PanelWidget::label(pFont, U"種別", pX, y);
+		dirty |= PanelWidget::cycle(pFont, node->type, ntNames, 4, pX + 36, y, 70, kLH);
+		y += kLH + 2;
+	}
+
+	{
+		static constexpr StringView trNames[] = { U"なめらか", U"急変" };
+		PanelWidget::label(pFont, U"遷移", pX, y);
+		dirty |= PanelWidget::cycle(pFont, node->transition, trNames, 2, pX + 42, y, 54, kLH);
+		y += kLH + 4;
+	}
+
+	// Attachments セクション（折りたたみ可能）
+	static bool attachCollapsed = false;
+	{
+		static constexpr StringView rtNames[] = { U"生活道路", U"幹線道路", U"自動車専用道", U"高速道路" };
+		constexpr int kSectionW = 300;
+
+		if (PanelWidget::section(pBold, U"接続道路 ({})"_fmt(node->attachments.size()), attachCollapsed, pX, y, kSectionW, kLH))
+		{
+			for (size_t i = 0; i < node->attachments.size(); ++i)
+			{
+				auto& att = node->attachments[i];
+				const RoadEdge* e = m_network.getEdge(att.edgeId);
+
+				PanelWidget::label(pFont, U"[{}] 道路 #{}"_fmt(i + 1, att.edgeId), pX, y, ColorF{1.0});
+				if (e)
+					PanelWidget::label(pFont, U"{} {:.0f}km/h"_fmt(rtNames[static_cast<int>(e->roadType)], e->speedLimit), pX + 124, y);
+				y += kLH;
+
+				PanelWidget::label(pFont, U"横オフセット", pX + 10, y);
+				dirty |= PanelWidget::numberInput(pFont, att.lateralOffset, 1.0f, -20.0f, 20.0f, pX + 108, y, 60, kLH);
+				dirty |= PanelWidget::toggle(pFont, U"通過", U"通過", att.isThrough, pX + 205, y, 60, kLH);
+				y += kLH;
+
+				{
+					static constexpr StringView tcNames[] = { U"なし", U"徐行優先", U"一時停止", U"信号" };
+					PanelWidget::label(pFont, U"交通制御", pX + 10, y);
+					if (PanelWidget::cycle(pFont, att.control, tcNames, 4, pX + 108, y, 85, kLH))
+					{
+						dirty = true;
+						notifyNetworkChanged({ *selectedNodeId() });
+					}
+				}
+				y += kLH;
+
+				// コントロールポイント Y 編集
+				if (auto* edge = m_network.getEdge(att.edgeId))
+				{
+					double& cpY = (edge->nodeA == node->id) ? edge->ctrlA.y : edge->ctrlB.y;
+					PanelWidget::label(pFont, U"制御点の高さ", pX + 10, y);
+					if (PanelWidget::numberInput(pFont, cpY, 1.0, -100.0, 200.0, pX + 108, y, 60, kLH))
+					{
+						// ベジェ形状が変わるので弧長を再計算
+						if (const auto bez = m_network.getBezier(att.edgeId))
+							edge->length = bez->totalLength;
+						m_network.updateNodeCutoffs(node->id);
+						m_network.updateLaneConnectionPaths(node->id);
+						notifyNetworkChanged({ node->id });
+						dirty = true;
+					}
+				}
+				y += kLH + 2;
+			}
 		}
 	}
+
 
 	// Dissolve ボタン（接続エッジが2本のときのみ表示）
 	if (node->attachments.size() == 2)
